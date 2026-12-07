@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Turbo Tokens is part of commits.sh: the repository moved to `commits-sh/turbotokens` (old `seammoney/turbotokens` links, installs and downloads redirect), the README and artwork say so, and the [developer guide](https://commits.sh/docs/turbotokens) on commits.sh covers building a real-time token feed. The `turbotokens` npm package and command names are unchanged.
+
 ## 1.1.8 · 2026-11-01
 
 - Invalidate Claude parse and report caches so 1.1.7's fix reaches existing history. 1.1.7 kept the cache format version, so a cache warmed by 1.1.6 kept omitting every unchanged log's rows whose `iterations[].model` is null and only new rows were counted. On one Mac a 1.1.6-warmed cache gave 71.56B Claude tokens under 1.1.7; a fresh one gave 73.07B.
@@ -61,4 +65,4 @@
 - Replace README visuals with a consistent theme, direct CLI exports, and a live recording from isolated synthetic data. Expand installation, workflows, integrations, agent coverage, and troubleshooting.
 - Generate the release checksum manifest automatically after all six platform builds finish.
 
-See [GitHub releases](https://github.com/seammoney/turbotokens/releases) for earlier versions and downloadable binaries.
+See [GitHub releases](https://github.com/commits-sh/turbotokens/releases) for earlier versions and downloadable binaries.

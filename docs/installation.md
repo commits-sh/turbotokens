@@ -21,7 +21,7 @@ Homebrew selects the Apple Silicon or Intel build. To install directly into your
 home directory instead:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/seammoney/turbotokens/main/install.sh | env TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
 "$HOME/.local/bin/turbotokens" --version
 ```
 
@@ -32,7 +32,7 @@ Then [add the directory to your shell's PATH](#shell-path) and run your
 
 ### Install the native ZIP
 
-Open a [release](https://github.com/seammoney/turbotokens/releases/latest) and
+Open a [release](https://github.com/commits-sh/turbotokens/releases/latest) and
 download **one ZIP plus `SHA256SUMS` from that same release**:
 
 | Windows system type | Archive |
@@ -157,7 +157,7 @@ installer below now download the static v1.1.6 release.
 On x64 or ARM64, install into your home directory:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/seammoney/turbotokens/main/install.sh | env TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
 "$HOME/.local/bin/turbotokens" --version
 ```
 
@@ -242,11 +242,11 @@ npx --yes --ignore-scripts=false turbotokens@1.1.2 --version
 On macOS or Linux, pin the downloaded binary with `TURBOTOKENS_VERSION`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/seammoney/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.1.6 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.1.6 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 This pins the release binary; the installer script still comes from `main`.
 For a native Windows pin, keep the ZIP and `SHA256SUMS` from the chosen
-[versioned release](https://github.com/seammoney/turbotokens/releases/tag/v1.1.6).
+[versioned release](https://github.com/commits-sh/turbotokens/releases/tag/v1.1.6).
 Version pins retain that release's platform requirements. In particular, the
 v1.1.2 Linux binaries require glibc 2.39.

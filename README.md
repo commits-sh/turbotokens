@@ -1,18 +1,20 @@
 <p align="center">
   <picture>
     <source media="(max-width: 600px)" srcset="assets/hero-mobile.svg">
-    <img src="assets/hero.svg" alt="turbotokens. Know what your agents spend." width="100%">
+    <img src="assets/hero.svg" alt="turbotokens by commits.sh. Know what your agents spend." width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/seammoney/turbotokens/releases/latest"><img src="https://img.shields.io/github/v/release/seammoney/turbotokens?style=flat&color=222&labelColor=555" alt="Latest release"></a>
+  <a href="https://github.com/commits-sh/turbotokens/releases/latest"><img src="https://img.shields.io/github/v/release/commits-sh/turbotokens?style=flat&color=222&labelColor=555" alt="Latest release"></a>
   <a href="https://www.npmjs.com/package/turbotokens"><img src="https://img.shields.io/npm/v/turbotokens?style=flat&color=222&labelColor=555&label=npm" alt="npm version"></a>
-  <a href="https://github.com/seammoney/turbotokens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seammoney/turbotokens/ci.yml?branch=main&style=flat&color=222&labelColor=555" alt="CI status"></a>
+  <a href="https://github.com/commits-sh/turbotokens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/commits-sh/turbotokens/ci.yml?branch=main&style=flat&color=222&labelColor=555" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-222?style=flat&labelColor=555" alt="MIT license"></a>
 </p>
 
 **Fast usage reports for Claude Code, Codex, and 17 more coding agents.** See token counts and estimated cost, follow sessions live, or export JSON for your app. A native Rust CLI that reads the logs already on your machine. Local reports need no account or API key.
+
+Turbo Tokens is part of [commits.sh](https://commits.sh/turbotokens), the live board of how developers build with AI, and the open-source counter behind it. Building a real-time token feed for your own app? Start with the [developer guide](https://commits.sh/docs/turbotokens).
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -20,7 +22,8 @@
   <a href="#reports">Reports</a> ·
   <a href="#live-dashboard">Live dashboard</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="docs/usage.md">Docs</a>
+  <a href="docs/usage.md">Docs</a> ·
+  <a href="https://commits.sh/docs/turbotokens">Developer guide</a>
 </p>
 
 <a id="get-started"></a>
@@ -43,7 +46,7 @@ For a standalone install, follow the [macOS instructions](docs/installation.md#m
 
 ### Windows
 
-For **v1.1.6**, download the [Windows x64 ZIP](https://github.com/seammoney/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) or [Windows ARM64 ZIP](https://github.com/seammoney/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip). Extract it, open PowerShell in that folder, and run:
+For **v1.1.6**, download the [Windows x64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) or [Windows ARM64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip). Extract it, open PowerShell in that folder, and run:
 
 ```powershell
 .\turbotokens.exe doctor
@@ -64,7 +67,7 @@ turbotokens --version
 Run in your terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/seammoney/turbotokens/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | sh
 ```
 
 The installer selects x64 or ARM64 and prints the install location. If it uses `~/.local/bin`, add that directory to your PATH:
@@ -178,7 +181,7 @@ turbotokens wrapped --year 2026 --svg wrapped.svg
 
 <img src="assets/wrapped.svg?v=8282dcf9c767" alt="A CLI-exported yearly usage card with token totals, estimated cost, active days, longest streak, top model, and agent shares. Synthetic sample data." width="100%">
 
-Export your yearly summary as an SVG for a README, a personal site, or the [show-and-tell thread](https://github.com/seammoney/turbotokens/discussions/6). Check project names before sharing your own card.
+Export your yearly summary as an SVG for a README, a personal site, or the [show-and-tell thread](https://github.com/commits-sh/turbotokens/discussions/6). Check project names before sharing your own card.
 
 <details>
 <summary><strong>Prefer a contribution heatmap?</strong></summary>
@@ -249,7 +252,7 @@ See the [cache benchmark](rust/bench/README.md#cache-enabled-versus-disabled) fo
 - **Costs are estimates.** Model prices and recorded usage can differ from a provider bill or subscription allowance. Missing local logs cannot be reconstructed.
 - **Network access depends on the feature.** Use `--offline` where supported for embedded or cached pricing. Installation, refreshed pricing, subscription `limits`, and configured webhooks contact their respective services.
 
-An empty or surprising report starts with `turbotokens doctor`. Check the source, date range, timezone, and [adapter's log locations](rust/adapters/README.md). For a counting issue, share a small sanitized fixture in a [bug report](https://github.com/seammoney/turbotokens/issues/new?template=bug_report.yml).
+An empty or surprising report starts with `turbotokens doctor`. Check the source, date range, timezone, and [adapter's log locations](rust/adapters/README.md). For a counting issue, share a small sanitized fixture in a [bug report](https://github.com/commits-sh/turbotokens/issues/new?template=bug_report.yml).
 
 ## Go further
 
@@ -265,7 +268,7 @@ An empty or surprising report starts with `turbotokens doctor`. Check the source
 <summary><strong>Build from source</strong></summary>
 
 ```sh
-git clone https://github.com/seammoney/turbotokens.git
+git clone https://github.com/commits-sh/turbotokens.git
 cd turbotokens/rust
 cargo build --release --bin turbotokens --features fetch-litellm-pricing
 cargo test --workspace --features fetch-litellm-pricing
