@@ -12,10 +12,10 @@
     "telemetry",
     "prometheus"
   ],
-  "homepage": "https://github.com/seammoney/turbotokens",
+  "homepage": "https://commits.sh/turbotokens",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/seammoney/turbotokens.git"
+    "url": "git+https://github.com/commits-sh/turbotokens.git"
   },
   "license": "MIT",
   "bin": {

@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="260" viewBox="0 0 1280 260">
-<title>turbotokens: Know what your agents spend.</title>
+<title>turbotokens by commits.sh: Know what your agents spend.</title>
 <rect width="1280" height="260" fill="#0a0a0a"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace" text-anchor="start">
 <text x="56" y="130" fill="#f4f4f4" font-size="88" font-weight="600">turbotokens</text>
 <text x="56" y="190" fill="#a3a3a3" font-size="30">Know what your agents spend.</text>
+<text x="1224" y="190" fill="#a3a3a3" font-size="30" text-anchor="end">by commits<tspan fill="#22c55e">.sh</tspan></text>
 </g>
 </svg>
