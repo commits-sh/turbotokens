@@ -501,13 +501,7 @@ fn parse_command(
             STANDARD_AGENT_REPORTS,
             Command::Gemini,
         ),
-        "antigravity" => parse_basic_agent_command(
-            parser,
-            shared,
-            "antigravity",
-            ANTIGRAVITY_AGENT_REPORTS,
-            Command::Antigravity,
-        ),
+        "antigravity" => parse_antigravity_command(parser, shared),
         "kimi" => parse_basic_agent_command(
             parser,
             shared,
@@ -774,6 +768,23 @@ fn parse_basic_agent_command(
         parse_shared_arg(parser, &mut shared)?;
     }
     Ok(command(agent_command_args(shared, kind)))
+}
+
+fn parse_antigravity_command(
+    parser: &mut ArgParser,
+    shared: SharedArgs,
+) -> Result<Command, String> {
+    if matches!(parser.peek(), Some("limits")) {
+        parser.next();
+        return parse_limits_command(parser, shared, LimitsScope::Antigravity);
+    }
+    parse_basic_agent_command(
+        parser,
+        shared,
+        "antigravity",
+        ANTIGRAVITY_AGENT_REPORTS,
+        Command::Antigravity,
+    )
 }
 
 fn parse_codex_command(
@@ -1204,7 +1215,11 @@ fn agent_report_supported(agent: &str, report: &str) -> bool {
             "daily" | "weekly" | "monthly" | "session" | "blocks" | "statusline" | "limits"
         ),
         "codex" => matches!(report, "daily" | "monthly" | "session" | "limits"),
-        "opencode" | "antigravity" | "zcode" | "muse" => {
+        "antigravity" => matches!(
+            report,
+            "daily" | "weekly" | "monthly" | "session" | "limits"
+        ),
+        "opencode" | "zcode" | "muse" => {
             matches!(report, "daily" | "weekly" | "monthly" | "session")
         }
         "amp" | "droid" | "codebuff" | "hermes" | "pi" | "goose" | "grok" | "kilo" | "copilot"

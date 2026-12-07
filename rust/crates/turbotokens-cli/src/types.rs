@@ -172,6 +172,7 @@ pub enum LimitsScope {
     All,
     Claude,
     Codex,
+    Antigravity,
 }
 
 #[derive(Clone)]

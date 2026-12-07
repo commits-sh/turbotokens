@@ -535,14 +535,39 @@ fn missing_gemini_pricing(
     )
 }
 
+fn strip_google_model_prefix(model: &str) -> &str {
+    let mut current = model.trim();
+    loop {
+        let next = [
+            "openrouter/google/",
+            "vertex_ai/google/",
+            "vertex_ai/",
+            "google/",
+            "gemini/",
+            "models/",
+        ]
+        .into_iter()
+        .find_map(|prefix| current.strip_prefix(prefix).filter(|rest| !rest.is_empty()));
+        match next {
+            Some(rest) => current = rest,
+            None => return current,
+        }
+    }
+}
+
 fn model_candidates(model: &str) -> Vec<String> {
-    let mut candidates = Vec::with_capacity(PROVIDER_PREFIXES.len() + 1);
+    let trimmed = model.trim();
+    let bare = strip_google_model_prefix(trimmed);
+    let mut candidates = Vec::with_capacity(PROVIDER_PREFIXES.len() + 2);
+    if bare != trimmed {
+        candidates.push(trimmed.to_string());
+    }
     candidates.extend(
         PROVIDER_PREFIXES
             .iter()
-            .map(|prefix| format!("{prefix}/{model}")),
+            .map(|prefix| format!("{prefix}/{bare}")),
     );
-    candidates.push(model.to_string());
+    candidates.push(bare.to_string());
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|candidate| seen.insert(candidate.clone()));
     candidates
@@ -590,5 +615,71 @@ mod tests {
         let numeric = serde_json::from_str::<GeminiRecord>(r#"{"type":5,"stats":{}}"#).unwrap();
         assert_eq!(numeric.r#type, None);
         assert!(numeric.stats.is_some());
+    }
+
+    #[test]
+    fn normalizes_google_prefixes_in_model_candidates_and_prices_offline() {
+        assert_eq!(
+            model_candidates("models/gemini-2.5-pro"),
+            vec![
+                "models/gemini-2.5-pro",
+                "google/gemini-2.5-pro",
+                "gemini/gemini-2.5-pro",
+                "vertex_ai/gemini-2.5-pro",
+                "openrouter/google/gemini-2.5-pro",
+                "gemini-2.5-pro",
+            ]
+        );
+        assert_eq!(
+            model_candidates("google/gemini-3-flash-preview"),
+            vec![
+                "google/gemini-3-flash-preview",
+                "gemini/gemini-3-flash-preview",
+                "vertex_ai/gemini-3-flash-preview",
+                "openrouter/google/gemini-3-flash-preview",
+                "gemini-3-flash-preview",
+            ]
+        );
+        assert_eq!(
+            model_candidates("gemini/gemini-4-neon"),
+            vec![
+                "gemini/gemini-4-neon",
+                "google/gemini-4-neon",
+                "vertex_ai/gemini-4-neon",
+                "openrouter/google/gemini-4-neon",
+                "gemini-4-neon",
+            ]
+        );
+        assert_eq!(
+            model_candidates("vertex_ai/gemini-4-argon"),
+            vec![
+                "vertex_ai/gemini-4-argon",
+                "google/gemini-4-argon",
+                "gemini/gemini-4-argon",
+                "openrouter/google/gemini-4-argon",
+                "gemini-4-argon",
+            ]
+        );
+
+        let pricing = PricingMap::load_embedded();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 100_000,
+            ..TokenUsageRaw::default()
+        };
+        for model in [
+            "models/gemini-2.5-pro",
+            "google/gemini-3-flash-preview",
+            "gemini/gemini-4-neon",
+            "vertex_ai/gemini-4-argon",
+            "vertex_ai/gemma-4-26b-a4b-it",
+        ] {
+            let cost = calculate_gemini_cost(model, usage, CostMode::Calculate, &pricing);
+            assert!(cost > 0.0, "expected non-zero offline cost for {model}");
+            assert!(
+                missing_gemini_pricing(model, usage, CostMode::Calculate, &pricing).is_none(),
+                "expected pricing found for {model}"
+            );
+        }
     }
 }

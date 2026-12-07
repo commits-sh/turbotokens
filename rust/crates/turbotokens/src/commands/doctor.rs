@@ -11,7 +11,7 @@ use turbotokens_core::cache_dir::{CacheRoot, cache_root_from_env};
 
 use crate::{
     Result,
-    adapter::{claude, muse},
+    adapter::{antigravity, claude, gemini, muse},
     cli::SharedArgs,
     cli_error, home,
     pricing::PricingMap,
@@ -187,7 +187,6 @@ fn check_other_agents() -> Check {
     const CANDIDATES: &[(&str, &str)] = &[
         ("opencode", ".local/share/opencode"),
         ("amp", ".local/share/amp"),
-        ("gemini", ".gemini"),
         ("copilot", ".copilot"),
         ("grok", ".grok"),
     ];
@@ -200,6 +199,15 @@ fn check_other_agents() -> Check {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    // Gemini CLI honors GEMINI_DATA_DIR, GEMINI_CLI_HOME, and ~/.gemini/tmp.
+    // Checking ~/.gemini alone false-positives when only Antigravity exists.
+    if !gemini::data_dirs().is_empty() {
+        detected.push("gemini");
+    }
+    // Antigravity honors ANTIGRAVITY_DATA_DIR and its dedicated roots.
+    if !antigravity::data_dirs().is_empty() {
+        detected.push("antigravity");
+    }
     // Muse honors MUSE_DATA_DIR and XDG_DATA_HOME; ask the adapter.
     if !muse::sessions_dirs().is_empty() {
         detected.push("muse");
@@ -513,5 +521,66 @@ mod tests {
         let missing = check_cache_root(CacheRoot::Dir(fixture.path("missing")));
         assert_eq!(missing.status.as_str(), "info");
         assert!(missing.detail.ends_with("not created yet"));
+    }
+
+    #[test]
+    fn detects_antigravity_without_false_positive_on_gemini() {
+        use std::ffi::OsString;
+        use turbotokens_test_support::{EnvVarsGuard, fs_fixture};
+
+        let fixture = fs_fixture!({
+            ".gemini/antigravity-cli/conversations/session.db": "",
+        });
+        let _guard = EnvVarsGuard::set_many([
+            ("HOME", Some(OsString::from(fixture.root()))),
+            ("USERPROFILE", Some(OsString::from(fixture.root()))),
+            ("GEMINI_DATA_DIR", None),
+            ("GEMINI_CLI_HOME", None),
+            ("ANTIGRAVITY_DATA_DIR", None),
+            ("MUSE_DATA_DIR", None),
+            ("XDG_DATA_HOME", None),
+        ]);
+
+        let check = check_other_agents();
+
+        assert_eq!(check.status.as_str(), "ok");
+        assert!(
+            check.detail.contains("antigravity"),
+            "detail: {}",
+            check.detail
+        );
+        assert!(!check.detail.contains("gemini"), "detail: {}", check.detail);
+    }
+
+    #[test]
+    fn detects_gemini_from_gemini_cli_home_and_tmp() {
+        use std::ffi::OsString;
+        use turbotokens_test_support::{EnvVarsGuard, fs_fixture};
+
+        let fixture = fs_fixture!({
+            "custom-gemini/tmp/project/chats/session.json": "{}",
+        });
+        let _guard = EnvVarsGuard::set_many([
+            ("HOME", Some(OsString::from(fixture.root()))),
+            ("USERPROFILE", Some(OsString::from(fixture.root()))),
+            ("GEMINI_DATA_DIR", None),
+            (
+                "GEMINI_CLI_HOME",
+                Some(OsString::from(fixture.path("custom-gemini"))),
+            ),
+            ("ANTIGRAVITY_DATA_DIR", None),
+            ("MUSE_DATA_DIR", None),
+            ("XDG_DATA_HOME", None),
+        ]);
+
+        let check = check_other_agents();
+
+        assert_eq!(check.status.as_str(), "ok");
+        assert!(check.detail.contains("gemini"), "detail: {}", check.detail);
+        assert!(
+            !check.detail.contains("antigravity"),
+            "detail: {}",
+            check.detail
+        );
     }
 }

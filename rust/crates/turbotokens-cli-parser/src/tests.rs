@@ -1542,6 +1542,13 @@ fn parses_limits_command_scopes() {
     };
     assert_eq!(args.scope, LimitsScope::Codex);
     assert_eq!(args.shared.timezone.as_deref(), Some("Asia/Tokyo"));
+
+    let cli = parse(&["turbotokens", "antigravity", "limits", "--json"]);
+    let Some(Command::Limits(args)) = cli.command else {
+        panic!("expected limits command");
+    };
+    assert_eq!(args.scope, LimitsScope::Antigravity);
+    assert!(args.shared.json);
 }
 
 #[test]

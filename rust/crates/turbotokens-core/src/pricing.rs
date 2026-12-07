@@ -464,7 +464,7 @@ impl PricingMap {
         self.entries
             .get(model)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.find_entry(alias)))
+            .or_else(|| pricing_alias_or_stripped(model).and_then(|alias| self.find_entry(alias)))
             .or_else(|| {
                 provider_qualified_pricing_key(model)
                     .and_then(|key| self.entries.get(&key).copied())
@@ -518,7 +518,9 @@ impl PricingMap {
         self.context_limits
             .get(model)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.context_limit_entry(alias)))
+            .or_else(|| {
+                pricing_alias_or_stripped(model).and_then(|alias| self.context_limit_entry(alias))
+            })
             .or_else(|| self.context_limit_entry(model))
     }
 
@@ -552,7 +554,9 @@ impl PricingMap {
             .entries
             .get(model)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.entries.get(alias).copied()))
+            .or_else(|| {
+                pricing_alias_or_stripped(model).and_then(|alias| self.entries.get(alias).copied())
+            })
             .unwrap_or_else(Pricing::empty);
 
         let new_input = override_value.input_cost_per_token.unwrap_or(base.input);
@@ -1243,6 +1247,170 @@ impl PricingMap {
         ] {
             self.context_limits.insert(model.to_string(), 200_000);
         }
+
+        // Built-in Claude 5.5 fallbacks for offline snapshots that predate them.
+        // Preserve richer embedded LiteLLM metadata (such as `fast`) when present.
+        self.entries
+            .entry("claude-opus-5-5".to_string())
+            .or_insert_with(|| Pricing {
+                input: 4e-6,
+                output: 20e-6,
+                cache_create: 5e-6,
+                cache_read: 0.2e-6,
+                cache_read_explicit: true,
+                input_above_200k: None,
+                output_above_200k: None,
+                cache_create_above_200k: None,
+                cache_read_above_200k: None,
+                long_context_threshold: None,
+                fast_multiplier: fast_multiplier_overrides
+                    .multiplier_for("claude-opus-5-5")
+                    .unwrap_or(1.0),
+            });
+        self.context_limits
+            .entry("claude-opus-5-5".to_string())
+            .or_insert(1_000_000);
+        self.entries
+            .entry("claude-sonnet-5-5".to_string())
+            .or_insert(Pricing {
+                input: 2e-6,
+                output: 10e-6,
+                cache_create: 2.5e-6,
+                cache_read: 0.1e-6,
+                cache_read_explicit: true,
+                input_above_200k: None,
+                output_above_200k: None,
+                cache_create_above_200k: None,
+                cache_read_above_200k: None,
+                long_context_threshold: None,
+                fast_multiplier: 1.0,
+            });
+        self.context_limits
+            .entry("claude-sonnet-5-5".to_string())
+            .or_insert(1_000_000);
+
+        // Built-in Google Gemini pricing so offline reports always price current
+        // Gemini families even when bare keys are absent from LiteLLM snapshots.
+        let gemini_flat = |input: f64, output: f64, cache_read: f64| Pricing {
+            input,
+            output,
+            cache_create: input * 1.25,
+            cache_read,
+            cache_read_explicit: true,
+            input_above_200k: None,
+            output_above_200k: None,
+            cache_create_above_200k: None,
+            cache_read_above_200k: None,
+            long_context_threshold: None,
+            fast_multiplier: 1.0,
+        };
+        let gemini_tiered = |input: f64,
+                             output: f64,
+                             cache_read: f64,
+                             input_above_200k: f64,
+                             output_above_200k: f64,
+                             cache_read_above_200k: f64| Pricing {
+            input,
+            output,
+            cache_create: input * 1.25,
+            cache_read,
+            cache_read_explicit: true,
+            input_above_200k: Some(input_above_200k),
+            output_above_200k: Some(output_above_200k),
+            cache_create_above_200k: None,
+            cache_read_above_200k: Some(cache_read_above_200k),
+            long_context_threshold: None,
+            fast_multiplier: 1.0,
+        };
+        let gemini_3_pro = gemini_tiered(2e-6, 12e-6, 0.2e-6, 4e-6, 18e-6, 0.4e-6);
+        let gemini_3_flash = gemini_flat(0.5e-6, 3e-6, 0.05e-6);
+        let gemini_3_8_flash = gemini_flat(0.75e-6, 3.75e-6, 0.075e-6);
+        for (model, pricing, context_limit) in [
+            (
+                "gemini-4-argon",
+                gemini_flat(4e-6, 20e-6, 0.2e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-carbon",
+                gemini_flat(4e-6, 20e-6, 0.2e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-neon",
+                gemini_flat(3e-6, 15e-6, 0.15e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-hydrogen",
+                gemini_flat(1.5e-6, 7.5e-6, 0.075e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-live",
+                gemini_flat(0.75e-6, 4.5e-6, 0.075e-6),
+                131_072,
+            ),
+            ("gemini-3.8-flash", gemini_3_8_flash, 1_048_576),
+            (
+                "gemini-3.8-flash-cyber",
+                gemini_flat(1.5e-6, 7.5e-6, 0.15e-6),
+                1_048_576,
+            ),
+            ("gemini-3.7-flash", gemini_3_8_flash, 1_048_576),
+            ("gemini-3.6-flash", gemini_3_8_flash, 1_048_576),
+            (
+                "gemini-3.5-flash",
+                gemini_flat(1.5e-6, 9e-6, 0.15e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-3.5-flash-lite",
+                gemini_flat(0.3e-6, 2.5e-6, 0.03e-6),
+                1_048_576,
+            ),
+            ("gemini-3.1-pro", gemini_3_pro, 1_048_576),
+            ("gemini-3.1-pro-preview", gemini_3_pro, 1_048_576),
+            (
+                "gemini-3.1-flash-lite",
+                gemini_flat(0.25e-6, 1.5e-6, 0.025e-6),
+                1_048_576,
+            ),
+            ("gemini-3-pro", gemini_3_pro, 1_048_576),
+            ("gemini-3-pro-preview", gemini_3_pro, 1_048_576),
+            ("gemini-3-flash", gemini_3_flash, 1_048_576),
+            ("gemini-3-flash-preview", gemini_3_flash, 1_048_576),
+            (
+                "gemini-2.5-pro",
+                gemini_tiered(1.25e-6, 10e-6, 0.125e-6, 2.5e-6, 15e-6, 0.25e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.5-flash",
+                gemini_flat(0.3e-6, 2.5e-6, 0.03e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.5-flash-lite",
+                gemini_flat(0.1e-6, 0.4e-6, 0.01e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.0-flash",
+                gemini_flat(0.1e-6, 0.4e-6, 0.025e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.0-flash-lite",
+                gemini_flat(0.075e-6, 0.3e-6, 0.01875e-6),
+                1_048_576,
+            ),
+        ] {
+            self.entries.entry(model.to_string()).or_insert(pricing);
+            self.context_limits
+                .entry(model.to_string())
+                .or_insert(context_limit);
+        }
     }
 }
 
@@ -1492,8 +1660,48 @@ fn pricing_alias(model: &str) -> Option<&'static str> {
     match model {
         "gpt-5.6" => Some("gpt-5.6-sol"),
         "gpt-5.3-spark" => Some("gpt-5.3-codex-spark"),
+        "gemini-pro-orchestrator-argon" => Some("gemini-4-argon"),
+        "gemini-pro-orchestrator" | "gemini-pro-orchestrator-carbon" => Some("gemini-4-carbon"),
+        "gemini-pro-orchestrator-neon" => Some("gemini-4-neon"),
+        "claude-opus-5.5" => Some("claude-opus-5-5"),
+        "claude-sonnet-5.5" => Some("claude-sonnet-5-5"),
         _ => None,
     }
+}
+
+/// Resolves static aliases as well as effort-suffixed variants (e.g.
+/// `gemini-4-neon-xhigh`, `claude-opus-5-5-high`) to their canonical pricing key.
+fn pricing_alias_or_stripped(model: &str) -> Option<&str> {
+    if let Some(alias) = pricing_alias(model) {
+        return Some(alias);
+    }
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    if bare != model
+        && let Some(alias) = pricing_alias(bare)
+    {
+        return Some(alias);
+    }
+    let stripped = strip_model_effort_suffix(model)?;
+    if let Some(alias) = pricing_alias(stripped) {
+        return Some(alias);
+    }
+    let stripped_bare = stripped.rsplit('/').next().unwrap_or(stripped);
+    if stripped_bare != stripped
+        && let Some(alias) = pricing_alias(stripped_bare)
+    {
+        return Some(alias);
+    }
+    Some(stripped)
+}
+
+fn strip_model_effort_suffix(model: &str) -> Option<&str> {
+    let base = ["-xhigh", "-high", "-medium", "-low", "-max"]
+        .into_iter()
+        .find_map(|suffix| model.strip_suffix(suffix))?;
+    let bare = base.rsplit('/').next().unwrap_or(base);
+    (bare.starts_with("gemini-4-")
+        || (bare.starts_with("claude-") && (bare.ends_with("-5-5") || bare.ends_with("-5.5"))))
+    .then_some(base)
 }
 
 fn matches_model_suffix(part: &str, base: &str) -> bool {
@@ -2715,8 +2923,109 @@ mod tests {
     fn embedded_build_time_pricing_is_compact() {
         assert!(BUILD_TIME_PRICING_JSON.len() < 200_000);
         assert!(!BUILD_TIME_PRICING_JSON.contains("\"source\""));
-        assert!(!BUILD_TIME_PRICING_JSON.contains("vertex_ai/"));
+        assert!(!BUILD_TIME_PRICING_JSON.contains("vertex_ai/claude-"));
+        assert!(!BUILD_TIME_PRICING_JSON.contains("bedrock/"));
         assert!(BUILD_TIME_PRICING_JSON.contains("claude-opus-4-6"));
+        assert!(BUILD_TIME_PRICING_JSON.contains("gemini-"));
+    }
+
+    #[test]
+    fn embedded_pricing_includes_google_gemini_gemma_and_orchestrator_aliases() {
+        let pricing = PricingMap::load_embedded();
+
+        let argon = pricing.find("gemini-4-argon").unwrap();
+        assert_eq!(argon.input, 4e-6);
+        assert_eq!(argon.output, 20e-6);
+        assert_eq!(argon.cache_read, 0.2e-6);
+        assert_eq!(pricing.context_limit("gemini-4-argon"), Some(1_048_576));
+
+        let neon = pricing.find("gemini-4-neon").unwrap();
+        assert_eq!(neon.input, 3e-6);
+        assert_eq!(neon.output, 15e-6);
+        assert_eq!(neon.cache_read, 0.15e-6);
+        assert_eq!(
+            pricing.find("gemini-4-neon-xhigh").unwrap().input,
+            neon.input
+        );
+        assert_eq!(
+            pricing.context_limit("gemini-4-neon-xhigh"),
+            Some(1_048_576)
+        );
+
+        let hydrogen = pricing.find("gemini-4-hydrogen").unwrap();
+        assert_eq!(hydrogen.input, 1.5e-6);
+        assert_eq!(hydrogen.output, 7.5e-6);
+        assert_eq!(hydrogen.cache_read, 0.075e-6);
+
+        let live = pricing.find("gemini-4-live").unwrap();
+        assert_eq!(live.input, 0.75e-6);
+        assert_eq!(live.output, 4.5e-6);
+        assert_eq!(pricing.context_limit("gemini-4-live"), Some(131_072));
+
+        let flash_38 = pricing.find("gemini-3.8-flash").unwrap();
+        assert_eq!(flash_38.input, 0.75e-6);
+        assert_eq!(flash_38.output, 3.75e-6);
+
+        let pro_31 = pricing.find("gemini-3.1-pro").unwrap();
+        assert_eq!(pro_31.input, 2e-6);
+        assert_eq!(pro_31.output, 12e-6);
+        assert_eq!(pro_31.input_above_200k, Some(4e-6));
+        assert_eq!(pro_31.output_above_200k, Some(18e-6));
+
+        let pro_25 = pricing.find("gemini-2.5-pro").unwrap();
+        assert_eq!(pro_25.input, 1.25e-6);
+        assert_eq!(pro_25.output, 10e-6);
+        assert_eq!(pro_25.input_above_200k, Some(2.5e-6));
+        assert_eq!(pro_25.output_above_200k, Some(15e-6));
+
+        // Orchestrator aliases resolve to their underlying Gemini 4 tiers.
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator-argon").unwrap().input,
+            argon.input
+        );
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator").unwrap().input,
+            pricing.find("gemini-4-carbon").unwrap().input
+        );
+        assert_eq!(
+            pricing
+                .find("gemini-pro-orchestrator-carbon")
+                .unwrap()
+                .input,
+            pricing.find("gemini-4-carbon").unwrap().input
+        );
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator-neon").unwrap().input,
+            neon.input
+        );
+        assert_eq!(
+            pricing.context_limit("gemini-pro-orchestrator-neon"),
+            Some(1_048_576)
+        );
+
+        // Claude 5.5 built-ins and effort suffixes resolve cleanly.
+        let opus_55 = pricing.find("claude-opus-5-5").unwrap();
+        assert_eq!(opus_55.input, 4e-6);
+        assert_eq!(opus_55.output, 20e-6);
+        assert_eq!(opus_55.cache_read, 0.2e-6);
+        assert_eq!(
+            pricing.find("claude-opus-5-5-high").unwrap().input,
+            opus_55.input
+        );
+        assert_eq!(
+            pricing.context_limit("claude-opus-5-5-xhigh"),
+            Some(1_000_000)
+        );
+        let sonnet_55 = pricing.find("claude-sonnet-5-5").unwrap();
+        assert_eq!(sonnet_55.input, 2e-6);
+        assert_eq!(sonnet_55.output, 10e-6);
+        assert_eq!(
+            pricing.find("claude-sonnet-5-5-medium").unwrap().input,
+            sonnet_55.input
+        );
+
+        // Gemma 4 from embedded LiteLLM snapshot resolves offline.
+        assert!(pricing.find("gemma-4-26b-a4b-it").is_some());
     }
 
     #[test]

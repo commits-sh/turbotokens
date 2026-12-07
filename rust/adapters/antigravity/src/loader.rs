@@ -820,4 +820,132 @@ mod tests {
 
         assert!(error.to_string().contains("parse Antigravity metadata"));
     }
+
+    #[test]
+    fn resolves_unknown_placeholder_ids_from_gen_metadata_and_prefers_concrete_context() {
+        let fixture = Fixture::new();
+        // Model ID 1999 is not in the static placeholder table, so steps referencing
+        // 1999 must resolve via the per-DB gen_metadata map (gm.1.3 -> gm.1.19).
+        // Model ID 1998 has no gen_metadata mapping, so a step with concrete context
+        // still prefers context over unresolved model_placeholder_m998.
+        let gm_usage = UsageFixture {
+            model_id: Some(1999),
+            input_tokens: 1_000,
+            total_output_tokens: 200,
+            visible_output_tokens: 200,
+            response_id: Some("resp-1999"),
+            ..UsageFixture::default()
+        };
+        let step_usage_mapped = UsageFixture {
+            model_id: Some(1999),
+            input_tokens: 1_000,
+            total_output_tokens: 200,
+            visible_output_tokens: 200,
+            response_id: Some("resp-1999"),
+            ..UsageFixture::default()
+        };
+        let step_usage_unmapped = UsageFixture {
+            model_id: Some(1998),
+            input_tokens: 500,
+            total_output_tokens: 100,
+            visible_output_tokens: 100,
+            response_id: Some("resp-1998"),
+            ..UsageFixture::default()
+        };
+        create_database(
+            &fixture.path("conversations/dynamic-ids.db"),
+            &[(
+                1,
+                metadata_blob(
+                    Some("gemini-4-neon-xhigh"),
+                    Some(gm_usage),
+                    Some((1_778_500_000, 0)),
+                    &[],
+                ),
+            )],
+            &[
+                (
+                    1,
+                    step_metadata_blob(
+                        None,
+                        Some(step_usage_mapped),
+                        Some((1_778_500_000, 0)),
+                        &[],
+                        Some(24),
+                    ),
+                ),
+                (
+                    2,
+                    step_metadata_blob(
+                        Some("Gemini 4 Argon (High)"),
+                        Some(step_usage_unmapped),
+                        Some((1_778_500_005, 0)),
+                        &[],
+                        Some(24),
+                    ),
+                ),
+            ],
+            &[],
+        );
+
+        let entries = load_from_fixture(&fixture, true);
+
+        assert_eq!(entries.len(), 2);
+        let mapped = entries
+            .iter()
+            .find(|entry| entry.data.message.id.as_deref() == Some("resp-1999"))
+            .unwrap();
+        let unmapped = entries
+            .iter()
+            .find(|entry| entry.data.message.id.as_deref() == Some("resp-1998"))
+            .unwrap();
+        assert_eq!(mapped.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(unmapped.model.as_deref(), Some("gemini-4-argon"));
+        assert!(mapped.cost > 0.0);
+        assert!(unmapped.cost > 0.0);
+        assert!(mapped.missing_pricing_model.is_none());
+        assert!(unmapped.missing_pricing_model.is_none());
+    }
+
+    #[test]
+    fn falls_back_to_sibling_transcript_when_db_only_has_unresolved_placeholder() {
+        let fixture = Fixture::new();
+        let session_id = "abc-transcript-fallback";
+        create_database(
+            &fixture.path(format!("conversations/{session_id}.db")),
+            &[(
+                1,
+                metadata_blob(
+                    None,
+                    Some(UsageFixture {
+                        model_id: Some(1997),
+                        input_tokens: 2_000,
+                        total_output_tokens: 500,
+                        visible_output_tokens: 500,
+                        response_id: Some("resp-transcript"),
+                        ..UsageFixture::default()
+                    }),
+                    Some((1_778_600_000, 0)),
+                    &[],
+                ),
+            )],
+            &[],
+            &[],
+        );
+        let _ = fixture.write_file(
+            format!("brain/{session_id}/.system_generated/logs/transcript.jsonl"),
+            [
+                r#"{"step_index":0,"type":"USER_INPUT","content":"hello"}"#,
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-xhigh"}"#,
+            ]
+            .join("\n"),
+        );
+
+        let entries = load_from_fixture(&fixture, true);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model.as_deref(), Some("gemini-4-neon"));
+        assert!(entries[0].cost > 0.0);
+        assert!(entries[0].missing_pricing_model.is_none());
+    }
 }

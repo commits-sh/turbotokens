@@ -62,7 +62,7 @@
 			},
 			{
 				"name": "limits",
-				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex)"
+				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)"
 			},
 			{
 				"name": "import",
@@ -221,7 +221,7 @@
 		},
 		{
 			"path": ["limits"],
-			"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex)",
+			"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)",
 			"usage": "turbotokens limits <OPTIONS>",
 			"options": "limits_options"
 		},
@@ -772,6 +772,10 @@
 				{
 					"name": "session",
 					"description": "Show Antigravity usage grouped by session"
+				},
+				{
+					"name": "limits",
+					"description": "Show Antigravity plan-limit / quota usage (5-hour and weekly windows)"
 				}
 			]
 		},
@@ -798,6 +802,12 @@
 			"description": "Show Antigravity usage grouped by session",
 			"usage": "turbotokens antigravity session <OPTIONS>",
 			"options": "agent_options"
+		},
+		{
+			"path": ["antigravity", "limits"],
+			"description": "Show Antigravity plan-limit / quota usage (5-hour and weekly windows)",
+			"usage": "turbotokens antigravity limits <OPTIONS>",
+			"options": "limits_options"
 		},
 		{
 			"path": ["kimi"],
