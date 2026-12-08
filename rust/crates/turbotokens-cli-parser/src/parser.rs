@@ -5,10 +5,10 @@ use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, HeatmapArgs, ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs,
-    MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs, SharedArgs,
-    SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
-    ZCODE_AGENT_REPORTS, normalize_date_bound,
+    DaemonArgs, DailyArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs, LimitsArgs, LimitsScope,
+    LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS, STANDARD_AGENT_REPORTS,
+    SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
+    WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -221,50 +221,7 @@ fn parse_command(
             }
             Ok(Command::Blocks(args))
         }
-        "statusline" => {
-            let mut args = StatuslineArgs::default();
-            config.apply_statusline_args(&mut args);
-            while parser.peek().is_some() {
-                match parser.next_flag()?.as_str() {
-                    "-O" | "--offline" => args.offline = true,
-                    "--no-offline" => args.no_offline = true,
-                    "-B" | "--visual-burn-rate" => {
-                        args.visual_burn_rate =
-                            parse_visual_burn_rate(&parser.value_for("--visual-burn-rate")?)?
-                    }
-                    "--cost-source" => {
-                        args.cost_source = parse_cost_source(&parser.value_for("--cost-source")?)?
-                    }
-                    "--cache" => args.cache = true,
-                    "--no-cache" => args.no_cache = true,
-                    "--refresh-interval" => {
-                        args.refresh_interval = parser
-                            .value_for("--refresh-interval")?
-                            .parse()
-                            .map_err(|_| "Invalid value for --refresh-interval".to_string())?
-                    }
-                    "--context-low-threshold" => {
-                        args.context_low_threshold = parser
-                            .value_for("--context-low-threshold")?
-                            .parse()
-                            .map_err(|_| "Invalid value for --context-low-threshold".to_string())?
-                    }
-                    "--context-medium-threshold" => {
-                        args.context_medium_threshold = parser
-                            .value_for("--context-medium-threshold")?
-                            .parse()
-                            .map_err(|_| {
-                                "Invalid value for --context-medium-threshold".to_string()
-                            })?
-                    }
-                    "-z" | "--timezone" => args.timezone = Some(parser.value_for("--timezone")?),
-                    "--config" => args.config = Some(PathBuf::from(parser.value_for("--config")?)),
-                    "--debug" => args.debug = true,
-                    flag => return Err(format!("Unknown statusline option '{flag}'")),
-                }
-            }
-            Ok(Command::Statusline(args))
-        }
+        "statusline" => parse_statusline_command(parser, config, None),
         "live" | "stream" => {
             let mut args = LiveArgs {
                 shared,
@@ -496,14 +453,8 @@ fn parse_command(
             STANDARD_AGENT_REPORTS,
             Command::Copilot,
         ),
-        "gemini" => parse_basic_agent_command(
-            parser,
-            shared,
-            "gemini",
-            STANDARD_AGENT_REPORTS,
-            Command::Gemini,
-        ),
-        "antigravity" => parse_antigravity_command(parser, shared),
+        "gemini" => parse_gemini_command(parser, shared),
+        "antigravity" => parse_antigravity_command(parser, shared, config),
         "kimi" => parse_basic_agent_command(
             parser,
             shared,
@@ -772,13 +723,82 @@ fn parse_basic_agent_command(
     Ok(command(agent_command_args(shared, kind)))
 }
 
+fn parse_statusline_command(
+    parser: &mut ArgParser,
+    config: &dyn CliConfig,
+    default_agent: Option<LiveAgent>,
+) -> Result<Command, String> {
+    let mut args = StatuslineArgs {
+        default_agent,
+        ..StatuslineArgs::default()
+    };
+    config.apply_statusline_args(&mut args);
+    while parser.peek().is_some() {
+        match parser.next_flag()?.as_str() {
+            "-O" | "--offline" => args.offline = true,
+            "--no-offline" => args.no_offline = true,
+            "-B" | "--visual-burn-rate" => {
+                args.visual_burn_rate =
+                    parse_visual_burn_rate(&parser.value_for("--visual-burn-rate")?)?
+            }
+            "--cost-source" => {
+                args.cost_source = parse_cost_source(&parser.value_for("--cost-source")?)?
+            }
+            "--cache" => args.cache = true,
+            "--no-cache" => args.no_cache = true,
+            "--refresh-interval" => {
+                args.refresh_interval = parser
+                    .value_for("--refresh-interval")?
+                    .parse()
+                    .map_err(|_| "Invalid value for --refresh-interval".to_string())?
+            }
+            "--context-low-threshold" => {
+                args.context_low_threshold = parser
+                    .value_for("--context-low-threshold")?
+                    .parse()
+                    .map_err(|_| "Invalid value for --context-low-threshold".to_string())?
+            }
+            "--context-medium-threshold" => {
+                args.context_medium_threshold = parser
+                    .value_for("--context-medium-threshold")?
+                    .parse()
+                    .map_err(|_| "Invalid value for --context-medium-threshold".to_string())?
+            }
+            "-z" | "--timezone" => args.timezone = Some(parser.value_for("--timezone")?),
+            "--config" => args.config = Some(PathBuf::from(parser.value_for("--config")?)),
+            "--debug" => args.debug = true,
+            flag => return Err(format!("Unknown statusline option '{flag}'")),
+        }
+    }
+    Ok(Command::Statusline(args))
+}
+
+fn parse_gemini_command(parser: &mut ArgParser, shared: SharedArgs) -> Result<Command, String> {
+    if matches!(parser.peek(), Some("limits")) {
+        parser.next();
+        return parse_limits_command(parser, shared, LimitsScope::Gemini);
+    }
+    parse_basic_agent_command(
+        parser,
+        shared,
+        "gemini",
+        GEMINI_AGENT_REPORTS,
+        Command::Gemini,
+    )
+}
+
 fn parse_antigravity_command(
     parser: &mut ArgParser,
     shared: SharedArgs,
+    config: &dyn CliConfig,
 ) -> Result<Command, String> {
     if matches!(parser.peek(), Some("limits")) {
         parser.next();
         return parse_limits_command(parser, shared, LimitsScope::Antigravity);
+    }
+    if matches!(parser.peek(), Some("statusline")) {
+        parser.next();
+        return parse_statusline_command(parser, config, Some(LiveAgent::Antigravity));
     }
     parse_basic_agent_command(
         parser,
@@ -1106,9 +1126,13 @@ fn unsupported_agent_report_error(args: &[String]) -> Option<String> {
     }
 
     let display = agent_display_name(agent);
-    let message = if matches!(report.as_str(), "blocks" | "statusline") {
+    let message = if report == "blocks" {
         format!(
             "The \"{report}\" report is only available for Claude Code usage.\nUse \"turbotokens {agent} daily\" for {display} usage reports."
+        )
+    } else if report == "statusline" {
+        format!(
+            "The \"{report}\" report is only available for Claude Code and Antigravity usage.\nUse \"turbotokens {agent} daily\" for {display} usage reports."
         )
     } else {
         format!(
@@ -1219,13 +1243,14 @@ fn agent_report_supported(agent: &str, report: &str) -> bool {
         "codex" => matches!(report, "daily" | "monthly" | "session" | "limits"),
         "antigravity" => matches!(
             report,
-            "daily" | "weekly" | "monthly" | "session" | "limits"
+            "daily" | "weekly" | "monthly" | "session" | "statusline" | "limits"
         ),
-        "opencode" | "zcode" | "muse" => {
+        "opencode" | "gemini" | "zcode" | "muse" => {
             matches!(report, "daily" | "weekly" | "monthly" | "session")
+                || (agent == "gemini" && report == "limits")
         }
         "amp" | "droid" | "codebuff" | "hermes" | "pi" | "goose" | "grok" | "kilo" | "copilot"
-        | "gemini" | "kimi" | "qwen" | "openclaw" => {
+        | "kimi" | "qwen" | "openclaw" => {
             matches!(report, "daily" | "monthly" | "session")
         }
         _ => false,

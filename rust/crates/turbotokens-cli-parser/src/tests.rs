@@ -1567,13 +1567,37 @@ fn parses_limits_command_scopes() {
     };
     assert_eq!(args.scope, LimitsScope::Antigravity);
     assert!(args.shared.json);
+
+    let cli = parse(&["turbotokens", "gemini", "limits", "--json"]);
+    let Some(Command::Limits(args)) = cli.command else {
+        panic!("expected limits command");
+    };
+    assert_eq!(args.scope, LimitsScope::Gemini);
+    assert!(args.shared.json);
+
+    let cli = parse(&["turbotokens", "gemini", "weekly", "--last", "2"]);
+    let Some(Command::Gemini(args)) = cli.command else {
+        panic!("expected gemini command");
+    };
+    assert_eq!(args.kind, AgentReportKind::Weekly);
+    assert_eq!(args.shared.last, Some(2));
+
+    let cli = parse(&["turbotokens", "antigravity", "statusline", "--offline"]);
+    let Some(Command::Statusline(args)) = cli.command else {
+        panic!("expected statusline command");
+    };
+    assert!(args.offline);
 }
 
 #[test]
 fn rejects_limits_command_for_agents_without_plan_limits() {
     assert_eq!(
-        parse_error(&["turbotokens", "gemini", "limits"]),
-        "The \"limits\" report is not available for Gemini CLI usage.\nUse \"turbotokens gemini daily\" for Gemini CLI usage reports."
+        parse_error(&["turbotokens", "kimi", "limits"]),
+        "The \"limits\" report is not available for Kimi usage.\nUse \"turbotokens kimi daily\" for Kimi usage reports."
+    );
+    assert_eq!(
+        parse_error(&["turbotokens", "codex", "statusline"]),
+        "The \"statusline\" report is only available for Claude Code and Antigravity usage.\nUse \"turbotokens codex daily\" for Codex usage reports."
     );
 }
 

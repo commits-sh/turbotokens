@@ -62,7 +62,7 @@
 			},
 			{
 				"name": "limits",
-				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)"
+				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Gemini CLI, Antigravity)"
 			},
 			{
 				"name": "import",
@@ -725,12 +725,20 @@
 					"description": "Show Gemini CLI usage grouped by date"
 				},
 				{
+					"name": "weekly",
+					"description": "Show Gemini CLI usage grouped by week"
+				},
+				{
 					"name": "monthly",
 					"description": "Show Gemini CLI usage grouped by month"
 				},
 				{
 					"name": "session",
 					"description": "Show Gemini CLI usage grouped by session"
+				},
+				{
+					"name": "limits",
+					"description": "Show Gemini CLI plan-limit / quota usage"
 				}
 			]
 		},
@@ -738,6 +746,12 @@
 			"path": ["gemini", "daily"],
 			"description": "Show Gemini CLI usage grouped by date",
 			"usage": "turbotokens gemini daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["gemini", "weekly"],
+			"description": "Show Gemini CLI usage grouped by week",
+			"usage": "turbotokens gemini weekly <OPTIONS>",
 			"options": "agent_period_options"
 		},
 		{
@@ -751,6 +765,12 @@
 			"description": "Show Gemini CLI usage grouped by session",
 			"usage": "turbotokens gemini session <OPTIONS>",
 			"options": "agent_options"
+		},
+		{
+			"path": ["gemini", "limits"],
+			"description": "Show Gemini CLI plan-limit / quota usage",
+			"usage": "turbotokens gemini limits <OPTIONS>",
+			"options": "limits_options"
 		},
 		{
 			"path": ["antigravity"],
@@ -772,6 +792,10 @@
 				{
 					"name": "session",
 					"description": "Show Antigravity usage grouped by session"
+				},
+				{
+					"name": "statusline",
+					"description": "Display compact status line for Antigravity hooks with hybrid time+file caching (Beta)"
 				},
 				{
 					"name": "limits",
@@ -802,6 +826,12 @@
 			"description": "Show Antigravity usage grouped by session",
 			"usage": "turbotokens antigravity session <OPTIONS>",
 			"options": "agent_options"
+		},
+		{
+			"path": ["antigravity", "statusline"],
+			"description": "Display compact status line for Antigravity hooks with hybrid time+file caching (Beta)",
+			"usage": "turbotokens antigravity statusline <OPTIONS>",
+			"options": "statusline_options"
 		},
 		{
 			"path": ["antigravity", "limits"],

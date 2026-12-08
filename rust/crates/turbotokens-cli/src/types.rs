@@ -174,6 +174,7 @@ pub enum LimitsScope {
     All,
     Claude,
     Codex,
+    Gemini,
     Antigravity,
 }
 
@@ -216,6 +217,7 @@ pub struct StatuslineArgs {
     pub config: Option<PathBuf>,
     pub debug: bool,
     pub model_label_aliases: HashMap<String, String>,
+    pub default_agent: Option<LiveAgent>,
 }
 
 #[derive(Clone)]
@@ -245,6 +247,13 @@ pub enum AgentReportKind {
 
 pub const STANDARD_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
     ("daily", AgentReportKind::Daily),
+    ("monthly", AgentReportKind::Monthly),
+    ("session", AgentReportKind::Session),
+];
+
+pub const GEMINI_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
+    ("daily", AgentReportKind::Daily),
+    ("weekly", AgentReportKind::Weekly),
     ("monthly", AgentReportKind::Monthly),
     ("session", AgentReportKind::Session),
 ];
@@ -301,6 +310,7 @@ impl Default for StatuslineArgs {
             config: None,
             debug: false,
             model_label_aliases: HashMap::new(),
+            default_agent: None,
         }
     }
 }

@@ -51,7 +51,7 @@ pub fn summarize_entries(
             Ok(summarize_summaries_by_bucket(
                 &daily,
                 BucketKind::Weekly,
-                WeekDay::Sunday,
+                WeekDay::Monday,
             ))
         }
     }

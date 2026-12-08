@@ -540,7 +540,12 @@ fn render_statusline(
         None
     };
 
-    let agent = infer_statusline_agent(hook, matched_agent.or(both_agent));
+    let default_agent = match args.default_agent {
+        Some(LiveAgent::Antigravity) => Some(StatuslineAgent::Antigravity),
+        Some(LiveAgent::Gemini) => Some(StatuslineAgent::Gemini),
+        _ => None,
+    };
+    let agent = infer_statusline_agent(hook, matched_agent.or(both_agent), default_agent);
     let today_shared = statusline_today_shared(args, shared, utc_now());
     let (today_cost, blocks) = load_statusline_today_and_blocks(agent, args, shared, &today_shared);
     let active_block = blocks.iter().find(|block| block.is_active && !block.is_gap);
@@ -696,6 +701,7 @@ fn is_gemini_model_hint(model: &HookModel) -> bool {
 fn infer_statusline_agent(
     hook: &StatuslineHook,
     matched_agent: Option<StatuslineAgent>,
+    default_agent: Option<StatuslineAgent>,
 ) -> StatuslineAgent {
     if let Some(agent) = matched_agent {
         return agent;
@@ -706,7 +712,7 @@ fn infer_statusline_agent(
     if is_gemini_model_hint(&hook.model) {
         return StatuslineAgent::Gemini;
     }
-    StatuslineAgent::Claude
+    default_agent.unwrap_or(StatuslineAgent::Claude)
 }
 
 fn load_statusline_today_and_blocks(
