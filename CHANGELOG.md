@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 · 2026-12-08
+
+- Add `turbotokens gemini limits` (polling Cloud Code `retrieveUserQuota` via `GEMINI_OAUTH_ACCESS_TOKEN` or `oauth_creds.json`), `turbotokens gemini weekly`, and `turbotokens antigravity statusline` subcommand routing.
+- Enrich `turbotokens [antigravity] limits` with active-window local token and API-equivalent cost accounting plus estimated remaining capacity at current model mix (both in terminal output and JSON fields `remainingPercent`, `windowLocalTokens`, `windowLocalCostUsd`, `estimatedRemainingTokens`, `estimatedRemainingCostUsd`).
+
 ## 1.2.0 · 2026-12-08
 
 - Turbo Tokens is part of commits.sh: the repository moved to `commits-sh/turbotokens` (old `seammoney/turbotokens` links, installs and downloads redirect), the README and artwork say so, and the [developer guide](https://commits.sh/docs/turbotokens) on commits.sh covers building a real-time token feed. The `turbotokens` npm package and command names are unchanged.
