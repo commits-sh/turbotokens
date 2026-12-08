@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, Pricing, PricingMap, Result, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost_for_usage, calculate_cost_from_pricing,
+    apply_total_token_fallback, calculate_cost_for_usage_at, calculate_cost_from_pricing,
     cli::CostMode, fast::LinePrefilter, format_date_tz, missing_pricing_model_for_usage,
 };
 use turbotokens_adapter_common::jsonl;
@@ -115,6 +115,7 @@ impl<'a> PiStoreContext<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn cost(
         self,
         raw_model: Option<&str>,
@@ -123,14 +124,26 @@ impl<'a> PiStoreContext<'a> {
         display_cost: Option<f64>,
         mode: CostMode,
         pricing: Option<&PricingMap>,
+        timestamp: crate::TimestampMs,
     ) -> f64 {
         match self {
-            Self::Default => {
-                calculate_cost_for_usage(display_model, usage, display_cost, mode, pricing)
-            }
-            Self::Named { .. } => {
-                calculate_store_cost(raw_model, display_model, usage, display_cost, mode, pricing)
-            }
+            Self::Default => calculate_cost_for_usage_at(
+                display_model,
+                usage,
+                display_cost,
+                mode,
+                pricing,
+                Some(timestamp),
+            ),
+            Self::Named { .. } => calculate_store_cost(
+                raw_model,
+                display_model,
+                usage,
+                display_cost,
+                mode,
+                pricing,
+                timestamp,
+            ),
         }
     }
 
@@ -219,6 +232,7 @@ fn read_session_file_with_context(
             display_cost,
             mode,
             pricing,
+            timestamp,
         );
         let missing_pricing_model = context.missing_pricing_model(
             raw_model.as_deref(),
@@ -318,15 +332,26 @@ fn calculate_store_cost(
     display_cost: Option<f64>,
     mode: CostMode,
     pricing: Option<&PricingMap>,
+    timestamp: crate::TimestampMs,
 ) -> f64 {
     match mode {
         CostMode::Display => display_cost.unwrap_or(0.0),
         CostMode::Auto => display_cost.unwrap_or_else(|| {
-            calculate_store_cost_from_tokens(raw_model, display_model, usage, pricing)
+            calculate_store_cost_from_tokens(
+                raw_model,
+                display_model,
+                usage,
+                pricing,
+                Some(timestamp),
+            )
         }),
-        CostMode::Calculate => {
-            calculate_store_cost_from_tokens(raw_model, display_model, usage, pricing)
-        }
+        CostMode::Calculate => calculate_store_cost_from_tokens(
+            raw_model,
+            display_model,
+            usage,
+            pricing,
+            Some(timestamp),
+        ),
     }
 }
 
@@ -335,8 +360,9 @@ fn calculate_store_cost_from_tokens(
     display_model: Option<&str>,
     usage: TokenUsageRaw,
     pricing: Option<&PricingMap>,
+    timestamp: Option<crate::TimestampMs>,
 ) -> f64 {
-    let Some(pricing) = store_pricing(raw_model, display_model, pricing) else {
+    let Some(pricing) = store_pricing(raw_model, display_model, pricing, timestamp) else {
         return 0.0;
     };
     calculate_cost_from_pricing(usage, pricing)
@@ -357,7 +383,7 @@ fn missing_store_pricing_model(
         return None;
     }
     let raw_model = raw_model?;
-    store_pricing(Some(raw_model), display_model, pricing)
+    store_pricing(Some(raw_model), display_model, pricing, None)
         .is_none()
         .then(|| crate::model_aliases::resolve_model_name(raw_model).into_owned())
 }
@@ -366,11 +392,22 @@ fn store_pricing(
     raw_model: Option<&str>,
     display_model: Option<&str>,
     pricing: Option<&PricingMap>,
+    timestamp: Option<crate::TimestampMs>,
 ) -> Option<Pricing> {
     let pricing = pricing?;
     display_model
-        .and_then(|model| pricing.find_exact(model))
-        .or_else(|| raw_model.and_then(|model| pricing.find(model)))
+        .and_then(|model| {
+            pricing.find_exact(model).map(|_| match timestamp {
+                Some(ts) => pricing.find_at(model, ts).unwrap(),
+                None => pricing.find_exact(model).unwrap(),
+            })
+        })
+        .or_else(|| {
+            raw_model.and_then(|model| match timestamp {
+                Some(ts) => pricing.find_at(model, ts),
+                None => pricing.find(model),
+            })
+        })
 }
 
 pub(super) fn entry_id_for_store(store_name: &str, entry: &LoadedEntry) -> String {
@@ -630,5 +667,37 @@ mod tests {
         .unwrap();
 
         assert_ne!(entry_id(&pi), entry_id_for_store("omp", &omp));
+    }
+
+    #[test]
+    fn bills_gemini_3_8_flash_across_jan_2027_cutover_in_default_and_named_stores() {
+        let fixture = fs_fixture!({
+            "sessions/project-a/agent_session-a.jsonl": [
+                r#"{"type":"message","timestamp":"2026-12-31T23:59:59.999Z","message":{"role":"assistant","model":"gemini-3.8-flash","usage":{"input":1000000,"output":1000000}}}"#,
+                r#"{"type":"message","timestamp":"2027-01-01T00:00:00.000Z","message":{"role":"assistant","model":"gemini-3.8-flash","usage":{"input":1000000,"output":1000000}}}"#,
+            ]
+            .join("\n"),
+        });
+        let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+        let pricing = PricingMap::load_embedded();
+
+        let default_entries =
+            read_session_file(&file, None, CostMode::Calculate, Some(&pricing)).unwrap();
+        assert_eq!(default_entries.len(), 2);
+        assert!((default_entries[0].cost - 4.5).abs() < 1e-9);
+        assert!((default_entries[1].cost - 9.0).abs() < 1e-9);
+
+        let named_entries = read_session_file_for_store(
+            &file,
+            &fixture.path("sessions"),
+            None,
+            CostMode::Calculate,
+            Some(&pricing),
+            "omp",
+        )
+        .unwrap();
+        assert_eq!(named_entries.len(), 2);
+        assert!((named_entries[0].cost - 4.5).abs() < 1e-9);
+        assert!((named_entries[1].cost - 9.0).abs() < 1e-9);
     }
 }

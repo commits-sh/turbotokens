@@ -14,7 +14,7 @@ use turbotokens_adapter_common::jsonl;
 use super::paths;
 use crate::{
     LoadedEntry, PricingMap, Result, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost_for_usage,
+    apply_total_token_fallback, calculate_cost_for_usage_at,
     cli::{CostMode, SharedArgs},
     debug_log,
     fast::LinePrefilter,
@@ -176,7 +176,7 @@ fn parse_line(
         cache_creation: None,
         ..display_usage
     };
-    let cost = calculate_qwen_cost(&model, billable_usage, mode, pricing);
+    let cost = calculate_qwen_cost(&model, billable_usage, mode, pricing, timestamp);
     let missing_pricing_model = missing_qwen_pricing(&model, billable_usage, mode, pricing);
     let data = UsageEntry {
         session_id: Some(session_id.clone()),
@@ -214,12 +214,20 @@ fn calculate_qwen_cost(
     usage: TokenUsageRaw,
     mode: CostMode,
     pricing: Option<&PricingMap>,
+    timestamp: TimestampMs,
 ) -> f64 {
     for candidate in qwen_model_candidates(model) {
         if mode == CostMode::Display
             || pricing.is_some_and(|pricing| pricing.find(&candidate).is_some())
         {
-            return calculate_cost_for_usage(Some(&candidate), usage, None, mode, pricing);
+            return calculate_cost_for_usage_at(
+                Some(&candidate),
+                usage,
+                None,
+                mode,
+                pricing,
+                Some(timestamp),
+            );
         }
     }
     0.0
@@ -327,6 +335,7 @@ mod tests {
             },
             CostMode::Calculate,
             Some(&pricing),
+            TimestampMs::UNIX_EPOCH,
         );
 
         assert_eq!(cost, 0.0);

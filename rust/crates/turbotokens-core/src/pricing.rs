@@ -9,7 +9,10 @@ use turbotokens_cli::PricingOverride;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::fast::FxHashMap;
+use crate::{
+    TimestampMs,
+    fast::{FxHashMap, FxHashSet},
+};
 
 const BUILD_TIME_PRICING_JSON: &str =
     include_str!(concat!(env!("OUT_DIR"), "/litellm-pricing.json"));
@@ -68,13 +71,25 @@ impl Pricing {
     }
 }
 
+/// `2027-01-01T00:00:00.000Z` in Unix epoch milliseconds.
+/// Google's introductory pricing for `gemini-3.8-flash` ($0.75/$3.75 per 1M)
+/// expires at the end of 2026 and doubles to $1.50/$7.50 per 1M at this cutoff.
+pub const GEMINI_3_8_FLASH_CUTOVER_MS: i64 = 1_798_761_600_000;
+
+#[derive(Debug, Clone, Copy)]
+struct ResolvedPricing {
+    pricing: Pricing,
+    user_overridden: bool,
+}
+
 #[derive(Debug)]
 pub struct PricingMap {
     entries: FxHashMap<String, Pricing>,
     context_limits: FxHashMap<String, u64>,
+    overridden_models: FxHashSet<String>,
     enable_models_dev_fallback: bool,
     enable_embedded_models_dev_fallback: bool,
-    find_cache: OnceLock<RwLock<FxHashMap<String, Option<Pricing>>>>,
+    find_cache: OnceLock<RwLock<FxHashMap<String, Option<ResolvedPricing>>>>,
 }
 
 impl Default for PricingMap {
@@ -82,6 +97,7 @@ impl Default for PricingMap {
         Self {
             entries: FxHashMap::default(),
             context_limits: FxHashMap::default(),
+            overridden_models: FxHashSet::default(),
             enable_models_dev_fallback: false,
             enable_embedded_models_dev_fallback: false,
             find_cache: OnceLock::new(),
@@ -405,6 +421,45 @@ impl PricingMap {
     }
 
     pub fn find(&self, model: &str) -> Option<Pricing> {
+        self.find_resolved(model).map(|resolved| resolved.pricing)
+    }
+
+    /// Resolves pricing for `model` at a specific event timestamp, applying
+    /// date-effective pricing schedules (such as the Jan 1, 2027 `gemini-3.8-flash`
+    /// rate cutover) unless the matched entry was explicitly overridden via `--pricing`.
+    pub fn find_at(&self, model: &str, timestamp: TimestampMs) -> Option<Pricing> {
+        let resolved = self.find_resolved(model)?;
+        if resolved.user_overridden {
+            return Some(resolved.pricing);
+        }
+        Some(apply_date_effective_pricing(
+            model,
+            resolved.pricing,
+            timestamp,
+        ))
+    }
+
+    /// Calculates USD cost for `usage` billed under `model` at `timestamp`.
+    pub fn calculate_cost_at(
+        &self,
+        model: &str,
+        usage: crate::TokenUsageRaw,
+        timestamp: TimestampMs,
+    ) -> Option<f64> {
+        let pricing = self.find_at(model, timestamp)?;
+        let multiplier = if matches!(usage.speed, Some(crate::types::Speed::Fast)) {
+            pricing.fast_multiplier
+        } else {
+            1.0
+        };
+        Some(crate::cost::calculate_cost_from_pricing(usage, pricing) * multiplier)
+    }
+
+    pub fn has_override(&self, model: &str) -> bool {
+        self.overridden_models.contains(model)
+    }
+
+    fn find_resolved(&self, model: &str) -> Option<ResolvedPricing> {
         // Fast path: check the model-level cache first. When the same model
         // name is looked up repeatedly (e.g. across thousands of entries with
         // only a few dozen unique models), the cache avoids re-running the
@@ -423,17 +478,18 @@ impl PricingMap {
         let alias = crate::model_aliases::resolve_model_name(model);
         let resolved_alias = alias.as_ref();
         let result = self
-            .find_entry_or_alias(model)
+            .find_entry_or_alias_resolved(model)
             .or_else(|| {
                 (resolved_alias != model)
-                    .then(|| self.find_entry_or_alias(resolved_alias))
+                    .then(|| self.find_entry_or_alias_resolved(resolved_alias))
                     .flatten()
             })
             .or_else(|| {
                 self.enable_models_dev_fallback
                     .then(|| {
-                        models_dev_pricing()
-                            .and_then(|pricing| pricing.find_entry_or_alias(resolved_alias))
+                        models_dev_pricing().and_then(|pricing| {
+                            pricing.find_entry_or_alias_resolved(resolved_alias)
+                        })
                     })
                     .flatten()
             })
@@ -442,7 +498,9 @@ impl PricingMap {
             // fuzzy alias matching. It works offline, unlike the network source.
             .or_else(|| {
                 self.enable_embedded_models_dev_fallback
-                    .then(|| embedded_models_dev_pricing().find_entry_or_alias(resolved_alias))
+                    .then(|| {
+                        embedded_models_dev_pricing().find_entry_or_alias_resolved(resolved_alias)
+                    })
                     .flatten()
             });
         // Store the result (including None for misses) so repeated lookups
@@ -460,20 +518,47 @@ impl PricingMap {
         self.entries.get(model).copied()
     }
 
-    fn find_entry_or_alias(&self, model: &str) -> Option<Pricing> {
+    fn resolve_exact(&self, key: &str) -> Option<ResolvedPricing> {
         self.entries
-            .get(model)
+            .get(key)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.find_entry(alias)))
-            .or_else(|| {
-                provider_qualified_pricing_key(model)
-                    .and_then(|key| self.entries.get(&key).copied())
+            .map(|pricing| ResolvedPricing {
+                pricing,
+                user_overridden: self.overridden_models.contains(key),
             })
-            .or_else(|| self.find_entry(model))
     }
 
+    fn find_entry_or_alias_resolved(&self, model: &str) -> Option<ResolvedPricing> {
+        if self.overridden_models.contains(model)
+            && let Some(resolved) = self.resolve_exact(model)
+        {
+            return Some(resolved);
+        }
+        let bare = model.rsplit('/').next().unwrap_or(model);
+        if bare != model
+            && self.overridden_models.contains(bare)
+            && let Some(resolved) = self.resolve_exact(bare)
+        {
+            return Some(resolved);
+        }
+        self.resolve_exact(model)
+            .or_else(|| {
+                pricing_alias_or_stripped(model).and_then(|alias| self.find_entry_resolved(alias))
+            })
+            .or_else(|| {
+                provider_qualified_pricing_key(model).and_then(|key| self.resolve_exact(&key))
+            })
+            .or_else(|| self.find_entry_resolved(model))
+    }
+
+    #[cfg(test)]
     fn find_entry(&self, model: &str) -> Option<Pricing> {
-        self.entries.get(model).copied().or_else(|| {
+        self.find_entry_resolved(model)
+            .map(|resolved| resolved.pricing)
+    }
+
+    fn find_entry_resolved(&self, model: &str) -> Option<ResolvedPricing> {
+        self.resolve_exact(model).or_else(|| {
             let normalized_model = normalized_pricing_key(model);
             self.entries
                 .iter()
@@ -483,7 +568,10 @@ impl PricingMap {
                 .max_by(|(left, _), (right, _)| {
                     left.len().cmp(&right.len()).then_with(|| right.cmp(left))
                 })
-                .map(|(_, pricing)| *pricing)
+                .map(|(matched_key, pricing)| ResolvedPricing {
+                    pricing: *pricing,
+                    user_overridden: self.overridden_models.contains(matched_key),
+                })
         })
     }
 
@@ -518,7 +606,9 @@ impl PricingMap {
         self.context_limits
             .get(model)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.context_limit_entry(alias)))
+            .or_else(|| {
+                pricing_alias_or_stripped(model).and_then(|alias| self.context_limit_entry(alias))
+            })
             .or_else(|| self.context_limit_entry(model))
     }
 
@@ -552,7 +642,9 @@ impl PricingMap {
             .entries
             .get(model)
             .copied()
-            .or_else(|| pricing_alias(model).and_then(|alias| self.entries.get(alias).copied()))
+            .or_else(|| {
+                pricing_alias_or_stripped(model).and_then(|alias| self.entries.get(alias).copied())
+            })
             .unwrap_or_else(Pricing::empty);
 
         let new_input = override_value.input_cost_per_token.unwrap_or(base.input);
@@ -630,6 +722,26 @@ impl PricingMap {
                 .fast_multiplier
                 .unwrap_or(base.fast_multiplier),
         };
+
+        let has_cost_override = override_value.input_cost_per_token.is_some()
+            || override_value.output_cost_per_token.is_some()
+            || override_value.cache_creation_input_token_cost.is_some()
+            || override_value.cache_read_input_token_cost.is_some()
+            || override_value
+                .input_cost_per_token_above_200k_tokens
+                .is_some()
+            || override_value
+                .output_cost_per_token_above_200k_tokens
+                .is_some()
+            || override_value
+                .cache_creation_input_token_cost_above_200k_tokens
+                .is_some()
+            || override_value
+                .cache_read_input_token_cost_above_200k_tokens
+                .is_some();
+        if has_cost_override {
+            self.overridden_models.insert(model.to_string());
+        }
 
         self.entries.insert(model.to_string(), pricing);
         if let Some(limit) = override_value.max_input_tokens {
@@ -1243,6 +1355,175 @@ impl PricingMap {
         ] {
             self.context_limits.insert(model.to_string(), 200_000);
         }
+
+        // Built-in Claude 5.5 fallbacks for offline snapshots that predate them.
+        // Preserve richer embedded LiteLLM metadata (such as `fast`) when present.
+        self.entries
+            .entry("claude-opus-5-5".to_string())
+            .or_insert_with(|| Pricing {
+                input: 4e-6,
+                output: 20e-6,
+                cache_create: 5e-6,
+                cache_read: 0.2e-6,
+                cache_read_explicit: true,
+                input_above_200k: None,
+                output_above_200k: None,
+                cache_create_above_200k: None,
+                cache_read_above_200k: None,
+                long_context_threshold: None,
+                fast_multiplier: fast_multiplier_overrides
+                    .multiplier_for("claude-opus-5-5")
+                    .unwrap_or(1.0),
+            });
+        self.context_limits
+            .entry("claude-opus-5-5".to_string())
+            .or_insert(1_000_000);
+        self.entries
+            .entry("claude-sonnet-5-5".to_string())
+            .or_insert(Pricing {
+                input: 2e-6,
+                output: 10e-6,
+                cache_create: 2.5e-6,
+                cache_read: 0.1e-6,
+                cache_read_explicit: true,
+                input_above_200k: None,
+                output_above_200k: None,
+                cache_create_above_200k: None,
+                cache_read_above_200k: None,
+                long_context_threshold: None,
+                fast_multiplier: 1.0,
+            });
+        self.context_limits
+            .entry("claude-sonnet-5-5".to_string())
+            .or_insert(1_000_000);
+
+        // Built-in Google Gemini pricing so offline reports always price current
+        // Gemini families even when bare keys are absent from LiteLLM snapshots.
+        let gemini_flat = |input: f64, output: f64, cache_read: f64| Pricing {
+            input,
+            output,
+            cache_create: input * 1.25,
+            cache_read,
+            cache_read_explicit: true,
+            input_above_200k: None,
+            output_above_200k: None,
+            cache_create_above_200k: None,
+            cache_read_above_200k: None,
+            long_context_threshold: None,
+            fast_multiplier: 1.0,
+        };
+        let gemini_tiered = |input: f64,
+                             output: f64,
+                             cache_read: f64,
+                             input_above_200k: f64,
+                             output_above_200k: f64,
+                             cache_read_above_200k: f64| Pricing {
+            input,
+            output,
+            cache_create: input * 1.25,
+            cache_read,
+            cache_read_explicit: true,
+            input_above_200k: Some(input_above_200k),
+            output_above_200k: Some(output_above_200k),
+            cache_create_above_200k: None,
+            cache_read_above_200k: Some(cache_read_above_200k),
+            long_context_threshold: None,
+            fast_multiplier: 1.0,
+        };
+        let gemini_3_pro = gemini_tiered(2e-6, 12e-6, 0.2e-6, 4e-6, 18e-6, 0.4e-6);
+        let gemini_3_flash = gemini_flat(0.5e-6, 3e-6, 0.05e-6);
+        let gemini_3_6_flash = gemini_flat(0.75e-6, 3.75e-6, 0.075e-6);
+        let gemini_3_8_flash = Pricing {
+            cache_create: 0.75e-6,
+            ..gemini_3_6_flash
+        };
+        for (model, pricing, context_limit) in [
+            (
+                "gemini-4-argon",
+                gemini_flat(4e-6, 20e-6, 0.2e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-carbon",
+                gemini_flat(4e-6, 20e-6, 0.2e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-neon",
+                gemini_flat(3e-6, 15e-6, 0.15e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-hydrogen",
+                gemini_flat(1.5e-6, 7.5e-6, 0.075e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-4-live",
+                gemini_flat(0.75e-6, 4.5e-6, 0.075e-6),
+                131_072,
+            ),
+            ("gemini-3.8-flash", gemini_3_8_flash, 1_048_576),
+            ("gemini-flash-latest", gemini_3_8_flash, 1_048_576),
+            (
+                "gemini-3.8-flash-cyber",
+                gemini_flat(1.5e-6, 7.5e-6, 0.15e-6),
+                1_048_576,
+            ),
+            ("gemini-3.7-flash", gemini_3_6_flash, 1_048_576),
+            ("gemini-3.6-flash", gemini_3_6_flash, 1_048_576),
+            (
+                "gemini-3.5-flash",
+                gemini_flat(1.5e-6, 9e-6, 0.15e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-3.5-flash-lite",
+                gemini_flat(0.3e-6, 2.5e-6, 0.03e-6),
+                1_048_576,
+            ),
+            ("gemini-3.1-pro", gemini_3_pro, 1_048_576),
+            ("gemini-3.1-pro-preview", gemini_3_pro, 1_048_576),
+            (
+                "gemini-3.1-flash-lite",
+                gemini_flat(0.25e-6, 1.5e-6, 0.025e-6),
+                1_048_576,
+            ),
+            ("gemini-3-pro", gemini_3_pro, 1_048_576),
+            ("gemini-3-pro-preview", gemini_3_pro, 1_048_576),
+            ("gemini-3-flash", gemini_3_flash, 1_048_576),
+            ("gemini-3-flash-preview", gemini_3_flash, 1_048_576),
+            (
+                "gemini-2.5-pro",
+                gemini_tiered(1.25e-6, 10e-6, 0.125e-6, 2.5e-6, 15e-6, 0.25e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.5-flash",
+                gemini_flat(0.3e-6, 2.5e-6, 0.03e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.5-flash-lite",
+                gemini_flat(0.1e-6, 0.4e-6, 0.01e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.0-flash",
+                gemini_flat(0.1e-6, 0.4e-6, 0.025e-6),
+                1_048_576,
+            ),
+            (
+                "gemini-2.0-flash-lite",
+                gemini_flat(0.075e-6, 0.3e-6, 0.01875e-6),
+                1_048_576,
+            ),
+        ] {
+            self.entries.entry(model.to_string()).or_insert(pricing);
+            self.context_limits
+                .entry(model.to_string())
+                .or_insert(context_limit);
+        }
     }
 }
 
@@ -1492,8 +1773,142 @@ fn pricing_alias(model: &str) -> Option<&'static str> {
     match model {
         "gpt-5.6" => Some("gpt-5.6-sol"),
         "gpt-5.3-spark" => Some("gpt-5.3-codex-spark"),
+        "gemini-pro-orchestrator-argon" => Some("gemini-4-argon"),
+        "gemini-pro-orchestrator" | "gemini-pro-orchestrator-carbon" => Some("gemini-4-carbon"),
+        "gemini-pro-orchestrator-neon" => Some("gemini-4-neon"),
+        "model_placeholder_m318" | "MODEL_PLACEHOLDER_M318" => Some("gemini-3.8-flash"),
+        "claude-opus-5.5" => Some("claude-opus-5-5"),
+        "claude-sonnet-5.5" => Some("claude-sonnet-5-5"),
         _ => None,
     }
+}
+
+/// Resolves static aliases as well as effort-suffixed variants (e.g.
+/// `gemini-4-neon-xhigh`, `claude-opus-5-5-high`) to their canonical pricing key.
+fn pricing_alias_or_stripped(model: &str) -> Option<&str> {
+    if let Some(alias) = pricing_alias(model) {
+        return Some(alias);
+    }
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    if bare != model
+        && let Some(alias) = pricing_alias(bare)
+    {
+        return Some(alias);
+    }
+    let stripped = strip_model_effort_suffix(model)?;
+    if let Some(alias) = pricing_alias(stripped) {
+        return Some(alias);
+    }
+    let stripped_bare = stripped.rsplit('/').next().unwrap_or(stripped);
+    if stripped_bare != stripped
+        && let Some(alias) = pricing_alias(stripped_bare)
+    {
+        return Some(alias);
+    }
+    Some(stripped)
+}
+
+fn strip_model_effort_suffix(model: &str) -> Option<&str> {
+    let base = ["-xhigh", "-high", "-medium", "-low", "-max"]
+        .into_iter()
+        .find_map(|suffix| model.strip_suffix(suffix))?;
+    let bare = base.rsplit('/').next().unwrap_or(base);
+    (bare.starts_with("gemini-4-")
+        || (bare.starts_with("claude-") && (bare.ends_with("-5-5") || bare.ends_with("-5.5"))))
+    .then_some(base)
+}
+
+fn apply_date_effective_pricing(model: &str, pricing: Pricing, timestamp: TimestampMs) -> Pricing {
+    let alias = crate::model_aliases::resolve_model_name(model);
+    let static_alias =
+        pricing_alias_or_stripped(model).or_else(|| pricing_alias_or_stripped(alias.as_ref()));
+    if !is_gemini_3_8_flash_scheduled_model(model)
+        && !is_gemini_3_8_flash_scheduled_model(alias.as_ref())
+        && !static_alias.is_some_and(is_gemini_3_8_flash_scheduled_model)
+    {
+        return pricing;
+    }
+    if timestamp.as_millis() >= GEMINI_3_8_FLASH_CUTOVER_MS {
+        Pricing {
+            input: 1.5e-6,
+            output: 7.5e-6,
+            cache_create: 1.5e-6,
+            cache_read: 0.15e-6,
+            cache_read_explicit: true,
+            ..pricing
+        }
+    } else {
+        Pricing {
+            input: 0.75e-6,
+            output: 3.75e-6,
+            cache_create: 0.75e-6,
+            cache_read: 0.075e-6,
+            cache_read_explicit: true,
+            ..pricing
+        }
+    }
+}
+
+fn is_gemini_3_8_flash_scheduled_model(model: &str) -> bool {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let without_tag = if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((_, tail)) = rest.split_once(']')
+    {
+        tail.trim()
+    } else {
+        trimmed
+    };
+    let bare = without_tag
+        .rsplit('/')
+        .next()
+        .unwrap_or(without_tag)
+        .to_ascii_lowercase();
+    if bare == "gemini-flash-latest" {
+        return true;
+    }
+    let Some(rest) = bare
+        .strip_prefix("gemini-3.8-flash")
+        .or_else(|| bare.strip_prefix("gemini-3-8-flash"))
+    else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let rest = rest
+        .strip_prefix("-preview")
+        .or_else(|| rest.strip_prefix("-exp"))
+        .unwrap_or(rest);
+    if rest.is_empty() {
+        return true;
+    }
+    matches!(
+        rest,
+        "-latest" | "-thinking" | "-high" | "-medium" | "-low" | "-xhigh" | "-max"
+    ) || is_numeric_or_date_suffix(rest)
+}
+
+fn is_numeric_or_date_suffix(suffix: &str) -> bool {
+    let Some(rest) = suffix.strip_prefix('-') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let is_mm_dd = rest.len() == 5
+        && rest.as_bytes()[0..2].iter().all(u8::is_ascii_digit)
+        && rest.as_bytes()[2] == b'-'
+        && rest.as_bytes()[3..5].iter().all(u8::is_ascii_digit);
+    let is_yyyy_mm_dd = rest.len() == 10
+        && rest.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+        && rest.as_bytes()[4] == b'-'
+        && rest.as_bytes()[5..7].iter().all(u8::is_ascii_digit)
+        && rest.as_bytes()[7] == b'-'
+        && rest.as_bytes()[8..10].iter().all(u8::is_ascii_digit);
+    rest.bytes().all(|byte| byte.is_ascii_digit()) || is_mm_dd || is_yyyy_mm_dd
 }
 
 fn matches_model_suffix(part: &str, base: &str) -> bool {
@@ -2283,7 +2698,14 @@ mod tests {
 
     #[test]
     fn gpt_5_6_alias_resolves_to_sol_across_pricing_metadata() {
-        let pricing = PricingMap::load_embedded();
+        let mut pricing = PricingMap::load_embedded();
+        // Upstream LiteLLM later published a distinct `gpt-5.6` entry; remove
+        // any direct `gpt-5.6` keys so this test exercises the static alias.
+        pricing.entries.remove("gpt-5.6");
+        pricing.entries.remove("openai/gpt-5.6");
+        pricing.context_limits.remove("gpt-5.6");
+        pricing.context_limits.remove("openai/gpt-5.6");
+        pricing.clear_find_cache();
         let alias = pricing.find("gpt-5.6").unwrap();
         let sol = pricing.find("gpt-5.6-sol").unwrap();
 
@@ -2715,8 +3137,109 @@ mod tests {
     fn embedded_build_time_pricing_is_compact() {
         assert!(BUILD_TIME_PRICING_JSON.len() < 200_000);
         assert!(!BUILD_TIME_PRICING_JSON.contains("\"source\""));
-        assert!(!BUILD_TIME_PRICING_JSON.contains("vertex_ai/"));
+        assert!(!BUILD_TIME_PRICING_JSON.contains("vertex_ai/claude-"));
+        assert!(!BUILD_TIME_PRICING_JSON.contains("bedrock/"));
         assert!(BUILD_TIME_PRICING_JSON.contains("claude-opus-4-6"));
+        assert!(BUILD_TIME_PRICING_JSON.contains("gemini-"));
+    }
+
+    #[test]
+    fn embedded_pricing_includes_google_gemini_gemma_and_orchestrator_aliases() {
+        let pricing = PricingMap::load_embedded();
+
+        let argon = pricing.find("gemini-4-argon").unwrap();
+        assert_eq!(argon.input, 4e-6);
+        assert_eq!(argon.output, 20e-6);
+        assert_eq!(argon.cache_read, 0.2e-6);
+        assert_eq!(pricing.context_limit("gemini-4-argon"), Some(1_048_576));
+
+        let neon = pricing.find("gemini-4-neon").unwrap();
+        assert_eq!(neon.input, 3e-6);
+        assert_eq!(neon.output, 15e-6);
+        assert_eq!(neon.cache_read, 0.15e-6);
+        assert_eq!(
+            pricing.find("gemini-4-neon-xhigh").unwrap().input,
+            neon.input
+        );
+        assert_eq!(
+            pricing.context_limit("gemini-4-neon-xhigh"),
+            Some(1_048_576)
+        );
+
+        let hydrogen = pricing.find("gemini-4-hydrogen").unwrap();
+        assert_eq!(hydrogen.input, 1.5e-6);
+        assert_eq!(hydrogen.output, 7.5e-6);
+        assert_eq!(hydrogen.cache_read, 0.075e-6);
+
+        let live = pricing.find("gemini-4-live").unwrap();
+        assert_eq!(live.input, 0.75e-6);
+        assert_eq!(live.output, 4.5e-6);
+        assert_eq!(pricing.context_limit("gemini-4-live"), Some(131_072));
+
+        let flash_38 = pricing.find("gemini-3.8-flash").unwrap();
+        assert_eq!(flash_38.input, 0.75e-6);
+        assert_eq!(flash_38.output, 3.75e-6);
+
+        let pro_31 = pricing.find("gemini-3.1-pro").unwrap();
+        assert_eq!(pro_31.input, 2e-6);
+        assert_eq!(pro_31.output, 12e-6);
+        assert_eq!(pro_31.input_above_200k, Some(4e-6));
+        assert_eq!(pro_31.output_above_200k, Some(18e-6));
+
+        let pro_25 = pricing.find("gemini-2.5-pro").unwrap();
+        assert_eq!(pro_25.input, 1.25e-6);
+        assert_eq!(pro_25.output, 10e-6);
+        assert_eq!(pro_25.input_above_200k, Some(2.5e-6));
+        assert_eq!(pro_25.output_above_200k, Some(15e-6));
+
+        // Orchestrator aliases resolve to their underlying Gemini 4 tiers.
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator-argon").unwrap().input,
+            argon.input
+        );
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator").unwrap().input,
+            pricing.find("gemini-4-carbon").unwrap().input
+        );
+        assert_eq!(
+            pricing
+                .find("gemini-pro-orchestrator-carbon")
+                .unwrap()
+                .input,
+            pricing.find("gemini-4-carbon").unwrap().input
+        );
+        assert_eq!(
+            pricing.find("gemini-pro-orchestrator-neon").unwrap().input,
+            neon.input
+        );
+        assert_eq!(
+            pricing.context_limit("gemini-pro-orchestrator-neon"),
+            Some(1_048_576)
+        );
+
+        // Claude 5.5 built-ins and effort suffixes resolve cleanly.
+        let opus_55 = pricing.find("claude-opus-5-5").unwrap();
+        assert_eq!(opus_55.input, 4e-6);
+        assert_eq!(opus_55.output, 20e-6);
+        assert_eq!(opus_55.cache_read, 0.2e-6);
+        assert_eq!(
+            pricing.find("claude-opus-5-5-high").unwrap().input,
+            opus_55.input
+        );
+        assert_eq!(
+            pricing.context_limit("claude-opus-5-5-xhigh"),
+            Some(1_000_000)
+        );
+        let sonnet_55 = pricing.find("claude-sonnet-5-5").unwrap();
+        assert_eq!(sonnet_55.input, 2e-6);
+        assert_eq!(sonnet_55.output, 10e-6);
+        assert_eq!(
+            pricing.find("claude-sonnet-5-5-medium").unwrap().input,
+            sonnet_55.input
+        );
+
+        // Gemma 4 from embedded LiteLLM snapshot resolves offline.
+        assert!(pricing.find("gemma-4-26b-a4b-it").is_some());
     }
 
     #[test]
@@ -2805,6 +3328,13 @@ mod tests {
         #[test]
         fn exact_override_wins_over_gpt_5_6_alias() {
             let mut pricing = PricingMap::load_embedded();
+            // Exercise override merging against the `gpt-5.6` -> `gpt-5.6-sol`
+            // alias even when upstream LiteLLM carries a direct `gpt-5.6` row.
+            pricing.entries.remove("gpt-5.6");
+            pricing.entries.remove("openai/gpt-5.6");
+            pricing.context_limits.remove("gpt-5.6");
+            pricing.context_limits.remove("openai/gpt-5.6");
+            pricing.clear_find_cache();
             let sol = pricing.find("gpt-5.6-sol").unwrap();
             let overrides = build_overrides("gpt-5.6", |o| {
                 o.input_cost_per_token = Some(42e-6);
@@ -3014,6 +3544,141 @@ mod tests {
             assert_eq!(entry.cache_read, 5e-7); // explicit value, not 2e-7
             // cache_create still scaled since not explicitly provided
             assert!((entry.cache_create - 2.5e-6).abs() < 1e-15);
+        }
+
+        #[test]
+        fn applies_gemini_3_8_flash_jan_2027_pricing_cutover_across_boundary() {
+            let pricing = PricingMap::load_embedded();
+            let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+            let at_cutover = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+            assert_eq!(
+                before.as_millis(),
+                crate::pricing::GEMINI_3_8_FLASH_CUTOVER_MS - 1
+            );
+            assert_eq!(
+                at_cutover.as_millis(),
+                crate::pricing::GEMINI_3_8_FLASH_CUTOVER_MS
+            );
+
+            let usage = crate::TokenUsageRaw {
+                input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                cache_creation_input_tokens: 1_000_000,
+                cache_read_input_tokens: 1_000_000,
+                ..crate::TokenUsageRaw::default()
+            };
+
+            for model in [
+                "gemini-3.8-flash",
+                "gemini-3.8-flash-preview",
+                "gemini-3.8-flash-preview-05-20",
+                "gemini-3.8-flash-preview-2026-12-01",
+                "gemini-flash-latest",
+                "google/gemini-3.8-flash",
+                "vertex_ai/gemini-3.8-flash",
+                "gemini/gemini-3.8-flash",
+                "model_placeholder_m318",
+            ] {
+                let dec = pricing.find_at(model, before).unwrap();
+                assert_eq!(dec.input, 0.75e-6, "pre-cutover input for {model}");
+                assert_eq!(dec.output, 3.75e-6, "pre-cutover output for {model}");
+                assert_eq!(
+                    dec.cache_read, 0.075e-6,
+                    "pre-cutover cache_read for {model}"
+                );
+                assert_eq!(
+                    dec.cache_create, 0.75e-6,
+                    "pre-cutover cache_create for {model}"
+                );
+                let dec_cost = pricing.calculate_cost_at(model, usage, before).unwrap();
+                assert!(
+                    (dec_cost - (0.75 + 3.75 + 0.75 + 0.075)).abs() < 1e-12,
+                    "pre-cutover cost for {model}: {dec_cost}"
+                );
+
+                let jan = pricing.find_at(model, at_cutover).unwrap();
+                assert_eq!(jan.input, 1.5e-6, "post-cutover input for {model}");
+                assert_eq!(jan.output, 7.5e-6, "post-cutover output for {model}");
+                assert_eq!(
+                    jan.cache_read, 0.15e-6,
+                    "post-cutover cache_read for {model}"
+                );
+                assert_eq!(
+                    jan.cache_create, 1.5e-6,
+                    "post-cutover cache_create for {model}"
+                );
+                let jan_cost = pricing.calculate_cost_at(model, usage, at_cutover).unwrap();
+                assert!(
+                    (jan_cost - (1.5 + 7.5 + 1.5 + 0.15)).abs() < 1e-12,
+                    "post-cutover cost for {model}: {jan_cost}"
+                );
+            }
+        }
+
+        #[test]
+        fn gemini_3_8_flash_cutover_preserves_user_pricing_overrides() {
+            let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+            let at_cutover = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+            let overrides = build_overrides("gemini-3.8-flash", |o| {
+                o.input_cost_per_token = Some(2.0e-6);
+                o.output_cost_per_token = Some(9.0e-6);
+                o.cache_creation_input_token_cost = Some(2.0e-6);
+                o.cache_read_input_token_cost = Some(0.2e-6);
+            });
+            let pricing = PricingMap::load_with_overrides(true, false, overrides.iter());
+
+            for model in [
+                "gemini-3.8-flash",
+                "gemini-3.8-flash-preview",
+                "google/gemini-3.8-flash",
+                "vertex_ai/gemini-3.8-flash",
+                "gemini/gemini-3.8-flash",
+                "openrouter/google/gemini-3.8-flash",
+            ] {
+                for ts in [before, at_cutover] {
+                    let entry = pricing.find_at(model, ts).unwrap();
+                    assert_eq!(entry.input, 2.0e-6, "override input for {model}");
+                    assert_eq!(entry.output, 9.0e-6, "override output for {model}");
+                    assert_eq!(entry.cache_read, 0.2e-6, "override cache_read for {model}");
+                    assert_eq!(
+                        entry.cache_create, 2.0e-6,
+                        "override cache_create for {model}"
+                    );
+                }
+            }
+            assert_eq!(
+                PricingMap::load_embedded().context_limit("model_placeholder_m318"),
+                Some(1_048_576)
+            );
+        }
+
+        #[test]
+        fn gemini_3_8_flash_cutover_does_not_affect_cyber_or_unrelated_models() {
+            let pricing = PricingMap::load_embedded();
+            let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+            let at_cutover = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+
+            for model in ["gemini-3.8-flash-cyber", "vertex_ai/gemini-3.8-flash-cyber"] {
+                let dec = pricing.find_at(model, before).unwrap();
+                let jan = pricing.find_at(model, at_cutover).unwrap();
+                assert_eq!(dec.input, 1.5e-6, "{model} pre-cutover stays $1.50");
+                assert_eq!(dec.output, 7.5e-6, "{model} pre-cutover stays $7.50");
+                assert_eq!(jan.input, 1.5e-6, "{model} post-cutover stays $1.50");
+                assert_eq!(jan.output, 7.5e-6, "{model} post-cutover stays $7.50");
+            }
+
+            let flash_37_jan = pricing.find_at("gemini-3.7-flash", at_cutover).unwrap();
+            assert_eq!(flash_37_jan.input, 0.75e-6);
+            assert_eq!(flash_37_jan.output, 3.75e-6);
+            assert!(!crate::pricing::is_gemini_3_8_flash_scheduled_model(
+                "gemini/gemini-3.8-flash-tts"
+            ));
+            assert!(!crate::pricing::is_gemini_3_8_flash_scheduled_model(
+                "gemini/gemini-3.8-flash-lite-tts"
+            ));
+            assert!(!crate::pricing::is_gemini_3_8_flash_scheduled_model(
+                "dashscope/qwen3.8-flash"
+            ));
         }
     }
 }

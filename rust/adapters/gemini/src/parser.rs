@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     LoadedEntry, PricingMap, Result, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost_for_usage, cli::CostMode, format_date_tz,
+    apply_total_token_fallback, calculate_cost_for_usage_at, cli::CostMode, format_date_tz,
     missing_pricing_model_for_candidates, non_empty_json_string,
 };
 use turbotokens_adapter_common::jsonl;
@@ -101,7 +101,8 @@ struct GeminiTokens {
 #[derive(Debug, Clone)]
 pub(super) struct GeminiUsageEvent {
     pub(super) timestamp: TimestampMs,
-    timestamp_text: String,
+    pub(super) timestamp_text: String,
+    pub(super) has_explicit_timestamp: bool,
     session_id: String,
     model: String,
     input_tokens: u64,
@@ -109,14 +110,43 @@ pub(super) struct GeminiUsageEvent {
     cache_read_tokens: u64,
     reasoning_tokens: u64,
     total_tokens: u64,
-    message_id: Option<String>,
+    pub(super) message_id: Option<String>,
+    pub(super) live_key: Option<String>,
+}
+
+pub(super) enum JsonParseOutcome {
+    Parsed(Vec<GeminiUsageEvent>),
+    /// Complete valid JSON that is not a Gemini usage session (for example
+    /// `logs.json` arrays or unrelated configuration JSON objects).
+    NonSession,
+    /// Truncated or syntactically incomplete JSON (for example a session file
+    /// caught mid-rewrite by `turbotokens live`) that should be retried next tick.
+    Incomplete,
 }
 
 pub(super) fn parse_json_file(path: &Path) -> Result<Vec<GeminiUsageEvent>> {
     let fallback_timestamp = file_modified_timestamp(path);
     let content = fs::read_to_string(path)?;
-    let Ok(record) = serde_json::from_str::<GeminiRecord>(&content) else {
-        return Ok(Vec::new());
+    Ok(
+        match parse_json_content(path, &content, fallback_timestamp) {
+            JsonParseOutcome::Parsed(events) => events,
+            JsonParseOutcome::NonSession | JsonParseOutcome::Incomplete => Vec::new(),
+        },
+    )
+}
+
+/// Parses a whole-file Gemini JSON session document, distinguishing valid
+/// non-session JSON from truncated/mid-write JSON so `turbotokens live` can
+/// cache stamps for unrelated files without skipping mid-write retries.
+pub(super) fn parse_json_content(
+    path: &Path,
+    content: &str,
+    fallback_timestamp: TimestampMs,
+) -> JsonParseOutcome {
+    let record = match serde_json::from_str::<GeminiRecord>(content) {
+        Ok(record) => record,
+        Err(err) if err.is_data() => return JsonParseOutcome::NonSession,
+        Err(_) => return JsonParseOutcome::Incomplete,
     };
     let session_id = record.session_id().unwrap_or_else(|| {
         path.file_stem()
@@ -124,7 +154,7 @@ pub(super) fn parse_json_file(path: &Path) -> Result<Vec<GeminiUsageEvent>> {
             .unwrap_or("unknown")
             .to_string()
     });
-    let session_timestamp = record
+    let explicit_session_timestamp = record
         .start_time
         .as_deref()
         .and_then(crate::parse_ts_timestamp)
@@ -133,59 +163,124 @@ pub(super) fn parse_json_file(path: &Path) -> Result<Vec<GeminiUsageEvent>> {
                 .last_updated
                 .as_deref()
                 .and_then(crate::parse_ts_timestamp)
-        })
-        .unwrap_or(fallback_timestamp);
+        });
     if let Some(messages) = record.messages.as_ref().and_then(Value::as_array) {
-        return Ok(messages
-            .iter()
-            .filter_map(Value::as_object)
-            .filter(|message| message.get("type").and_then(Value::as_str) == Some("gemini"))
-            .filter_map(|message| parse_direct_event(message, None, &session_id, session_timestamp))
-            .collect());
+        return JsonParseOutcome::Parsed(
+            messages
+                .iter()
+                .filter_map(Value::as_object)
+                .filter(|message| message.get("type").and_then(Value::as_str) == Some("gemini"))
+                .filter_map(|message| {
+                    parse_direct_event(
+                        message,
+                        None,
+                        &session_id,
+                        explicit_session_timestamp,
+                        fallback_timestamp,
+                    )
+                })
+                .collect(),
+        );
     }
     if record.r#type.as_deref() == Some("gemini") {
-        return Ok(
+        return JsonParseOutcome::Parsed(
             parse_direct_event_record(&record, None, &session_id, fallback_timestamp)
                 .into_iter()
                 .collect(),
         );
     }
-    Ok(parse_stats_events(
-        record.stats(),
-        record.model.as_deref(),
-        &session_id,
-        record
+    if record.stats().is_some() {
+        let explicit_ts = record
             .timestamp
             .as_deref()
-            .and_then(crate::parse_ts_timestamp)
-            .unwrap_or(fallback_timestamp),
-    ))
+            .and_then(crate::parse_ts_timestamp);
+        return JsonParseOutcome::Parsed(parse_stats_events(
+            record.stats(),
+            record.model.as_deref(),
+            &session_id,
+            explicit_ts.unwrap_or(fallback_timestamp),
+            explicit_ts.is_some(),
+        ));
+    }
+    JsonParseOutcome::NonSession
+}
+
+pub(super) struct GeminiJsonlCursorState {
+    session_id: String,
+    current_model: Option<String>,
+    fallback_timestamp: TimestampMs,
+}
+
+impl GeminiJsonlCursorState {
+    pub(super) fn new(path: &Path) -> Self {
+        let session_id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        Self {
+            session_id,
+            current_model: None,
+            fallback_timestamp: file_modified_timestamp(path),
+        }
+    }
+
+    pub(super) fn parse_line(&mut self, line: &[u8]) -> Vec<GeminiUsageEvent> {
+        let Ok(record) = serde_json::from_slice::<GeminiRecord>(line) else {
+            return Vec::new();
+        };
+        if let Some(value) = record.session_id() {
+            self.session_id = value;
+        }
+        if let Some(model) = record.model.clone() {
+            self.current_model = Some(model);
+        }
+        if record.r#type.as_deref() == Some("gemini") {
+            return parse_direct_event_record(
+                &record,
+                self.current_model.as_deref(),
+                &self.session_id,
+                self.fallback_timestamp,
+            )
+            .into_iter()
+            .collect();
+        }
+        let stats = record.stats();
+        if stats.is_some() {
+            let explicit_ts = record
+                .timestamp
+                .as_deref()
+                .and_then(crate::parse_ts_timestamp);
+            return parse_stats_events(
+                stats,
+                self.current_model.as_deref(),
+                &self.session_id,
+                explicit_ts.unwrap_or(self.fallback_timestamp),
+                explicit_ts.is_some(),
+            );
+        }
+        Vec::new()
+    }
 }
 
 pub(super) fn parse_jsonl_file(path: &Path) -> Result<Vec<GeminiUsageEvent>> {
-    let fallback_timestamp = file_modified_timestamp(path);
-    let mut session_id = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let mut current_model = None::<String>;
+    let mut cursor = GeminiJsonlCursorState::new(path);
     let mut events = Vec::new();
     let mut direct_event_indexes = HashMap::<String, usize>::new();
     let content = fs::read(path)?;
     for record in jsonl::records::<GeminiRecord>(&content, None) {
         if let Some(value) = record.session_id() {
-            session_id = value;
+            cursor.session_id = value;
         }
         if let Some(model) = record.model.clone() {
-            current_model = Some(model);
+            cursor.current_model = Some(model);
         }
         if record.r#type.as_deref() == Some("gemini") {
             let Some(event) = parse_direct_event_record(
                 &record,
-                current_model.as_deref(),
-                &session_id,
-                fallback_timestamp,
+                cursor.current_model.as_deref(),
+                &cursor.session_id,
+                cursor.fallback_timestamp,
             ) else {
                 continue;
             };
@@ -203,15 +298,16 @@ pub(super) fn parse_jsonl_file(path: &Path) -> Result<Vec<GeminiUsageEvent>> {
         }
         let stats = record.stats();
         if stats.is_some() {
+            let explicit_ts = record
+                .timestamp
+                .as_deref()
+                .and_then(crate::parse_ts_timestamp);
             events.extend(parse_stats_events(
                 stats,
-                current_model.as_deref(),
-                &session_id,
-                record
-                    .timestamp
-                    .as_deref()
-                    .and_then(crate::parse_ts_timestamp)
-                    .unwrap_or(fallback_timestamp),
+                cursor.current_model.as_deref(),
+                &cursor.session_id,
+                explicit_ts.unwrap_or(cursor.fallback_timestamp),
+                explicit_ts.is_some(),
             ));
         }
     }
@@ -222,18 +318,23 @@ fn parse_direct_event(
     record: &Map<String, Value>,
     model_hint: Option<&str>,
     session_id: &str,
+    session_timestamp: Option<TimestampMs>,
     fallback_timestamp: TimestampMs,
 ) -> Option<GeminiUsageEvent> {
     let tokens = parse_tokens(record.get("tokens"))?;
+    let explicit_ts = timestamp_at(record, "timestamp")
+        .or_else(|| timestamp_at(record, "created_at"))
+        .or(session_timestamp);
+    let message_id = string_at(record, "id");
     build_event(
         string_at(record, "model").as_deref().or(model_hint),
         session_id,
-        timestamp_at(record, "timestamp")
-            .or_else(|| timestamp_at(record, "created_at"))
-            .unwrap_or(fallback_timestamp),
+        explicit_ts.unwrap_or(fallback_timestamp),
+        explicit_ts.is_some(),
         tokens,
         normalize_session_input,
-        string_at(record, "id"),
+        message_id.clone(),
+        message_id,
     )
 }
 
@@ -248,23 +349,26 @@ fn parse_direct_event_record(
     fallback_timestamp: TimestampMs,
 ) -> Option<GeminiUsageEvent> {
     let tokens = parse_tokens(record.tokens.as_ref())?;
+    let explicit_ts = record
+        .timestamp
+        .as_deref()
+        .and_then(crate::parse_ts_timestamp)
+        .or_else(|| {
+            record
+                .created_at
+                .as_deref()
+                .and_then(crate::parse_ts_timestamp)
+        });
+    let message_id = record.id.clone();
     build_event(
         record.model.as_deref().or(model_hint),
         session_id,
-        record
-            .timestamp
-            .as_deref()
-            .and_then(crate::parse_ts_timestamp)
-            .or_else(|| {
-                record
-                    .created_at
-                    .as_deref()
-                    .and_then(crate::parse_ts_timestamp)
-            })
-            .unwrap_or(fallback_timestamp),
+        explicit_ts.unwrap_or(fallback_timestamp),
+        explicit_ts.is_some(),
         tokens,
         normalize_session_input,
-        record.id.clone(),
+        message_id.clone(),
+        message_id,
     )
 }
 
@@ -273,6 +377,7 @@ fn parse_stats_events(
     model_hint: Option<&str>,
     session_id: &str,
     timestamp: TimestampMs,
+    has_explicit_timestamp: bool,
 ) -> Vec<GeminiUsageEvent> {
     let Some(stats) = stats.and_then(Value::as_object) else {
         return Vec::new();
@@ -287,9 +392,11 @@ fn parse_stats_events(
                     Some(model),
                     session_id,
                     timestamp,
+                    has_explicit_timestamp,
                     tokens,
                     subtract_cached_overlap_tokens,
                     None,
+                    Some(format!("stats:{model}")),
                 )
             })
             .collect::<Vec<_>>();
@@ -300,25 +407,31 @@ fn parse_stats_events(
     let Some(tokens) = parse_tokens(Some(&Value::Object(stats.clone()))) else {
         return Vec::new();
     };
+    let model = model_hint.or(Some(DEFAULT_MODEL));
     build_event(
-        model_hint.or(Some(DEFAULT_MODEL)),
+        model,
         session_id,
         timestamp,
+        has_explicit_timestamp,
         tokens,
         subtract_cached_overlap_tokens,
         None,
+        model.map(|name| format!("stats:{name}")),
     )
     .into_iter()
     .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_event(
     model: Option<&str>,
     session_id: &str,
     timestamp: TimestampMs,
+    has_explicit_timestamp: bool,
     tokens: GeminiTokens,
     normalize_input: fn(GeminiTokens) -> (u64, u64),
     message_id: Option<String>,
+    live_key: Option<String>,
 ) -> Option<GeminiUsageEvent> {
     let model = model.filter(|model| !model.trim().is_empty())?;
     let (input_without_cache, cache_read_tokens) = normalize_input(tokens);
@@ -346,6 +459,7 @@ fn build_event(
     Some(GeminiUsageEvent {
         timestamp,
         timestamp_text: crate::format_rfc3339_millis(timestamp),
+        has_explicit_timestamp,
         session_id: session_id.to_string(),
         model: model.to_string(),
         input_tokens: display_usage.input_tokens,
@@ -354,6 +468,7 @@ fn build_event(
         reasoning_tokens: extra_total_tokens,
         total_tokens,
         message_id,
+        live_key,
     })
 }
 
@@ -428,7 +543,7 @@ fn string_at(record: &Map<String, Value>, key: &str) -> Option<String> {
     non_empty_json_string(record.get(key))
 }
 
-fn file_modified_timestamp(path: &Path) -> TimestampMs {
+pub(super) fn file_modified_timestamp(path: &Path) -> TimestampMs {
     fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -460,7 +575,7 @@ pub(super) fn event_to_loaded(
     let extra_total_tokens = event
         .total_tokens
         .saturating_sub(event.input_tokens + event.output_tokens + event.cache_read_tokens);
-    let cost = calculate_gemini_cost(&event.model, cost_usage, mode, pricing);
+    let cost = calculate_gemini_cost(&event.model, cost_usage, mode, pricing, event.timestamp);
     let missing_pricing_model = missing_gemini_pricing(&event.model, cost_usage, mode, pricing);
     let data = UsageEntry {
         session_id: Some(event.session_id.clone()),
@@ -498,18 +613,34 @@ fn calculate_gemini_cost(
     usage: TokenUsageRaw,
     mode: CostMode,
     pricing: &PricingMap,
+    timestamp: TimestampMs,
 ) -> f64 {
     match mode {
         CostMode::Display => 0.0,
         CostMode::Auto | CostMode::Calculate => {
+            let trimmed = model.trim();
+            let bare = strip_google_model_prefix(trimmed);
+            for explicit in [trimmed, bare] {
+                if pricing.has_override(explicit) {
+                    return calculate_cost_for_usage_at(
+                        Some(explicit),
+                        usage,
+                        None,
+                        CostMode::Calculate,
+                        Some(pricing),
+                        Some(timestamp),
+                    );
+                }
+            }
             for candidate in model_candidates(model) {
                 if pricing.find(&candidate).is_some() {
-                    return calculate_cost_for_usage(
+                    return calculate_cost_for_usage_at(
                         Some(&candidate),
                         usage,
                         None,
                         CostMode::Calculate,
                         Some(pricing),
+                        Some(timestamp),
                     );
                 }
             }
@@ -535,14 +666,39 @@ fn missing_gemini_pricing(
     )
 }
 
+fn strip_google_model_prefix(model: &str) -> &str {
+    let mut current = model.trim();
+    loop {
+        let next = [
+            "openrouter/google/",
+            "vertex_ai/google/",
+            "vertex_ai/",
+            "google/",
+            "gemini/",
+            "models/",
+        ]
+        .into_iter()
+        .find_map(|prefix| current.strip_prefix(prefix).filter(|rest| !rest.is_empty()));
+        match next {
+            Some(rest) => current = rest,
+            None => return current,
+        }
+    }
+}
+
 fn model_candidates(model: &str) -> Vec<String> {
-    let mut candidates = Vec::with_capacity(PROVIDER_PREFIXES.len() + 1);
+    let trimmed = model.trim();
+    let bare = strip_google_model_prefix(trimmed);
+    let mut candidates = Vec::with_capacity(PROVIDER_PREFIXES.len() + 2);
+    if bare != trimmed {
+        candidates.push(trimmed.to_string());
+    }
     candidates.extend(
         PROVIDER_PREFIXES
             .iter()
-            .map(|prefix| format!("{prefix}/{model}")),
+            .map(|prefix| format!("{prefix}/{bare}")),
     );
-    candidates.push(model.to_string());
+    candidates.push(bare.to_string());
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|candidate| seen.insert(candidate.clone()));
     candidates
@@ -558,11 +714,13 @@ mod tests {
             Some("gemini-test"),
             "session-a",
             TimestampMs::UNIX_EPOCH,
+            false,
             GeminiTokens {
                 total: Some(654),
                 ..GeminiTokens::default()
             },
             normalize_session_input,
+            None,
             None,
         )
         .unwrap();
@@ -590,5 +748,127 @@ mod tests {
         let numeric = serde_json::from_str::<GeminiRecord>(r#"{"type":5,"stats":{}}"#).unwrap();
         assert_eq!(numeric.r#type, None);
         assert!(numeric.stats.is_some());
+    }
+
+    #[test]
+    fn normalizes_google_prefixes_in_model_candidates_and_prices_offline() {
+        assert_eq!(
+            model_candidates("models/gemini-2.5-pro"),
+            vec![
+                "models/gemini-2.5-pro",
+                "google/gemini-2.5-pro",
+                "gemini/gemini-2.5-pro",
+                "vertex_ai/gemini-2.5-pro",
+                "openrouter/google/gemini-2.5-pro",
+                "gemini-2.5-pro",
+            ]
+        );
+        assert_eq!(
+            model_candidates("google/gemini-3-flash-preview"),
+            vec![
+                "google/gemini-3-flash-preview",
+                "gemini/gemini-3-flash-preview",
+                "vertex_ai/gemini-3-flash-preview",
+                "openrouter/google/gemini-3-flash-preview",
+                "gemini-3-flash-preview",
+            ]
+        );
+        assert_eq!(
+            model_candidates("gemini/gemini-4-neon"),
+            vec![
+                "gemini/gemini-4-neon",
+                "google/gemini-4-neon",
+                "vertex_ai/gemini-4-neon",
+                "openrouter/google/gemini-4-neon",
+                "gemini-4-neon",
+            ]
+        );
+        assert_eq!(
+            model_candidates("vertex_ai/gemini-4-argon"),
+            vec![
+                "vertex_ai/gemini-4-argon",
+                "google/gemini-4-argon",
+                "gemini/gemini-4-argon",
+                "openrouter/google/gemini-4-argon",
+                "gemini-4-argon",
+            ]
+        );
+
+        let pricing = PricingMap::load_embedded();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 100_000,
+            ..TokenUsageRaw::default()
+        };
+        for model in [
+            "models/gemini-2.5-pro",
+            "google/gemini-3-flash-preview",
+            "gemini/gemini-4-neon",
+            "vertex_ai/gemini-4-argon",
+            "vertex_ai/gemma-4-26b-a4b-it",
+        ] {
+            let cost = calculate_gemini_cost(
+                model,
+                usage,
+                CostMode::Calculate,
+                &pricing,
+                TimestampMs::UNIX_EPOCH,
+            );
+            assert!(cost > 0.0, "expected non-zero offline cost for {model}");
+            assert!(
+                missing_gemini_pricing(model, usage, CostMode::Calculate, &pricing).is_none(),
+                "expected pricing found for {model}"
+            );
+        }
+    }
+
+    #[test]
+    fn bills_gemini_3_8_flash_across_jan_2027_cutover_and_honors_user_override() {
+        let pricing = PricingMap::load_embedded();
+        let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+        let after = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_read_input_tokens: 1_000_000,
+            ..TokenUsageRaw::default()
+        };
+
+        let dec = calculate_gemini_cost(
+            "gemini-3.8-flash",
+            usage,
+            CostMode::Calculate,
+            &pricing,
+            before,
+        );
+        let jan = calculate_gemini_cost(
+            "gemini-3.8-flash",
+            usage,
+            CostMode::Calculate,
+            &pricing,
+            after,
+        );
+        assert!((dec - 4.575).abs() < 1e-12, "dec={dec}");
+        assert!((jan - 9.15).abs() < 1e-12, "jan={jan}");
+
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert(
+            "gemini-3.8-flash".to_string(),
+            crate::cli::PricingOverride {
+                input_cost_per_token: Some(2.0e-6),
+                output_cost_per_token: Some(10.0e-6),
+                cache_read_input_token_cost: Some(0.5e-6),
+                ..Default::default()
+            },
+        );
+        let custom_pricing = PricingMap::load_with_overrides(true, false, overrides.iter());
+        let custom_jan = calculate_gemini_cost(
+            "gemini-3.8-flash",
+            usage,
+            CostMode::Calculate,
+            &custom_pricing,
+            after,
+        );
+        assert!((custom_jan - 12.5).abs() < 1e-12, "custom_jan={custom_jan}");
     }
 }

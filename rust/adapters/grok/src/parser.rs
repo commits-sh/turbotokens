@@ -248,7 +248,7 @@ fn calculate_grok_cost(entry: &GrokUsageEntry, mode: CostMode, pricing: &Pricing
         return 0.0;
     }
     for candidate in model_candidates(&entry.model) {
-        let Some(model_pricing) = pricing.find(&candidate) else {
+        let Some(model_pricing) = pricing.find_at(&candidate, entry.timestamp) else {
             continue;
         };
         let long_context = entry.prompt_tokens >= LONG_CONTEXT_THRESHOLD;

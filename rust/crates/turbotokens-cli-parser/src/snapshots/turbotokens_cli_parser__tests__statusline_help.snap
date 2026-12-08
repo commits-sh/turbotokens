@@ -2,7 +2,7 @@
 source: crates/turbotokens-cli-parser/src/tests.rs
 expression: "help_text_for_args(&[\"turbotokens\".to_string(), \"statusline\".to_string()])"
 ---
-Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)
+Display compact status line for Claude Code and Antigravity hooks with hybrid time+file caching (Beta)
 
 USAGE:
   turbotokens statusline <OPTIONS>

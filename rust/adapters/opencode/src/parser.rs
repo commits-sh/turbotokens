@@ -5,7 +5,8 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, PricingMap, TokenUsageRaw, UsageEntry, UsageMessage, apply_total_token_fallback,
-    calculate_cost_for_usage, cli::CostMode, format_date_tz, missing_pricing_model_for_candidates,
+    calculate_cost_for_usage_at, cli::CostMode, format_date_tz,
+    missing_pricing_model_for_candidates,
 };
 use turbotokens_adapter_common::jsonl;
 
@@ -128,8 +129,15 @@ pub fn message_value_to_entry(
         cache_creation: None,
         ..usage
     };
-    let cost =
-        calculate_open_code_cost(&model, &provider, cost_usage, data.cost_usd, mode, pricing);
+    let cost = calculate_open_code_cost(
+        &model,
+        &provider,
+        cost_usage,
+        data.cost_usd,
+        mode,
+        pricing,
+        timestamp,
+    );
     // If we already have a usable positive cost (calculated or stored), skip
     // the redundant missing-pricing check — it would iterate through the same
     // model candidates and find nothing missing.
@@ -166,13 +174,20 @@ fn calculate_open_code_cost(
     cost_usd: Option<f64>,
     _mode: CostMode,
     pricing: Option<&PricingMap>,
+    timestamp: crate::TimestampMs,
 ) -> f64 {
     if let Some(cost) = cost_usd.filter(|cost| *cost > 0.0) {
         return cost;
     }
     for candidate in open_code_model_candidates(model, provider) {
-        let cost =
-            calculate_cost_for_usage(Some(&candidate), usage, None, CostMode::Calculate, pricing);
+        let cost = calculate_cost_for_usage_at(
+            Some(&candidate),
+            usage,
+            None,
+            CostMode::Calculate,
+            pricing,
+            Some(timestamp),
+        );
         if cost > 0.0 {
             return cost;
         }

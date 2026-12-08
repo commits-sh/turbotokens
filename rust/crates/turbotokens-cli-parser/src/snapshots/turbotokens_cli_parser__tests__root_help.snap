@@ -12,12 +12,12 @@ COMMANDS:
   weekly                     Show all detected coding (agent) CLI usage grouped by week
   session                    Show all detected coding (agent) CLI usage grouped by session
   blocks                     Show usage report grouped by session billing blocks
-  statusline                 Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)
-  live                       Follow Claude Code, Codex, or Grok Build usage in a live dashboard
-  stream                     Stream Claude Code, Codex, or Grok Build token usage as newline-delimited JSON
+  statusline                 Display compact status line for Claude Code and Antigravity hooks with hybrid time+file caching (Beta)
+  live                       Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard
+  stream                     Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON
   daemon                     Run a resident index daemon for near-instant reports
   doctor                     Diagnose data directories, cache health, and pricing setup
-  limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex)
+  limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)
   import                     Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report
   heatmap                    Show a GitHub-style token usage heatmap for the last year
   wrapped                    Show a year-in-review summary of your agent usage

@@ -126,6 +126,12 @@ fn is_embedded_model(model: &str) -> bool {
         || model.starts_with("azure/")
         || model.starts_with("zai/")
         || model.starts_with("openrouter/openai/")
+        || model.starts_with("gemini-")
+        || model.starts_with("gemini/")
+        || model.starts_with("gemma-")
+        || model.starts_with("google/")
+        || model.starts_with("vertex_ai/gemini-")
+        || model.starts_with("vertex_ai/gemma-")
         // Meta's published Muse API rates; the Muse adapter prices only exact
         // `meta/<model>` entries, so offline reports can show Muse cost.
         || model.starts_with("meta/muse-")

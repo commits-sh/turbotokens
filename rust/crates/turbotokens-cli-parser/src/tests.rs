@@ -360,8 +360,26 @@ fn parses_live_agent_alert_webhook_and_serve_options() {
     };
     assert_eq!(args.agent, LiveAgent::Grok);
 
+    let cli = parse(&["turbotokens", "live", "--agent", "antigravity"]);
+    let Some(Command::Live(args)) = cli.command else {
+        panic!("expected live command");
+    };
+    assert_eq!(args.agent, LiveAgent::Antigravity);
+
+    let cli = parse(&["turbotokens", "live", "--agent", "agy"]);
+    let Some(Command::Live(args)) = cli.command else {
+        panic!("expected live command");
+    };
+    assert_eq!(args.agent, LiveAgent::Antigravity);
+
+    let cli = parse(&["turbotokens", "live", "--agent", "gemini"]);
+    let Some(Command::Live(args)) = cli.command else {
+        panic!("expected live command");
+    };
+    assert_eq!(args.agent, LiveAgent::Gemini);
+
     assert!(
-        parse_error(&["turbotokens", "live", "--agent", "gemini"]).contains("Unknown live agent")
+        parse_error(&["turbotokens", "live", "--agent", "opencode"]).contains("Unknown live agent")
     );
 }
 
@@ -1542,6 +1560,13 @@ fn parses_limits_command_scopes() {
     };
     assert_eq!(args.scope, LimitsScope::Codex);
     assert_eq!(args.shared.timezone.as_deref(), Some("Asia/Tokyo"));
+
+    let cli = parse(&["turbotokens", "antigravity", "limits", "--json"]);
+    let Some(Command::Limits(args)) = cli.command else {
+        panic!("expected limits command");
+    };
+    assert_eq!(args.scope, LimitsScope::Antigravity);
+    assert!(args.shared.json);
 }
 
 #[test]

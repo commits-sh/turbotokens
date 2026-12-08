@@ -1,4 +1,5 @@
 use crate::{
+    TimestampMs,
     cli::CostMode,
     pricing::{Pricing, PricingMap},
     types::{Speed, UsageEntry},
@@ -7,12 +8,22 @@ use crate::{
 const CACHE_CREATE_1H_INPUT_MULTIPLIER: f64 = 2.0;
 
 pub fn calculate_cost(data: &UsageEntry, mode: CostMode, pricing: Option<&PricingMap>) -> f64 {
-    calculate_cost_for_usage(
+    calculate_cost_at(data, mode, pricing, None)
+}
+
+pub fn calculate_cost_at(
+    data: &UsageEntry,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+    timestamp: Option<TimestampMs>,
+) -> f64 {
+    calculate_cost_for_usage_at(
         data.message.model.as_deref(),
         data.message.usage,
         data.cost_usd,
         mode,
         pricing,
+        timestamp,
     )
 }
 
@@ -23,12 +34,23 @@ pub fn calculate_cost_for_usage(
     mode: CostMode,
     pricing: Option<&PricingMap>,
 ) -> f64 {
+    calculate_cost_for_usage_at(model, usage, cost_usd, mode, pricing, None)
+}
+
+pub fn calculate_cost_for_usage_at(
+    model: Option<&str>,
+    usage: crate::TokenUsageRaw,
+    cost_usd: Option<f64>,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+    timestamp: Option<TimestampMs>,
+) -> f64 {
     match mode {
         CostMode::Display => cost_usd.unwrap_or(0.0),
         CostMode::Auto => {
-            cost_usd.unwrap_or_else(|| calculate_cost_from_tokens(model, usage, pricing))
+            cost_usd.unwrap_or_else(|| calculate_cost_from_tokens(model, usage, pricing, timestamp))
         }
-        CostMode::Calculate => calculate_cost_from_tokens(model, usage, pricing),
+        CostMode::Calculate => calculate_cost_from_tokens(model, usage, pricing, timestamp),
     }
 }
 
@@ -44,10 +66,26 @@ pub fn cost_and_missing_model_for_usage(
     mode: CostMode,
     pricing: Option<&PricingMap>,
 ) -> (f64, Option<String>) {
+    cost_and_missing_model_for_usage_at(model, usage, cost_usd, mode, pricing, None)
+}
+
+pub fn cost_and_missing_model_for_usage_at(
+    model: Option<&str>,
+    usage: crate::TokenUsageRaw,
+    cost_usd: Option<f64>,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+    timestamp: Option<TimestampMs>,
+) -> (f64, Option<String>) {
     if mode == CostMode::Display || (mode == CostMode::Auto && cost_usd.is_some()) {
         return (cost_usd.unwrap_or(0.0), None);
     }
-    let found = model.and_then(|model| pricing.and_then(|pricing| pricing.find(model)));
+    let found = model.and_then(|model| {
+        pricing.and_then(|pricing| match timestamp {
+            Some(timestamp) => pricing.find_at(model, timestamp),
+            None => pricing.find(model),
+        })
+    });
     let cost = match found {
         Some(pricing) => {
             let multiplier = if matches!(usage.speed, Some(Speed::Fast)) {
@@ -116,11 +154,15 @@ fn calculate_cost_from_tokens(
     model: Option<&str>,
     usage: crate::TokenUsageRaw,
     pricing: Option<&PricingMap>,
+    timestamp: Option<TimestampMs>,
 ) -> f64 {
     let Some(model) = model else {
         return 0.0;
     };
-    let Some(pricing) = pricing.and_then(|pricing| pricing.find(model)) else {
+    let Some(pricing) = pricing.and_then(|pricing| match timestamp {
+        Some(timestamp) => pricing.find_at(model, timestamp),
+        None => pricing.find(model),
+    }) else {
         return 0.0;
     };
     let multiplier = if matches!(usage.speed, Some(Speed::Fast)) {
@@ -342,5 +384,39 @@ mod tests {
         .unwrap();
 
         assert_eq!(usage.cache_creation_token_count(), 300);
+    }
+
+    #[test]
+    fn calculate_cost_for_usage_at_applies_date_effective_gemini_3_8_flash_pricing() {
+        let pricing = PricingMap::load_embedded();
+        let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+        let after = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_creation_input_tokens: 1_000_000,
+            cache_read_input_tokens: 1_000_000,
+            ..TokenUsageRaw::default()
+        };
+
+        let dec_cost = super::calculate_cost_for_usage_at(
+            Some("gemini-3.8-flash"),
+            usage,
+            None,
+            CostMode::Calculate,
+            Some(&pricing),
+            Some(before),
+        );
+        let jan_cost = super::calculate_cost_for_usage_at(
+            Some("gemini-3.8-flash"),
+            usage,
+            None,
+            CostMode::Calculate,
+            Some(&pricing),
+            Some(after),
+        );
+
+        assert!((dec_cost - 5.325).abs() < 1e-12, "dec cost was {dec_cost}");
+        assert!((jan_cost - 10.65).abs() < 1e-12, "jan cost was {jan_cost}");
     }
 }

@@ -129,6 +129,8 @@ pub enum LiveAgent {
     Claude,
     Codex,
     Grok,
+    Antigravity,
+    Gemini,
 }
 
 #[derive(Clone)]
@@ -172,6 +174,7 @@ pub enum LimitsScope {
     All,
     Claude,
     Codex,
+    Antigravity,
 }
 
 #[derive(Clone)]

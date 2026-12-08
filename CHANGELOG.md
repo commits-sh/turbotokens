@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 · 2026-12-08
 
 - Turbo Tokens is part of commits.sh: the repository moved to `commits-sh/turbotokens` (old `seammoney/turbotokens` links, installs and downloads redirect), the README and artwork say so, and the [developer guide](https://commits.sh/docs/turbotokens) on commits.sh covers building a real-time token feed. The `turbotokens` npm package and command names are unchanged.
+- Support Gemini 4 (`argon`, `carbon`, `neon`, `hydrogen`, `live`), Gemini 3.8/3.5/3.1/3/2.5/2.0/1.5, Gemma 3/4, Gemini Orchestrators, Nano Banana, Deep Research, Robotics, Genie, and Antigravity (`agy` CLI / Desktop 2.0 / IDE): dynamic per-DB `model_id` resolution, guarded single-model `transcript.jsonl` fallback, embedded offline Google/Gemini/Gemma pricing, and date-effective Jan 1, 2027 `gemini-3.8-flash` pricing cutover ($0.75/$3.75 -> $1.50/$7.50) across all adapters while respecting `--pricing` overrides.
+- Support `GEMINI_CLI_HOME`, `.antigravity` and macOS Application Support roots, and `turbotokens doctor` detection for Antigravity and Gemini CLI.
+- Add `turbotokens [antigravity] limits` polling `agy usage --json`, real-time `turbotokens live` / `stream` for `--agent antigravity` (`agy`) and `--agent gemini`, and native Antigravity `statusLine.command` support in `turbotokens statusline`.
+- Update `serde_json` to `1.0.157` and `rustix` to `1.1.6` (RUSTSEC-2026-0486).
 
 ## 1.1.8 · 2026-11-01
 

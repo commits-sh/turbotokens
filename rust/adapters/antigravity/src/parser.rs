@@ -1,32 +1,39 @@
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+    sync::Arc,
+};
 
 use jiff::tz::TimeZone as JiffTimeZone;
+use serde::Deserialize;
 
 use crate::{
     LoadedEntry, PricingMap, Result, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    calculate_cost_for_usage, cli::CostMode, cli_error, format_date_tz,
+    calculate_cost_for_usage_at, cli::CostMode, cli_error, format_date_tz,
     missing_pricing_model_for_candidates,
 };
 
-const DEFAULT_MODEL: &str = "gemini-internal-model";
+pub(super) const DEFAULT_MODEL: &str = "gemini-internal-model";
 const PROVIDER_PREFIXES: [&str; 4] = ["google", "gemini", "vertex_ai", "openrouter/google"];
 const API_PROVIDER_GOOGLE_VERTEX: u64 = 3;
-const API_PROVIDER_GOOGLE_GEMINI: u64 = 24;
+pub(super) const API_PROVIDER_GOOGLE_GEMINI: u64 = 24;
 const API_PROVIDER_GOOGLE_EVERGREEN: u64 = 30;
 
 #[derive(Debug, Clone)]
 pub(super) struct AntigravityUsageEvent {
     pub(super) timestamp: TimestampMs,
     timestamp_text: String,
-    session_id: String,
-    model: String,
-    provider: Option<u64>,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_creation_tokens: u64,
-    cache_read_tokens: u64,
+    pub(super) session_id: String,
+    pub(super) model: String,
+    pub(super) provider: Option<u64>,
+    pub(super) input_tokens: u64,
+    pub(super) output_tokens: u64,
+    pub(super) cache_creation_tokens: u64,
+    pub(super) cache_read_tokens: u64,
     reasoning_tokens: u64,
-    total_output_tokens: u64,
+    pub(super) total_output_tokens: u64,
     total_tokens: u64,
     message_id: Option<String>,
     pub(super) identities: Vec<String>,
@@ -158,18 +165,36 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
     let trajectory_timestamp = read_trajectory_timestamp(&connection, path)?;
     let generation_rows = read_generation_rows(&connection, path)?;
     let step_rows = read_step_rows(&connection, path)?;
-    let generation_model = generation_rows.iter().rev().find_map(|(_, metadata)| {
-        metadata
-            .model
-            .as_deref()
-            .and_then(normalize_antigravity_model)
-            .or_else(|| {
+    let model_id_names = build_model_id_map(&generation_rows, &step_rows);
+    let generation_model = generation_rows
+        .iter()
+        .rev()
+        .find_map(|(_, metadata)| {
+            metadata
+                .model
+                .as_deref()
+                .and_then(normalize_antigravity_model)
+                .filter(|model| !is_unresolved_model_name(model))
+                .or_else(|| {
+                    metadata
+                        .model_id
+                        .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                        .filter(|model| !is_unresolved_model_name(model))
+                })
+        })
+        .or_else(|| {
+            generation_rows.iter().rev().find_map(|(_, metadata)| {
                 metadata
-                    .model_id
-                    .map(model_name_from_id)
-                    .and_then(|model| normalize_antigravity_model(&model))
+                    .model
+                    .as_deref()
+                    .and_then(normalize_antigravity_model)
+                    .or_else(|| {
+                        metadata
+                            .model_id
+                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                    })
             })
-    });
+        });
 
     let mut events = Vec::new();
     let mut identity_timestamps = HashMap::new();
@@ -178,13 +203,31 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
             .model
             .as_deref()
             .and_then(normalize_antigravity_model)
+            .filter(|model| !is_unresolved_model_name(model))
             .or_else(|| {
                 metadata
                     .model_id
-                    .map(model_name_from_id)
-                    .and_then(|model| normalize_antigravity_model(&model))
+                    .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                    .filter(|model| !is_unresolved_model_name(model))
             })
-            .or_else(|| generation_model.clone());
+            .or_else(|| {
+                generation_model
+                    .as_deref()
+                    .filter(|model| !is_unresolved_model_name(model))
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                metadata
+                    .model
+                    .as_deref()
+                    .and_then(normalize_antigravity_model)
+                    .or_else(|| {
+                        metadata
+                            .model_id
+                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                    })
+                    .or_else(|| generation_model.clone())
+            });
         let timestamp = metadata.timestamp.map(|timestamp| (timestamp, 3));
         if let Some(usage) = metadata.usage {
             append_usage_event(
@@ -193,6 +236,8 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
                 usage,
                 EventContext {
                     model: model.as_deref(),
+                    row_model_id: metadata.model_id,
+                    model_id_names: &model_id_names,
                     provider: metadata.provider,
                     timestamp,
                     trajectory_timestamp,
@@ -208,6 +253,8 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
                 usage,
                 EventContext {
                     model: model.as_deref(),
+                    row_model_id: metadata.model_id,
+                    model_id_names: &model_id_names,
                     provider: metadata.provider,
                     timestamp,
                     trajectory_timestamp,
@@ -218,27 +265,51 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
         }
     }
 
-    let mut current_model = None;
+    let mut current_model: Option<String> = None;
     for (_idx, metadata) in generation_rows {
         let row_model = metadata
             .model
             .as_deref()
             .and_then(normalize_antigravity_model)
+            .filter(|model| !is_unresolved_model_name(model))
             .or_else(|| {
                 metadata
                     .model_id
-                    .map(model_name_from_id)
-                    .and_then(|model| normalize_antigravity_model(&model))
+                    .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                    .filter(|model| !is_unresolved_model_name(model))
             })
             .or_else(|| {
                 metadata.usage.as_ref().and_then(|usage| {
                     usage
                         .model_id
-                        .map(model_name_from_id)
-                        .and_then(|model| normalize_antigravity_model(&model))
+                        .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                        .filter(|model| !is_unresolved_model_name(model))
                 })
+            })
+            .or_else(|| {
+                metadata
+                    .model
+                    .as_deref()
+                    .and_then(normalize_antigravity_model)
+                    .or_else(|| {
+                        metadata
+                            .model_id
+                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                    })
+                    .or_else(|| {
+                        metadata.usage.as_ref().and_then(|usage| {
+                            usage
+                                .model_id
+                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                        })
+                    })
             });
-        if let Some(model) = row_model {
+        if let Some(model) = row_model
+            && (!is_unresolved_model_name(&model)
+                || current_model
+                    .as_deref()
+                    .is_none_or(is_unresolved_model_name))
+        {
             current_model = Some(model);
         }
         let model = current_model.clone();
@@ -249,6 +320,8 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
                 usage,
                 EventContext {
                     model: model.as_deref(),
+                    row_model_id: metadata.model_id,
+                    model_id_names: &model_id_names,
                     provider: None,
                     timestamp: metadata.timestamp.map(|timestamp| (timestamp, 3)),
                     trajectory_timestamp,
@@ -264,6 +337,8 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
                 usage,
                 EventContext {
                     model: model.as_deref(),
+                    row_model_id: metadata.model_id,
+                    model_id_names: &model_id_names,
                     provider: None,
                     timestamp: metadata.timestamp.map(|timestamp| (timestamp, 3)),
                     trajectory_timestamp,
@@ -273,7 +348,421 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
             );
         }
     }
+
+    if events
+        .iter()
+        .any(|event| is_unresolved_model_name(&event.model))
+        && let Some(transcript_model) = read_sibling_transcript_model(path, &session_id)
+    {
+        for event in &mut events {
+            if is_unresolved_model_name(&event.model) {
+                event.model = transcript_model.clone();
+            }
+        }
+    }
     Ok(events)
+}
+
+fn build_model_id_map(
+    generation_rows: &[(i64, GeneratorMetadata)],
+    step_rows: &[(i64, StepMetadata)],
+) -> HashMap<u64, String> {
+    let mut map = HashMap::new();
+    for (_, metadata) in generation_rows {
+        let Some(model_id) = metadata.model_id else {
+            continue;
+        };
+        if let Some(model) = metadata
+            .model
+            .as_deref()
+            .and_then(normalize_antigravity_model)
+            .filter(|model| !is_unresolved_model_name(model))
+        {
+            map.insert(model_id, model);
+        }
+    }
+    for (_, metadata) in step_rows {
+        let Some(model_id) = metadata.model_id else {
+            continue;
+        };
+        if let Some(model) = metadata
+            .model
+            .as_deref()
+            .and_then(normalize_antigravity_model)
+            .filter(|model| !is_unresolved_model_name(model))
+        {
+            map.entry(model_id).or_insert(model);
+        }
+    }
+    map
+}
+
+fn resolve_model_id(model_id: u64, model_id_names: &HashMap<u64, String>) -> Option<String> {
+    if let Some(name) = model_id_names.get(&model_id) {
+        return Some(name.clone());
+    }
+    normalize_antigravity_model(&model_name_from_id(model_id))
+}
+
+pub(super) fn is_unresolved_model_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == DEFAULT_MODEL
+        || lower.starts_with("model_placeholder_")
+        || lower.starts_with("antigravity-model-")
+}
+
+/// Per-DB dynamic model-id map and fallback concrete model extracted from a
+/// conversation SQLite database, shared with `live` and transcript parsing so
+/// placeholder model ids and missing `model` fields resolve identically to DB
+/// report loading.
+#[derive(Debug, Default)]
+pub(super) struct DbModelResolver {
+    model_id_names: HashMap<u64, String>,
+    fallback_model: Option<String>,
+}
+
+impl DbModelResolver {
+    pub(super) fn from_db(path: &Path) -> Option<Self> {
+        let connection =
+            sqlite::Connection::open_with_flags(path, sqlite::OpenFlags::new().with_read_only())
+                .ok()?;
+        let generation_rows = read_generation_rows(&connection, path).ok()?;
+        let step_rows = read_step_rows(&connection, path).unwrap_or_default();
+        let model_id_names = build_model_id_map(&generation_rows, &step_rows);
+        let fallback_model = generation_rows
+            .iter()
+            .rev()
+            .find_map(|(_, metadata)| {
+                metadata
+                    .model
+                    .as_deref()
+                    .and_then(normalize_antigravity_model)
+                    .filter(|model| !is_unresolved_model_name(model))
+                    .or_else(|| {
+                        metadata
+                            .model_id
+                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                            .filter(|model| !is_unresolved_model_name(model))
+                    })
+                    .or_else(|| {
+                        metadata.usage.as_ref().and_then(|usage| {
+                            usage
+                                .model_id
+                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                                .filter(|model| !is_unresolved_model_name(model))
+                        })
+                    })
+            })
+            .or_else(|| {
+                step_rows.iter().rev().find_map(|(_, metadata)| {
+                    metadata
+                        .model
+                        .as_deref()
+                        .and_then(normalize_antigravity_model)
+                        .filter(|model| !is_unresolved_model_name(model))
+                        .or_else(|| {
+                            metadata
+                                .model_id
+                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
+                                .filter(|model| !is_unresolved_model_name(model))
+                        })
+                })
+            });
+        Some(Self {
+            model_id_names,
+            fallback_model,
+        })
+    }
+
+    pub(super) fn resolve(&self, normalized_model: Option<&str>) -> Option<String> {
+        if let Some(model) = normalized_model {
+            if !is_unresolved_model_name(model) {
+                return Some(model.to_string());
+            }
+            if let Some(model_id) = parse_placeholder_model_id(model)
+                && let Some(resolved) = resolve_model_id(model_id, &self.model_id_names)
+                && !is_unresolved_model_name(&resolved)
+            {
+                return Some(resolved);
+            }
+        }
+        self.fallback_model.clone()
+    }
+}
+
+fn parse_placeholder_model_id(model: &str) -> Option<u64> {
+    let lower = model.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("model_placeholder_m") {
+        return rest.parse::<u64>().ok().map(|n| n.saturating_add(1_000));
+    }
+    if let Some(rest) = lower.strip_prefix("antigravity-model-") {
+        return rest.parse::<u64>().ok();
+    }
+    None
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTranscriptLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    step_index: Option<u64>,
+    created_at: Option<String>,
+    timestamp: Option<String>,
+    model: Option<String>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_creation_tokens: Option<u64>,
+    response_id: Option<String>,
+    message_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TranscriptUsageLine {
+    pub(super) kind: String,
+    pub(super) step_index: Option<u64>,
+    pub(super) timestamp: TimestampMs,
+    pub(super) model: Option<String>,
+    pub(super) input_tokens: u64,
+    pub(super) output_tokens: u64,
+    pub(super) cache_creation_tokens: u64,
+    pub(super) cache_read_tokens: u64,
+    pub(super) message_id: Option<String>,
+}
+
+/// Parses one JSONL line from an Antigravity `transcript.jsonl` file.
+/// Returns `Some` only for token-bearing `PLANNER_RESPONSE` or `CHECKPOINT` lines.
+pub(super) fn parse_transcript_line(
+    line: &[u8],
+    fallback_timestamp: TimestampMs,
+) -> Option<TranscriptUsageLine> {
+    if !line
+        .windows(b"PLANNER_RESPONSE".len())
+        .any(|w| w == b"PLANNER_RESPONSE")
+        && !line
+            .windows(b"CHECKPOINT".len())
+            .any(|w| w == b"CHECKPOINT")
+    {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<RawTranscriptLine>(line).ok()?;
+    let kind = parsed.kind?;
+    if !matches!(kind.as_str(), "PLANNER_RESPONSE" | "CHECKPOINT") {
+        return None;
+    }
+    let input_tokens = parsed.input_tokens.unwrap_or(0);
+    let output_tokens = parsed.output_tokens.unwrap_or(0);
+    let cache_creation_tokens = parsed
+        .cache_write_tokens
+        .or(parsed.cache_creation_input_tokens)
+        .or(parsed.cache_creation_tokens)
+        .unwrap_or(0);
+    let cache_read_tokens = parsed
+        .cache_read_tokens
+        .or(parsed.cache_read_input_tokens)
+        .unwrap_or(0);
+    if input_tokens == 0
+        && output_tokens == 0
+        && cache_creation_tokens == 0
+        && cache_read_tokens == 0
+    {
+        return None;
+    }
+    let timestamp = parsed
+        .created_at
+        .as_deref()
+        .and_then(crate::parse_ts_timestamp)
+        .or_else(|| {
+            parsed
+                .timestamp
+                .as_deref()
+                .and_then(crate::parse_ts_timestamp)
+        })
+        .unwrap_or(fallback_timestamp);
+    let model = parsed
+        .model
+        .as_deref()
+        .and_then(normalize_antigravity_model);
+    let message_id = parsed
+        .response_id
+        .filter(|value| !value.is_empty())
+        .or_else(|| parsed.message_id.filter(|value| !value.is_empty()));
+    Some(TranscriptUsageLine {
+        kind,
+        step_index: parsed.step_index,
+        timestamp,
+        model,
+        input_tokens,
+        output_tokens,
+        cache_creation_tokens,
+        cache_read_tokens,
+        message_id,
+    })
+}
+
+pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+    let bytes = fs::read(path)?;
+    let session_id = super::paths::transcript_session_id(path);
+    let fallback_timestamp = file_modified_timestamp(path);
+    let mut db_resolver: Option<Option<DbModelResolver>> = None;
+    let mut last_model: Option<String> = None;
+    let mut events = Vec::new();
+    for line in crate::fast::byte_lines(&bytes) {
+        let Some(usage) = parse_transcript_line(line, fallback_timestamp) else {
+            continue;
+        };
+        let model = resolve_transcript_line_model(
+            path,
+            usage.model.as_deref(),
+            &mut last_model,
+            &mut db_resolver,
+        );
+        let provider = infer_provider_for_model(&model);
+        let total_tokens = usage
+            .input_tokens
+            .saturating_add(usage.cache_creation_tokens)
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.output_tokens);
+        let mut identities = Vec::new();
+        if let Some(id) = usage.message_id.as_deref() {
+            identities.push(format!("transcript-id:{id}"));
+        }
+        if let Some(step) = usage.step_index {
+            identities.push(format!(
+                "transcript-step:{session_id}:{step}:{}:{}:{}:{}:{}",
+                usage.kind,
+                usage.input_tokens,
+                usage.cache_creation_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens
+            ));
+        } else {
+            identities.push(format!(
+                "transcript-anon:{session_id}:{}:{}:{}:{}:{}:{}",
+                usage.timestamp.as_millis(),
+                usage.kind,
+                usage.input_tokens,
+                usage.cache_creation_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens
+            ));
+        }
+        events.push(AntigravityUsageEvent {
+            timestamp: usage.timestamp,
+            timestamp_text: crate::format_rfc3339_millis(usage.timestamp),
+            session_id: session_id.clone(),
+            model,
+            provider,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_creation_tokens: usage.cache_creation_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            reasoning_tokens: 0,
+            total_output_tokens: usage.output_tokens,
+            total_tokens,
+            message_id: usage.message_id,
+            identities,
+            timestamp_rank: 3,
+            message_id_rank: 1,
+        });
+    }
+    Ok(events)
+}
+
+fn resolve_transcript_line_model(
+    transcript_path: &Path,
+    line_model: Option<&str>,
+    last_model: &mut Option<String>,
+    db_resolver: &mut Option<Option<DbModelResolver>>,
+) -> String {
+    if let Some(model) = line_model
+        && !is_unresolved_model_name(model)
+    {
+        *last_model = Some(model.to_string());
+        return model.to_string();
+    }
+    if line_model.is_none()
+        && let Some(previous) = last_model.as_deref()
+    {
+        return previous.to_string();
+    }
+    let resolver = db_resolver.get_or_insert_with(|| {
+        super::paths::sibling_db_path_for_transcript(transcript_path)
+            .and_then(|db_path| DbModelResolver::from_db(&db_path))
+    });
+    if let Some(resolved) = resolver
+        .as_ref()
+        .and_then(|resolver| resolver.resolve(line_model))
+    {
+        if !is_unresolved_model_name(&resolved) {
+            *last_model = Some(resolved.clone());
+        }
+        return resolved;
+    }
+    if let Some(previous) = last_model.as_deref() {
+        return previous.to_string();
+    }
+    line_model.unwrap_or(DEFAULT_MODEL).to_string()
+}
+
+pub(super) fn infer_provider_for_model(model: &str) -> Option<u64> {
+    let lower = model.to_ascii_lowercase();
+    (lower.starts_with("gemini-") || lower.starts_with("gemma-"))
+        .then_some(API_PROVIDER_GOOGLE_GEMINI)
+}
+
+fn read_sibling_transcript_model(db_path: &Path, session_id: &str) -> Option<String> {
+    let conversations_dir = db_path.parent()?;
+    if conversations_dir.file_name() != Some(std::ffi::OsStr::new("conversations")) {
+        return None;
+    }
+    let transcript_path = conversations_dir
+        .parent()?
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let file = fs::File::open(&transcript_path).ok()?;
+    let reader = BufReader::new(file);
+    let mut resolved: Option<String> = None;
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            continue;
+        };
+        if !line.contains("\"model\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !matches!(kind, "PLANNER_RESPONSE" | "CHECKPOINT") {
+            continue;
+        }
+        if let Some(model) = value
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .and_then(normalize_antigravity_model)
+            .filter(|model| !is_unresolved_model_name(model))
+        {
+            // Only apply the session-level fallback when the transcript agrees
+            // on a single concrete model, so multi-model sessions cannot
+            // misattribute an earlier turn's unmapped model.
+            if let Some(existing) = resolved.as_deref()
+                && existing != model
+            {
+                return None;
+            }
+            resolved = Some(model);
+        }
+    }
+    resolved
 }
 
 fn read_generation_rows(
@@ -436,6 +925,8 @@ fn table_exists(connection: &sqlite::Connection, table: &str, path: &Path) -> Re
 #[derive(Clone, Copy)]
 struct EventContext<'a> {
     model: Option<&'a str>,
+    row_model_id: Option<u64>,
+    model_id_names: &'a HashMap<u64, String>,
     provider: Option<u64>,
     timestamp: Option<(TimestampMs, u8)>,
     trajectory_timestamp: Option<TimestampMs>,
@@ -473,12 +964,26 @@ fn append_usage_event(
     let reasoning_tokens = usage
         .reasoning_tokens
         .max(total_output_tokens.saturating_sub(output_tokens));
-    let model = usage
+    let usage_model = usage
         .model_id
-        .map(model_name_from_id)
-        .and_then(|model| normalize_antigravity_model(&model))
-        .or_else(|| context.model.and_then(normalize_antigravity_model))
-        .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        .and_then(|model_id| resolve_model_id(model_id, context.model_id_names));
+    let context_model = context.model.and_then(normalize_antigravity_model);
+    let context_matches_usage_id = match (usage.model_id, context.row_model_id) {
+        (None, _) => true,
+        (Some(u), Some(r)) => u == r,
+        (Some(_), None) => true,
+    };
+    let model = match (usage_model, context_model) {
+        (Some(usage_model), _) if !is_unresolved_model_name(&usage_model) => usage_model,
+        (_, Some(context_model))
+            if context_matches_usage_id && !is_unresolved_model_name(&context_model) =>
+        {
+            context_model
+        }
+        (Some(usage_model), _) => usage_model,
+        (None, Some(context_model)) => context_model,
+        (None, None) => DEFAULT_MODEL.to_string(),
+    };
     let provider = usage.provider.or(context.provider);
     let (message_id, message_id_rank) = usage.preferred_message_id();
     let identities = usage.identity_keys();
@@ -539,7 +1044,7 @@ pub(super) fn merge_usage_event(
         .saturating_add(target.cache_creation_tokens)
         .saturating_add(target.cache_read_tokens)
         .saturating_add(target.total_output_tokens);
-    if target.model == DEFAULT_MODEL && duplicate.model != DEFAULT_MODEL {
+    if is_unresolved_model_name(&target.model) && !is_unresolved_model_name(&duplicate.model) {
         target.model = duplicate.model.clone();
     }
     if target.provider.is_none() {
@@ -582,9 +1087,17 @@ fn parse_generator_metadata(blob: &[u8]) -> ProtoResult<GeneratorMetadata> {
         .map(parse_generation_info_timestamp)
         .transpose()?
         .flatten();
-    let model = [19, 21]
+    let candidate_19 = field_text(&chat_model_fields, 19);
+    let candidate_21 = field_text(&chat_model_fields, 21);
+    let concrete = [candidate_19.as_deref(), candidate_21.as_deref()]
         .into_iter()
-        .find_map(|field| field_text(&chat_model_fields, field));
+        .flatten()
+        .find(|raw| {
+            normalize_antigravity_model(raw)
+                .is_some_and(|normalized| !is_unresolved_model_name(&normalized))
+        })
+        .map(ToString::to_string);
+    let model = concrete.or(candidate_19).or(candidate_21);
     let model_id = field_varint(&chat_model_fields, 3).filter(|value| *value != 0);
     Ok(GeneratorMetadata {
         model,
@@ -821,20 +1334,36 @@ fn model_name_from_id(model_id: u64) -> String {
     }
 }
 
-fn normalize_antigravity_model(raw: &str) -> Option<String> {
+pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "orchestrator (neon)" => return Some("gemini-pro-orchestrator-neon".to_string()),
+        "orchestrator (carbon)" => return Some("gemini-pro-orchestrator".to_string()),
+        "orchestrator (argon)" => return Some("gemini-pro-orchestrator-argon".to_string()),
+        _ => {}
+    }
     let base = lower
         .find('(')
         .map_or(lower.as_str(), |index| lower[..index].trim());
     let normalized = match base {
+        "gemini 4 argon" => "gemini-4-argon",
+        "gemini 4 carbon" => "gemini-4-carbon",
+        "gemini 4 neon" => "gemini-4-neon",
+        "gemini 4 hydrogen" => "gemini-4-hydrogen",
+        "gemini 4 live" => "gemini-4-live",
+        "gemini 3.8 flash" | "gemini 3.8 flash thinking" => "gemini-3.8-flash",
         "gemini 3.7 flash" | "gemini 3.7 flash thinking" => "gemini-3.7-flash",
         "gemini 3.7 pro" | "gemini 3.7 pro thinking" => "gemini-3.7-pro",
         "gemini 3.6 flash" | "gemini 3 flash" => "gemini-3.6-flash",
         "gemini 3.6 pro" => "gemini-3.6-pro",
+        "gemini 3.5 flash" | "gemini 3.5 flash thinking" => "gemini-3.5-flash",
+        "gemini 3.5 flash-lite" | "gemini 3.5 flash lite" => "gemini-3.5-flash-lite",
+        "gemini 3.1 pro" | "gemini 3.1 pro thinking" => "gemini-3.1-pro",
+        "gemini 3.1 flash-lite" | "gemini 3.1 flash lite" => "gemini-3.1-flash-lite",
         "gemini 3 pro" | "gemini 3 pro thinking" => "gemini-3-pro",
         "gemini 2.5 flash" => "gemini-2.5-flash",
         "gemini 2.5 pro" => "gemini-2.5-pro",
@@ -853,6 +1382,10 @@ fn normalize_antigravity_model(raw: &str) -> Option<String> {
         "model_placeholder_m132" | "model_placeholder_m133" => "gemini-3.5-flash-high",
         "model_placeholder_m187" => "gemini-3.5-flash-extra-low",
         "model_placeholder_m20" => "gemini-3.5-flash-medium",
+        "model_placeholder_m318" => "gemini-3.8-flash",
+        "model_placeholder_m402" => "claude-opus-5-5",
+        "model_placeholder_m417" => "gemini-4-argon",
+        "model_placeholder_m535" => "gemini-4-neon",
         "model_openai_gpt_oss_120b_medium" => "gpt-oss-120b-medium",
         "gemini-pro-default" | "gemini-pro-agent" => "gemini-3.1-pro",
         "gemini-3-flash-agent"
@@ -864,22 +1397,64 @@ fn normalize_antigravity_model(raw: &str) -> Option<String> {
         "gemini-3.5-flash-low" => "gemini-3.5-flash-medium",
         "gemini-3.1-pro-high" | "gemini-3.1-pro-low" => "gemini-3.1-pro",
         "gemini-3-pro-high" | "gemini-3-pro-low" => "gemini-3-pro",
+        "claude opus 5.5" => "claude-opus-5-5",
+        "claude sonnet 5.5" => "claude-sonnet-5-5",
         "claude 3.7 sonnet" | "claude 3.7 sonnet thinking" => "claude-3-7-sonnet",
         "claude 3.5 sonnet" => "claude-3-5-sonnet",
         "claude 3.5 haiku" => "claude-3-5-haiku",
         "claude 3 opus" => "claude-3-opus",
         _ => {
+            if lower.starts_with("model_placeholder_") || lower.starts_with("antigravity-model-") {
+                return Some(lower);
+            }
             let converted = base.replace(' ', "-");
             if converted.starts_with("gemini-")
+                || converted.starts_with("gemma-")
                 || converted.starts_with("claude-")
                 || converted.starts_with("gpt-")
             {
-                return Some(converted);
+                let stripped = strip_antigravity_variant_suffix(&converted);
+                let canonical = match stripped {
+                    "claude-opus-5.5" => "claude-opus-5-5",
+                    "claude-sonnet-5.5" => "claude-sonnet-5-5",
+                    other => other,
+                };
+                return Some(canonical.to_string());
             }
             return Some(trimmed.to_string());
         }
     };
     Some(normalized.to_string())
+}
+
+fn strip_antigravity_variant_suffix(model: &str) -> &str {
+    let mut current = model;
+    if current.starts_with("gemini-4-") {
+        loop {
+            let mut changed = false;
+            for suffix in ["-xhigh", "-high", "-medium", "-low", "-max", "-trial"] {
+                if let Some(stripped) = current.strip_suffix(suffix) {
+                    current = stripped;
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        return current;
+    }
+    if current.starts_with("claude-") {
+        for suffix in ["-xhigh", "-high", "-medium", "-low", "-max"] {
+            if let Some(stripped) = current.strip_suffix(suffix)
+                && (stripped.ends_with("-5-5") || stripped.ends_with("-5.5"))
+            {
+                return stripped;
+            }
+        }
+    }
+    current
 }
 
 pub(super) fn event_to_loaded(
@@ -904,7 +1479,14 @@ pub(super) fn event_to_loaded(
     let extra_total_tokens = event
         .total_output_tokens
         .saturating_sub(event.output_tokens);
-    let cost = calculate_antigravity_cost(&event.model, event.provider, cost_usage, mode, pricing);
+    let cost = calculate_antigravity_cost(
+        &event.model,
+        event.provider,
+        cost_usage,
+        mode,
+        pricing,
+        event.timestamp,
+    );
     let missing_pricing_model =
         missing_antigravity_pricing(&event.model, event.provider, cost_usage, mode, pricing);
     let data = UsageEntry {
@@ -938,12 +1520,13 @@ pub(super) fn event_to_loaded(
     }
 }
 
-fn calculate_antigravity_cost(
+pub(super) fn calculate_antigravity_cost(
     model: &str,
     provider: Option<u64>,
     usage: TokenUsageRaw,
     mode: CostMode,
     pricing: &PricingMap,
+    timestamp: TimestampMs,
 ) -> f64 {
     match mode {
         CostMode::Display => 0.0,
@@ -951,12 +1534,13 @@ fn calculate_antigravity_cost(
             .into_iter()
             .find_map(|candidate| {
                 pricing.find(&candidate).map(|_| {
-                    calculate_cost_for_usage(
+                    calculate_cost_for_usage_at(
                         Some(&candidate),
                         usage,
                         None,
                         CostMode::Calculate,
                         Some(pricing),
+                        Some(timestamp),
                     )
                 })
             })
@@ -1006,7 +1590,7 @@ fn model_candidates(model: &str, provider: Option<u64>) -> Vec<String> {
     candidates
 }
 
-fn file_modified_timestamp(path: &Path) -> TimestampMs {
+pub(super) fn file_modified_timestamp(path: &Path) -> TimestampMs {
     fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -1232,7 +1816,7 @@ mod tests {
     use super::{
         API_PROVIDER_GOOGLE_GEMINI, ProtoField, ProtoValue, field_bytes, field_bytes_all,
         field_text, field_varint, missing_antigravity_pricing, model_candidates,
-        parse_step_metadata,
+        normalize_antigravity_model, parse_step_metadata,
     };
     use crate::{PricingMap, TokenUsageRaw, cli::CostMode};
 
@@ -1349,5 +1933,75 @@ mod tests {
 
         assert!(result.is_ok());
         assert!(result.unwrap().is_some());
+    }
+
+    #[test]
+    fn normalizes_google_gemini_4_gemma_orchestrator_claude_55_and_placeholders() {
+        for (raw, expected) in [
+            ("Gemini 4 Argon (High)", "gemini-4-argon"),
+            ("Gemini 4 Carbon", "gemini-4-carbon"),
+            ("Gemini 4 Neon (XHigh)", "gemini-4-neon"),
+            ("Gemini 4 Hydrogen (Medium)", "gemini-4-hydrogen"),
+            ("gemini-4-argon-trial", "gemini-4-argon"),
+            ("gemini-4-neon-xhigh", "gemini-4-neon"),
+            ("Gemini 3.8 Flash", "gemini-3.8-flash"),
+            ("Gemini 3.5 Flash", "gemini-3.5-flash"),
+            ("Gemini 3.5 Flash-Lite", "gemini-3.5-flash-lite"),
+            ("Gemini 3.1 Pro", "gemini-3.1-pro"),
+            ("Gemini 3.1 Flash-Lite", "gemini-3.1-flash-lite"),
+            ("Orchestrator (Neon)", "gemini-pro-orchestrator-neon"),
+            ("Orchestrator (Carbon)", "gemini-pro-orchestrator"),
+            ("Orchestrator (Argon)", "gemini-pro-orchestrator-argon"),
+            ("Gemma 4 26B A4B IT", "gemma-4-26b-a4b-it"),
+            ("gemma-4-31b-it", "gemma-4-31b-it"),
+            ("claude-opus-5-5-high", "claude-opus-5-5"),
+            ("claude-sonnet-5-5-xhigh", "claude-sonnet-5-5"),
+            ("Claude Opus 5.5", "claude-opus-5-5"),
+            ("Claude Sonnet 5.5", "claude-sonnet-5-5"),
+            ("model_placeholder_m318", "gemini-3.8-flash"),
+            ("model_placeholder_m402", "claude-opus-5-5"),
+            ("model_placeholder_m417", "gemini-4-argon"),
+            ("model_placeholder_m535", "gemini-4-neon"),
+        ] {
+            assert_eq!(
+                normalize_antigravity_model(raw).as_deref(),
+                Some(expected),
+                "raw={raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn bills_gemini_3_8_flash_across_jan_2027_cutover() {
+        let pricing = PricingMap::load_embedded();
+        let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+        let after = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_creation_input_tokens: 1_000_000,
+            cache_read_input_tokens: 1_000_000,
+            ..TokenUsageRaw::default()
+        };
+
+        let dec = super::calculate_antigravity_cost(
+            "gemini-3.8-flash",
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            usage,
+            CostMode::Calculate,
+            &pricing,
+            before,
+        );
+        let jan = super::calculate_antigravity_cost(
+            "gemini-3.8-flash",
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            usage,
+            CostMode::Calculate,
+            &pricing,
+            after,
+        );
+
+        assert!((dec - 5.325).abs() < 1e-12, "dec={dec}");
+        assert!((jan - 10.65).abs() < 1e-12, "jan={jan}");
     }
 }

@@ -1,10 +1,22 @@
-use std::{collections::HashSet, env, path::PathBuf};
+use std::{collections::HashSet, env, fs, path::PathBuf};
 
 use crate::{Result, collect_files_with_extension};
 
 pub(super) const GEMINI_DATA_DIR_ENV: &str = "GEMINI_DATA_DIR";
+pub(super) const GEMINI_CLI_HOME_ENV: &str = "GEMINI_CLI_HOME";
 
-fn paths() -> Result<Vec<PathBuf>> {
+fn push_unique_dir(paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    if !path.is_dir() {
+        return;
+    }
+    let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if seen.insert(key) {
+        paths.push(path);
+    }
+}
+
+/// Existing Gemini CLI session directories, for discovery and `turbotokens doctor`.
+pub fn data_dirs() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     if let Ok(env_paths) = env::var(GEMINI_DATA_DIR_ENV) {
@@ -13,21 +25,32 @@ fn paths() -> Result<Vec<PathBuf>> {
             .map(str::trim)
             .filter(|path| !path.is_empty())
         {
-            let path = PathBuf::from(raw);
-            if path.is_dir() && seen.insert(path.clone()) {
-                paths.push(path);
+            push_unique_dir(&mut paths, &mut seen, PathBuf::from(raw));
+        }
+        return paths;
+    }
+
+    if let Ok(cli_home) = env::var(GEMINI_CLI_HOME_ENV) {
+        let trimmed = cli_home.trim();
+        if !trimmed.is_empty() {
+            let cli_home = PathBuf::from(trimmed);
+            let nested = cli_home.join(".gemini").join("tmp");
+            if nested.is_dir() {
+                push_unique_dir(&mut paths, &mut seen, nested);
+            } else {
+                push_unique_dir(&mut paths, &mut seen, cli_home.join("tmp"));
             }
         }
-        return Ok(paths);
     }
 
     if let Some(home) = crate::home::home_dir() {
-        let path = home.join(".gemini").join("tmp");
-        if path.is_dir() && seen.insert(path.clone()) {
-            paths.push(path);
-        }
+        push_unique_dir(&mut paths, &mut seen, home.join(".gemini").join("tmp"));
     }
-    Ok(paths)
+    paths
+}
+
+fn paths() -> Result<Vec<PathBuf>> {
+    Ok(data_dirs())
 }
 
 pub(super) fn discover_log_files() -> Result<Vec<PathBuf>> {
@@ -84,5 +107,60 @@ mod tests {
         let files = discover_log_files().unwrap();
 
         assert_eq!(files, vec![fixture.path("gemini/chats/a.json")]);
+    }
+
+    #[test]
+    fn discovers_logs_from_gemini_cli_home_alongside_default_home() {
+        let fixture = fs_fixture!({
+            "cli-home/.gemini/tmp/a/chats/nested.json": "{}",
+            "cli-home/tmp/b/chats/direct.jsonl": "{}\n",
+            "home/.gemini/tmp/c/chats/default.json": "{}",
+        });
+        let _guard = EnvVarsGuard::set_many([
+            (GEMINI_DATA_DIR_ENV, None),
+            (
+                GEMINI_CLI_HOME_ENV,
+                Some(OsString::from(fixture.path("cli-home"))),
+            ),
+            ("HOME", Some(OsString::from(fixture.path("home")))),
+            ("USERPROFILE", Some(OsString::from(fixture.path("home")))),
+        ]);
+
+        let files = discover_log_files().unwrap();
+
+        assert_eq!(
+            files,
+            vec![
+                fixture.path("cli-home/.gemini/tmp/a/chats/nested.json"),
+                fixture.path("home/.gemini/tmp/c/chats/default.json"),
+            ]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_gemini_cli_home_direct_tmp_when_dot_gemini_is_absent() {
+        let fixture = fs_fixture!({
+            "cli-home/tmp/b/chats/direct.jsonl": "{}\n",
+            "home/.gemini/tmp/c/chats/default.json": "{}",
+        });
+        let _guard = EnvVarsGuard::set_many([
+            (GEMINI_DATA_DIR_ENV, None),
+            (
+                GEMINI_CLI_HOME_ENV,
+                Some(OsString::from(fixture.path("cli-home"))),
+            ),
+            ("HOME", Some(OsString::from(fixture.path("home")))),
+            ("USERPROFILE", Some(OsString::from(fixture.path("home")))),
+        ]);
+
+        let files = discover_log_files().unwrap();
+
+        assert_eq!(
+            files,
+            vec![
+                fixture.path("cli-home/tmp/b/chats/direct.jsonl"),
+                fixture.path("home/.gemini/tmp/c/chats/default.json"),
+            ]
+        );
     }
 }

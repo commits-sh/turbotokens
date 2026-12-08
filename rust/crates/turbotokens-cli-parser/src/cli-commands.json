@@ -42,15 +42,15 @@
 			},
 			{
 				"name": "statusline",
-				"description": "Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)"
+				"description": "Display compact status line for Claude Code and Antigravity hooks with hybrid time+file caching (Beta)"
 			},
 			{
 				"name": "live",
-				"description": "Follow Claude Code, Codex, or Grok Build usage in a live dashboard"
+				"description": "Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard"
 			},
 			{
 				"name": "stream",
-				"description": "Stream Claude Code, Codex, or Grok Build token usage as newline-delimited JSON"
+				"description": "Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON"
 			},
 			{
 				"name": "daemon",
@@ -62,7 +62,7 @@
 			},
 			{
 				"name": "limits",
-				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex)"
+				"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)"
 			},
 			{
 				"name": "import",
@@ -191,19 +191,19 @@
 		},
 		{
 			"path": ["statusline"],
-			"description": "Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)",
+			"description": "Display compact status line for Claude Code and Antigravity hooks with hybrid time+file caching (Beta)",
 			"usage": "turbotokens statusline <OPTIONS>",
 			"options": "statusline_options"
 		},
 		{
 			"path": ["live"],
-			"description": "Follow Claude Code, Codex, or Grok Build usage in a live dashboard. Use --json, or `turbotokens stream`, for newline-delimited JSON events.",
+			"description": "Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard. Use --json, or `turbotokens stream`, for newline-delimited JSON events.",
 			"usage": "turbotokens live <OPTIONS>",
 			"options": "claude_live_options"
 		},
 		{
 			"path": ["stream"],
-			"description": "Stream Claude Code, Codex, or Grok Build token usage as newline-delimited JSON. Each line is one usage event. This is `turbotokens live --json`.",
+			"description": "Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON. Each line is one usage event. This is `turbotokens live --json`.",
 			"usage": "turbotokens stream <OPTIONS>",
 			"options": "claude_live_options"
 		},
@@ -221,7 +221,7 @@
 		},
 		{
 			"path": ["limits"],
-			"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex)",
+			"description": "Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)",
 			"usage": "turbotokens limits <OPTIONS>",
 			"options": "limits_options"
 		},
@@ -772,6 +772,10 @@
 				{
 					"name": "session",
 					"description": "Show Antigravity usage grouped by session"
+				},
+				{
+					"name": "limits",
+					"description": "Show Antigravity plan-limit / quota usage (5-hour and weekly windows)"
 				}
 			]
 		},
@@ -798,6 +802,12 @@
 			"description": "Show Antigravity usage grouped by session",
 			"usage": "turbotokens antigravity session <OPTIONS>",
 			"options": "agent_options"
+		},
+		{
+			"path": ["antigravity", "limits"],
+			"description": "Show Antigravity plan-limit / quota usage (5-hour and weekly windows)",
+			"usage": "turbotokens antigravity limits <OPTIONS>",
+			"options": "limits_options"
 		},
 		{
 			"path": ["kimi"],

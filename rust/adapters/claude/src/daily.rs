@@ -16,7 +16,7 @@ use crate::{
     ModelBreakdown, PricingMap, Result, Speed, TimestampMs, TokenCounts, TokenUsageRaw,
     UsageSummary,
     cli::{CostMode, SharedArgs},
-    cost_and_missing_model_for_usage,
+    cost_and_missing_model_for_usage_at,
     fast::{FxHashMap, SmallIndexVec, suffix_string},
     log_level, parse_ts_timestamp, parse_tz,
 };
@@ -704,8 +704,15 @@ pub(super) fn finish_daily_raw_entry_owned(
 ) {
     let usage = raw.usage;
     let date = interner.intern(raw.timestamp_ms, tz);
-    let (cost, missing_pricing_model) =
-        cost_and_missing_model_for_usage(raw.model.as_deref(), usage, raw.cost_usd, mode, pricing);
+    let timestamp = crate::TimestampMs::from_millis(raw.timestamp_ms);
+    let (cost, missing_pricing_model) = cost_and_missing_model_for_usage_at(
+        raw.model.as_deref(),
+        usage,
+        raw.cost_usd,
+        mode,
+        pricing,
+        Some(timestamp),
+    );
     let model = raw.model.and_then(|model| {
         if model == "<synthetic>" {
             None
@@ -743,12 +750,13 @@ pub(super) fn finish_daily_raw_entry_owned(
         is_sidechain: raw.is_sidechain,
     });
     for (index, (advisor_model, advisor_usage)) in raw.advisors.iter().enumerate() {
-        let (cost, missing_pricing_model) = cost_and_missing_model_for_usage(
+        let (cost, missing_pricing_model) = cost_and_missing_model_for_usage_at(
             Some(advisor_model),
             *advisor_usage,
             None,
             mode,
             pricing,
+            Some(timestamp),
         );
         out.push(DailyLoadedEntry {
             timestamp_ms: raw.timestamp_ms,

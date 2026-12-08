@@ -24,8 +24,9 @@ pub mod cli {
 
 pub use agent_report::{agent_summary_json, first_column, summary_period};
 pub use cost::{
-    calculate_cost, calculate_cost_for_usage, calculate_cost_from_pricing,
-    cost_and_missing_model_for_usage, missing_pricing_model_for_candidates,
+    calculate_cost, calculate_cost_at, calculate_cost_for_usage, calculate_cost_for_usage_at,
+    calculate_cost_from_pricing, cost_and_missing_model_for_usage,
+    cost_and_missing_model_for_usage_at, missing_pricing_model_for_candidates,
     missing_pricing_model_for_token_total, missing_pricing_model_for_usage,
 };
 pub use date_utils::*;

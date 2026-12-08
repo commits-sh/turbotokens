@@ -5,7 +5,17 @@
 //! written anywhere; they only leave the process inside the `Authorization`
 //! header of the matching provider request.
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    borrow::Cow,
+    env,
+    ffi::OsStr,
+    fs,
+    io::{ErrorKind, Read},
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,12 +29,17 @@ use crate::{
 
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(20);
+const ANTIGRAVITY_USAGE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const ANTIGRAVITY_MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+const ANTIGRAVITY_MAX_STDERR_BYTES: u64 = 16 * 1024;
+const ANTIGRAVITY_MAX_ERROR_DETAIL_CHARS: usize = 200;
 
 /// One plan-limit window (e.g. the 5-hour or weekly window) for an agent.
 #[derive(Debug)]
 struct WindowLimit {
     /// The window's name in the provider's API response.
-    name: &'static str,
+    name: Cow<'static, str>,
     label: String,
     utilization_percent: f64,
     resets_at: Option<TimestampMs>,
@@ -72,6 +87,12 @@ pub(super) fn run(args: &LimitsArgs) -> Result<()> {
     }
     if matches!(args.scope, LimitsScope::All | LimitsScope::Codex) {
         outcomes.push(codex_limits());
+    }
+    if matches!(args.scope, LimitsScope::All | LimitsScope::Antigravity) {
+        let outcome = antigravity_limits();
+        if args.scope == LimitsScope::Antigravity || matches!(outcome, AgentOutcome::Available(_)) {
+            outcomes.push(outcome);
+        }
     }
 
     if wants_json(&args.shared) {
@@ -183,7 +204,7 @@ fn parse_claude_usage(body: &str) -> Result<AgentLimits> {
             continue;
         };
         windows.push(WindowLimit {
-            name,
+            name: Cow::Borrowed(name),
             label: label.to_string(),
             utilization_percent: utilization,
             resets_at: window.resets_at.as_deref().and_then(parse_ts_timestamp),
@@ -362,7 +383,7 @@ fn codex_window(
                 .and_then(|seconds| now.checked_add_millis(seconds.saturating_mul(1_000)))
         });
     Some(WindowLimit {
-        name,
+        name: Cow::Borrowed(name),
         label,
         utilization_percent: utilization,
         resets_at,
@@ -394,6 +415,356 @@ fn codex_homes() -> Vec<PathBuf> {
     home::home_dir()
         .map(|home| vec![home.join(".codex")])
         .unwrap_or_default()
+}
+
+// --- Antigravity -----------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AntigravityUsageOutput {
+    status: Option<String>,
+    command: Option<AntigravityUsageCommand>,
+}
+
+#[derive(Deserialize)]
+struct AntigravityUsageCommand {
+    data: Option<AntigravityUsageData>,
+}
+
+#[derive(Deserialize)]
+struct AntigravityUsageData {
+    groups: Option<Vec<AntigravityUsageGroup>>,
+}
+
+#[derive(Deserialize)]
+struct AntigravityUsageGroup {
+    name: Option<String>,
+    buckets: Option<Vec<AntigravityUsageBucket>>,
+}
+
+#[derive(Deserialize)]
+struct AntigravityUsageBucket {
+    id: Option<String>,
+    name: Option<String>,
+    window: Option<String>,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
+}
+
+fn antigravity_limits() -> AgentOutcome {
+    let body = match fetch_antigravity_usage() {
+        Ok(body) => body,
+        Err(reason) => return AgentOutcome::unavailable("antigravity", "Antigravity", reason),
+    };
+    match parse_antigravity_usage(&body) {
+        Ok(limits) => AgentOutcome::Available(limits),
+        Err(error) => AgentOutcome::unavailable("antigravity", "Antigravity", error.to_string()),
+    }
+}
+
+fn fetch_antigravity_usage() -> std::result::Result<String, String> {
+    match run_agy_usage(OsStr::new("agy"), ANTIGRAVITY_USAGE_TIMEOUT) {
+        Ok(stdout) => Ok(stdout),
+        Err(AgyExecError::NotFound) => {
+            if let Some(fallback) = home::home_dir()
+                .map(|home| home.join(".local").join("bin").join("agy"))
+                .filter(|path| path.is_file())
+            {
+                run_agy_usage(fallback.as_os_str(), ANTIGRAVITY_USAGE_TIMEOUT)
+                    .map_err(AgyExecError::into_reason)
+            } else {
+                Err(AgyExecError::NotFound.into_reason())
+            }
+        }
+        Err(error) => Err(error.into_reason()),
+    }
+}
+
+enum AgyExecError {
+    NotFound,
+    Message(String),
+}
+
+impl AgyExecError {
+    fn into_reason(self) -> String {
+        match self {
+            Self::NotFound => {
+                "agy CLI not found (install Antigravity CLI so `agy usage --json` is available)"
+                    .to_string()
+            }
+            Self::Message(message) => message,
+        }
+    }
+}
+
+fn run_agy_usage(program: &OsStr, timeout: Duration) -> std::result::Result<String, AgyExecError> {
+    let mut command = Command::new(program);
+    command
+        .args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            AgyExecError::NotFound
+        } else {
+            AgyExecError::Message(format!("failed to run `agy usage --json`: {error}"))
+        }
+    })?;
+
+    let stdout_handle = child.stdout.take().map(|pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe
+                .take(ANTIGRAVITY_MAX_STDOUT_BYTES)
+                .read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe
+                .take(ANTIGRAVITY_MAX_STDERR_BYTES)
+                .read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_child_process_group(&mut child);
+                    // Drop reader threads without joining so a grandchild holding an
+                    // inherited pipe FD can never defeat the timeout.
+                    drop(stdout_handle);
+                    drop(stderr_handle);
+                    return Err(AgyExecError::Message(format!(
+                        "timed out after {}s waiting for `agy usage --json`",
+                        timeout.as_secs()
+                    )));
+                }
+                thread::sleep(ANTIGRAVITY_USAGE_POLL_INTERVAL);
+            }
+            Err(error) => {
+                kill_child_process_group(&mut child);
+                drop(stdout_handle);
+                drop(stderr_handle);
+                return Err(AgyExecError::Message(format!(
+                    "failed waiting for `agy usage --json`: {error}"
+                )));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() {
+        let detail =
+            sanitize_agy_stderr(&stderr).unwrap_or_else(|| format!("exited with {status}"));
+        return Err(AgyExecError::Message(format!(
+            "`agy usage --json` failed: {detail}"
+        )));
+    }
+
+    String::from_utf8(stdout).map_err(|error| {
+        AgyExecError::Message(format!(
+            "`agy usage --json` emitted non-UTF-8 output: {error}"
+        ))
+    })
+}
+
+fn kill_child_process_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-KILL", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn sanitize_agy_stderr(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let safe_line = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            ![
+                "authorization",
+                "bearer ",
+                "oauth",
+                "token",
+                "cookie",
+                "secret",
+                "api_key",
+                "apikey",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+        })?;
+    let cleaned: String = safe_line
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == ' ')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().count() <= ANTIGRAVITY_MAX_ERROR_DETAIL_CHARS {
+        Some(cleaned)
+    } else {
+        let truncated: String = cleaned
+            .chars()
+            .take(ANTIGRAVITY_MAX_ERROR_DETAIL_CHARS)
+            .collect();
+        Some(format!("{truncated}..."))
+    }
+}
+
+fn parse_antigravity_reset_time(raw: &str) -> Option<TimestampMs> {
+    let trimmed = raw.trim();
+    if let Some(ts) = parse_ts_timestamp(trimmed) {
+        return Some(ts);
+    }
+    // Normalize RFC 3339 fractional seconds with >3 digits (e.g. microseconds/nanoseconds)
+    // to 3-digit millisecond precision so `parse_ts_timestamp` accepts them.
+    let dot = trimmed.find('.')?;
+    let rest = &trimmed[dot + 1..];
+    let frac_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if frac_len == 0 {
+        return None;
+    }
+    let suffix = &rest[frac_len..];
+    let millis = if frac_len >= 3 {
+        &rest[..3]
+    } else {
+        return None;
+    };
+    let normalized = format!("{}.{millis}{suffix}", &trimmed[..dot]);
+    parse_ts_timestamp(&normalized)
+}
+
+fn parse_antigravity_usage(body: &str) -> Result<AgentLimits> {
+    let response: AntigravityUsageOutput =
+        serde_json::from_str(body).context("Unexpected response shape from `agy usage --json`")?;
+    if let Some(status) = response.status.as_deref()
+        && !status.eq_ignore_ascii_case("SUCCESS")
+    {
+        return Err(cli_error(format!(
+            "`agy usage --json` returned status '{status}'"
+        )));
+    }
+    let groups = response
+        .command
+        .and_then(|command| command.data)
+        .and_then(|data| data.groups)
+        .unwrap_or_default();
+    let mut windows = Vec::new();
+    for group in groups {
+        let group_name = group.name.as_deref();
+        for bucket in group.buckets.unwrap_or_default() {
+            let Some(remaining) = bucket
+                .remaining_fraction
+                .filter(|fraction| fraction.is_finite())
+            else {
+                continue;
+            };
+            let utilization_percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0);
+            let resets_at = bucket
+                .reset_time
+                .as_deref()
+                .and_then(parse_antigravity_reset_time)
+                .filter(|timestamp| timestamp.as_millis() > 0);
+            let label = antigravity_bucket_label(group_name, &bucket);
+            let name = bucket
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    bucket
+                        .window
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                })
+                .or_else(|| {
+                    bucket
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                })
+                .unwrap_or("window")
+                .to_string();
+            windows.push(WindowLimit {
+                name: Cow::Owned(name),
+                label,
+                utilization_percent,
+                resets_at,
+            });
+        }
+    }
+    if windows.is_empty() {
+        return Err(cli_error(
+            "the `agy usage --json` output contained no quota buckets; the output shape may have changed",
+        ));
+    }
+    Ok(AgentLimits {
+        agent: "antigravity",
+        title: "Antigravity",
+        plan: None,
+        windows,
+    })
+}
+
+fn antigravity_bucket_label(group_name: Option<&str>, bucket: &AntigravityUsageBucket) -> String {
+    let bucket_label = match bucket.window.as_deref().map(str::trim) {
+        Some("5h") => "5-hour".to_string(),
+        Some("weekly") => "weekly".to_string(),
+        Some(other) if !other.is_empty() => other.to_string(),
+        _ => bucket
+            .name
+            .as_deref()
+            .map(str::trim)
+            .map(|name| name.strip_suffix(" Limit Remaining").unwrap_or(name))
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                bucket
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+            })
+            .unwrap_or("window")
+            .to_string(),
+    };
+    match group_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(group) => format!("{group} ({bucket_label})"),
+        None => bucket_label,
+    }
 }
 
 /// Turns a transport/HTTP failure into an actionable reason. 401/403 mean the
@@ -457,12 +828,32 @@ fn print_agent_limits(limits: &AgentLimits, shared: &SharedArgs, now: TimestampM
         .map(|plan| format!(" ({plan} plan)"))
         .unwrap_or_default();
     println!("{} plan limits{plan}", limits.title);
+    let label_width = limits
+        .windows
+        .iter()
+        .map(|window| window.label.len())
+        .max()
+        .unwrap_or(17)
+        .max(17);
     for window in &limits.windows {
-        println!("  {}", window_line(window, shared, now));
+        println!(
+            "  {}",
+            window_line_with_width(window, shared, now, label_width)
+        );
     }
 }
 
+#[cfg(test)]
 fn window_line(window: &WindowLimit, shared: &SharedArgs, now: TimestampMs) -> String {
+    window_line_with_width(window, shared, now, 17)
+}
+
+fn window_line_with_width(
+    window: &WindowLimit,
+    shared: &SharedArgs,
+    now: TimestampMs,
+    label_width: usize,
+) -> String {
     let percent = window.utilization_percent;
     let bar = color(shared, utilization_bar(percent), utilization_color(percent));
     let reset = match window.resets_at {
@@ -481,8 +872,12 @@ fn window_line(window: &WindowLimit, shared: &SharedArgs, now: TimestampMs) -> S
         None => "reset time unknown".to_string(),
     };
     format!(
-        "{:<17} {} {:>5.1}% used   {}",
-        window.label, bar, percent, reset
+        "{:<width$} {} {:>5.1}% used   {}",
+        window.label,
+        bar,
+        percent,
+        reset,
+        width = label_width,
     )
 }
 
@@ -721,7 +1116,7 @@ mod tests {
     #[test]
     fn window_line_renders_bar_percentage_and_reset() {
         let window = WindowLimit {
-            name: "five_hour",
+            name: Cow::Borrowed("five_hour"),
             label: "5-hour window".to_string(),
             utilization_percent: 58.0,
             resets_at: now().checked_add_millis(83 * MILLIS_PER_MINUTE),
@@ -744,7 +1139,7 @@ mod tests {
                 title: "Claude Code",
                 plan: None,
                 windows: vec![WindowLimit {
-                    name: "five_hour",
+                    name: Cow::Borrowed("five_hour"),
                     label: "5-hour window".to_string(),
                     utilization_percent: 58.0,
                     resets_at: now().checked_add_millis(3_600_000),
@@ -781,5 +1176,93 @@ mod tests {
         assert_eq!(utilization_color(80.0), Color::Red);
         assert_eq!(utilization_bar(0.0), "[░░░░░░░░░░░░░░░░░░░░]");
         assert_eq!(utilization_bar(100.0), "[████████████████████]");
+    }
+
+    #[test]
+    fn parses_antigravity_usage_response_and_ignores_epoch_zero_reset() {
+        let body = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.75,
+                                    "reset_time": "2026-12-14T02:10:56Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.5,
+                                    "reset_time": "2026-12-07T07:10:56Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1.0,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let limits = parse_antigravity_usage(body).unwrap();
+
+        assert_eq!(limits.agent, "antigravity");
+        assert_eq!(limits.title, "Antigravity");
+        assert_eq!(limits.windows.len(), 3);
+        assert_eq!(limits.windows[0].name, "gemini-weekly");
+        assert_eq!(limits.windows[0].label, "Gemini Models (weekly)");
+        assert!((limits.windows[0].utilization_percent - 25.0).abs() < 1e-9);
+        assert_eq!(
+            limits.windows[0].resets_at.map(format_rfc3339_millis),
+            Some("2026-12-14T02:10:56.000Z".to_string())
+        );
+        assert_eq!(limits.windows[1].name, "gemini-5h");
+        assert_eq!(limits.windows[1].label, "Gemini Models (5-hour)");
+        assert!((limits.windows[1].utilization_percent - 50.0).abs() < 1e-9);
+        assert_eq!(limits.windows[2].name, "3p-weekly");
+        assert_eq!(limits.windows[2].label, "Claude and GPT models (weekly)");
+        assert!((limits.windows[2].utilization_percent - 0.0).abs() < 1e-9);
+        assert_eq!(limits.windows[2].resets_at, None);
+    }
+
+    #[test]
+    fn rejects_invalid_or_empty_antigravity_usage_response() {
+        let error = parse_antigravity_usage(r#"{"status":"ERROR"}"#).unwrap_err();
+        assert!(error.to_string().contains("ERROR"));
+
+        let error =
+            parse_antigravity_usage(r#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#)
+                .unwrap_err();
+        assert!(error.to_string().contains("no quota buckets"));
+
+        let error = parse_antigravity_usage("not json").unwrap_err();
+        assert!(error.to_string().contains("Unexpected response shape"));
+    }
+
+    #[test]
+    fn missing_agy_binary_fails_gracefully_as_not_found() {
+        let result = run_agy_usage(
+            OsStr::new("/nonexistent/turbotokens-missing-agy"),
+            Duration::from_millis(200),
+        );
+        assert!(matches!(result, Err(AgyExecError::NotFound)));
     }
 }
