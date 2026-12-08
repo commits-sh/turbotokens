@@ -29,20 +29,27 @@ use crate::{
 
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+const GEMINI_QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
 const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 const ANTIGRAVITY_USAGE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const ANTIGRAVITY_MAX_STDOUT_BYTES: u64 = 1024 * 1024;
 const ANTIGRAVITY_MAX_STDERR_BYTES: u64 = 16 * 1024;
 const ANTIGRAVITY_MAX_ERROR_DETAIL_CHARS: usize = 200;
+const MILLIS_PER_HOUR: i64 = 3_600_000;
+const MILLIS_PER_DAY: i64 = 86_400_000;
 
 /// One plan-limit window (e.g. the 5-hour or weekly window) for an agent.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct WindowLimit {
     /// The window's name in the provider's API response.
     name: Cow<'static, str>,
     label: String,
     utilization_percent: f64,
     resets_at: Option<TimestampMs>,
+    window_local_tokens: Option<u64>,
+    window_local_cost_usd: Option<f64>,
+    estimated_remaining_tokens: Option<u64>,
+    estimated_remaining_cost_usd: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -88,8 +95,14 @@ pub(super) fn run(args: &LimitsArgs) -> Result<()> {
     if matches!(args.scope, LimitsScope::All | LimitsScope::Codex) {
         outcomes.push(codex_limits());
     }
+    if matches!(args.scope, LimitsScope::All | LimitsScope::Gemini) {
+        let outcome = gemini_limits();
+        if args.scope == LimitsScope::Gemini || matches!(outcome, AgentOutcome::Available(_)) {
+            outcomes.push(outcome);
+        }
+    }
     if matches!(args.scope, LimitsScope::All | LimitsScope::Antigravity) {
-        let outcome = antigravity_limits();
+        let outcome = antigravity_limits(args);
         if args.scope == LimitsScope::Antigravity || matches!(outcome, AgentOutcome::Available(_)) {
             outcomes.push(outcome);
         }
@@ -208,6 +221,7 @@ fn parse_claude_usage(body: &str) -> Result<AgentLimits> {
             label: label.to_string(),
             utilization_percent: utilization,
             resets_at: window.resets_at.as_deref().and_then(parse_ts_timestamp),
+            ..WindowLimit::default()
         });
     }
     if windows.is_empty() {
@@ -387,6 +401,7 @@ fn codex_window(
         label,
         utilization_percent: utilization,
         resets_at,
+        ..WindowLimit::default()
     })
 }
 
@@ -415,6 +430,199 @@ fn codex_homes() -> Vec<PathBuf> {
     home::home_dir()
         .map(|home| vec![home.join(".codex")])
         .unwrap_or_default()
+}
+
+// --- Gemini CLI ------------------------------------------------------------
+
+enum GeminiCredentialState {
+    Token(String),
+    Expired,
+    Missing,
+}
+
+#[derive(Deserialize)]
+struct GeminiOAuthCredsFile {
+    access_token: Option<String>,
+    expiry_date: Option<Value>,
+}
+
+fn parse_expiry_millis(value: &Value) -> Option<i64> {
+    if let Some(ms) = value.as_i64() {
+        return Some(ms);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    value
+        .as_f64()
+        .filter(|ms| ms.is_finite() && *ms >= i64::MIN as f64 && *ms <= i64::MAX as f64)
+        .map(|ms| ms.round() as i64)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiQuotaResponse {
+    buckets: Option<Vec<GeminiQuotaBucket>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiQuotaBucket {
+    model_id: Option<String>,
+    token_type: Option<String>,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
+}
+
+fn gemini_limits() -> AgentOutcome {
+    let token = match gemini_access_token(utc_now()) {
+        GeminiCredentialState::Token(token) => token,
+        GeminiCredentialState::Expired => {
+            return AgentOutcome::unavailable(
+                "gemini",
+                "Gemini CLI",
+                "Gemini OAuth access token expired (run `gemini` once to refresh ~/.gemini/oauth_creds.json)",
+            );
+        }
+        GeminiCredentialState::Missing => {
+            return AgentOutcome::unavailable(
+                "gemini",
+                "Gemini CLI",
+                "no Gemini OAuth credentials found (set GEMINI_OAUTH_ACCESS_TOKEN or sign in with Gemini CLI so ~/.gemini/oauth_creds.json exists)",
+            );
+        }
+    };
+    let user_agent = format!("turbotokens/{}", env!("TURBOTOKENS_VERSION"));
+    let authorization = format!("Bearer {token}");
+    let headers: [(&str, &str); 4] = [
+        ("Authorization", authorization.as_str()),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+        ("User-Agent", user_agent.as_str()),
+    ];
+    let body = match crate::http::post_json_with_headers(GEMINI_QUOTA_URL, &headers, "{}") {
+        Ok(body) => body,
+        Err(error) => {
+            return AgentOutcome::unavailable(
+                "gemini",
+                "Gemini CLI",
+                fetch_error_reason(GEMINI_QUOTA_URL, &error, "gemini"),
+            );
+        }
+    };
+    match parse_gemini_quota(&body) {
+        Ok(limits) => AgentOutcome::Available(limits),
+        Err(error) => AgentOutcome::unavailable("gemini", "Gemini CLI", error.to_string()),
+    }
+}
+
+fn gemini_oauth_cred_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(cli_home) = env::var("GEMINI_CLI_HOME") {
+        let trimmed = cli_home.trim();
+        if !trimmed.is_empty() {
+            let cli_home = PathBuf::from(trimmed);
+            paths.push(cli_home.join(".gemini").join("oauth_creds.json"));
+            paths.push(cli_home.join("oauth_creds.json"));
+        }
+    }
+    if let Some(home) = home::home_dir() {
+        paths.push(home.join(".gemini").join("oauth_creds.json"));
+    }
+    paths
+}
+
+fn gemini_access_token(now: TimestampMs) -> GeminiCredentialState {
+    if let Ok(token) = env::var("GEMINI_OAUTH_ACCESS_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            return GeminiCredentialState::Token(token.to_string());
+        }
+    }
+    let mut saw_expired = false;
+    for path in gemini_oauth_cred_paths() {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(creds) = serde_json::from_str::<GeminiOAuthCredsFile>(&content) else {
+            continue;
+        };
+        let Some(token) = creds.access_token.as_deref().map(str::trim) else {
+            continue;
+        };
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(expiry_ms) = creds.expiry_date.as_ref().and_then(parse_expiry_millis)
+            && expiry_ms <= now.as_millis()
+        {
+            saw_expired = true;
+            continue;
+        }
+        return GeminiCredentialState::Token(token.to_string());
+    }
+    if saw_expired {
+        GeminiCredentialState::Expired
+    } else {
+        GeminiCredentialState::Missing
+    }
+}
+
+fn parse_gemini_quota(body: &str) -> Result<AgentLimits> {
+    let response: GeminiQuotaResponse = serde_json::from_str(body)
+        .context("Unexpected response shape from the Gemini CLI quota endpoint")?;
+    let mut windows = Vec::new();
+    for (index, bucket) in response.buckets.unwrap_or_default().into_iter().enumerate() {
+        let Some(remaining) = bucket
+            .remaining_fraction
+            .filter(|fraction| fraction.is_finite())
+        else {
+            continue;
+        };
+        let utilization_percent = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0);
+        let resets_at = bucket
+            .reset_time
+            .as_deref()
+            .and_then(parse_antigravity_reset_time)
+            .filter(|timestamp| timestamp.as_millis() > 0);
+        let model_id = bucket
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("gemini")
+            .to_string();
+        let token_type = bucket
+            .token_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("REQUESTS"));
+        let label = match token_type {
+            Some(kind) => format!("{model_id} ({})", kind.to_ascii_lowercase()),
+            None => model_id.clone(),
+        };
+        let name = if windows.iter().any(|w: &WindowLimit| w.name == model_id) {
+            format!("{model_id}-{index}")
+        } else {
+            model_id
+        };
+        windows.push(WindowLimit {
+            name: Cow::Owned(name),
+            label,
+            utilization_percent,
+            resets_at,
+            ..WindowLimit::default()
+        });
+    }
+    if windows.is_empty() {
+        return Err(cli_error(
+            "the Cloud Code quota endpoint response contained no quota buckets; the API shape may have changed",
+        ));
+    }
+    Ok(AgentLimits {
+        agent: "gemini",
+        title: "Gemini CLI",
+        plan: None,
+        windows,
+    })
 }
 
 // --- Antigravity -----------------------------------------------------------
@@ -450,14 +658,153 @@ struct AntigravityUsageBucket {
     reset_time: Option<String>,
 }
 
-fn antigravity_limits() -> AgentOutcome {
+fn antigravity_limits(args: &LimitsArgs) -> AgentOutcome {
     let body = match fetch_antigravity_usage() {
         Ok(body) => body,
         Err(reason) => return AgentOutcome::unavailable("antigravity", "Antigravity", reason),
     };
     match parse_antigravity_usage(&body) {
-        Ok(limits) => AgentOutcome::Available(limits),
+        Ok(mut limits) => {
+            enrich_antigravity_window_usage(&mut limits, &args.shared, utc_now());
+            AgentOutcome::Available(limits)
+        }
         Err(error) => AgentOutcome::unavailable("antigravity", "Antigravity", error.to_string()),
+    }
+}
+
+fn enrich_antigravity_window_usage(
+    limits: &mut AgentLimits,
+    shared: &SharedArgs,
+    now: TimestampMs,
+) {
+    let needs_correlation = limits.windows.iter().any(|window| {
+        window
+            .resets_at
+            .is_some_and(|reset| reset.as_millis() > now.as_millis())
+    });
+    if !needs_correlation {
+        return;
+    }
+    let pricing = crate::pricing::PricingMap::load_with_overrides(
+        true,
+        false,
+        shared.pricing_overrides.iter(),
+    );
+    let loader_shared = SharedArgs {
+        json: true,
+        offline: true,
+        pricing_overrides: shared.pricing_overrides.clone(),
+        ..SharedArgs::default()
+    };
+    if let Ok(entries) = crate::adapter::antigravity::load_entries(&loader_shared, &pricing) {
+        correlate_antigravity_window_usage(&mut limits.windows, now, &entries);
+    }
+}
+
+fn antigravity_window_duration_ms(window: &WindowLimit) -> Option<i64> {
+    let lower_name = window.name.to_ascii_lowercase();
+    let lower_label = window.label.to_ascii_lowercase();
+    if lower_name.contains("weekly") || lower_label.contains("weekly") {
+        Some(7 * MILLIS_PER_DAY)
+    } else if lower_name.contains("5h")
+        || lower_label.contains("5-hour")
+        || lower_label.contains("5h")
+    {
+        Some(5 * MILLIS_PER_HOUR)
+    } else {
+        None
+    }
+}
+
+fn antigravity_bucket_matches_model(window: &WindowLimit, model: Option<&str>) -> bool {
+    let lower_name = window.name.to_ascii_lowercase();
+    let lower_label = window.label.to_ascii_lowercase();
+    let normalized = model
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
+    if lower_name.starts_with("3p-")
+        || lower_label.contains("claude")
+        || lower_label.contains("gpt")
+    {
+        normalized.contains("claude")
+            || normalized.contains("gpt")
+            || tail.starts_with("o1")
+            || tail.starts_with("o3")
+            || tail.starts_with("o4")
+            || normalized.contains("openai")
+            || normalized.contains("anthropic")
+    } else if lower_name.starts_with("gemini-") || lower_label.contains("gemini") {
+        normalized.is_empty()
+            || normalized.contains("gemini")
+            || normalized.contains("gemma")
+            || normalized.contains("orchestrator")
+            || normalized.contains("learnlm")
+            || normalized.contains("google")
+    } else {
+        true
+    }
+}
+
+fn correlate_antigravity_window_usage(
+    windows: &mut [WindowLimit],
+    now: TimestampMs,
+    entries: &[crate::LoadedEntry],
+) {
+    let now_ms = now.as_millis();
+    for window in windows {
+        let Some(reset_ts) = window.resets_at else {
+            continue;
+        };
+        let reset_ms = reset_ts.as_millis();
+        let Some(duration_ms) = antigravity_window_duration_ms(window) else {
+            continue;
+        };
+        if reset_ms <= now_ms {
+            continue;
+        }
+        let start_ms = reset_ms.saturating_sub(duration_ms);
+        let mut tokens: u64 = 0;
+        let mut cost: f64 = 0.0;
+        for entry in entries {
+            let ts = entry.timestamp.as_millis();
+            if ts < start_ms || ts > now_ms {
+                continue;
+            }
+            let model = entry
+                .model
+                .as_deref()
+                .or(entry.data.message.model.as_deref());
+            if !antigravity_bucket_matches_model(window, model) {
+                continue;
+            }
+            let entry_tokens = crate::total_usage_tokens(entry.data.message.usage)
+                .saturating_add(entry.extra_total_tokens);
+            tokens = tokens.saturating_add(entry_tokens);
+            if entry.cost.is_finite() && entry.cost >= 0.0 {
+                cost += entry.cost;
+            }
+        }
+        if tokens == 0 {
+            continue;
+        }
+        window.window_local_tokens = Some(tokens);
+        window.window_local_cost_usd = Some((cost * 100.0).round() / 100.0);
+        if window.utilization_percent >= 100.0 {
+            window.estimated_remaining_tokens = Some(0);
+            window.estimated_remaining_cost_usd = Some(0.0);
+        } else if window.utilization_percent >= 1.0 {
+            let ratio = (100.0 - window.utilization_percent) / window.utilization_percent;
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let est_tokens = ((tokens as f64) * ratio).round().max(0.0) as u64;
+            let est_cost = ((cost * ratio) * 100.0).round().max(0.0) / 100.0;
+            window.estimated_remaining_tokens = Some(est_tokens);
+            window.estimated_remaining_cost_usd = Some(est_cost);
+        }
     }
 }
 
@@ -724,6 +1071,7 @@ fn parse_antigravity_usage(body: &str) -> Result<AgentLimits> {
                 label,
                 utilization_percent,
                 resets_at,
+                ..WindowLimit::default()
             });
         }
     }
@@ -840,7 +1188,45 @@ fn print_agent_limits(limits: &AgentLimits, shared: &SharedArgs, now: TimestampM
             "  {}",
             window_line_with_width(window, shared, now, label_width)
         );
+        if let Some(detail) = window_usage_detail_line(window, shared) {
+            println!("    {detail}");
+        }
     }
+}
+
+fn format_compact_tokens(tokens: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = tokens as f64;
+    if tokens >= 1_000_000_000 {
+        format!("{:.2}B", value / 1_000_000_000.0)
+    } else if tokens >= 1_000_000 {
+        format!("{:.1}M", value / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}K", value / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn window_usage_detail_line(window: &WindowLimit, shared: &SharedArgs) -> Option<String> {
+    let local_tokens = window.window_local_tokens?;
+    let local_cost = window.window_local_cost_usd.unwrap_or(0.0);
+    let mut text = format!(
+        "window usage: {} tokens ({} API est.)",
+        format_compact_tokens(local_tokens),
+        crate::format_currency(local_cost)
+    );
+    if let (Some(est_tokens), Some(est_cost)) = (
+        window.estimated_remaining_tokens,
+        window.estimated_remaining_cost_usd,
+    ) {
+        text.push_str(&format!(
+            " · ~{} tokens (~{} API est.) left at current mix",
+            format_compact_tokens(est_tokens),
+            crate::format_currency(est_cost)
+        ));
+    }
+    Some(color(shared, text, Color::Grey))
 }
 
 #[cfg(test)]
@@ -907,16 +1293,42 @@ fn outcome_json(outcome: &AgentOutcome, now: TimestampMs) -> Value {
 }
 
 fn window_json(window: &WindowLimit, now: TimestampMs) -> Value {
-    json!({
-        "name": window.name,
-        "label": window.label,
-        "utilizationPercent": window.utilization_percent,
-        "resetsAt": window.resets_at.map(format_rfc3339_millis),
-        "resetsInSeconds": window
-            .resets_at
-            .filter(|resets_at| resets_at.as_millis() > now.as_millis())
-            .map(|resets_at| resets_at.duration_since(now) / 1_000),
-    })
+    let remaining_percent = (100.0 - window.utilization_percent).clamp(0.0, 100.0);
+    let mut obj = serde_json::Map::from_iter([
+        ("name".to_string(), json!(window.name)),
+        ("label".to_string(), json!(window.label)),
+        (
+            "utilizationPercent".to_string(),
+            json!(window.utilization_percent),
+        ),
+        ("remainingPercent".to_string(), json!(remaining_percent)),
+        (
+            "resetsAt".to_string(),
+            json!(window.resets_at.map(format_rfc3339_millis)),
+        ),
+        (
+            "resetsInSeconds".to_string(),
+            json!(
+                window
+                    .resets_at
+                    .filter(|resets_at| resets_at.as_millis() > now.as_millis())
+                    .map(|resets_at| resets_at.duration_since(now) / 1_000)
+            ),
+        ),
+    ]);
+    if let Some(tokens) = window.window_local_tokens {
+        obj.insert("windowLocalTokens".to_string(), json!(tokens));
+    }
+    if let Some(cost) = window.window_local_cost_usd {
+        obj.insert("windowLocalCostUsd".to_string(), json!(cost));
+    }
+    if let Some(tokens) = window.estimated_remaining_tokens {
+        obj.insert("estimatedRemainingTokens".to_string(), json!(tokens));
+    }
+    if let Some(cost) = window.estimated_remaining_cost_usd {
+        obj.insert("estimatedRemainingCostUsd".to_string(), json!(cost));
+    }
+    Value::Object(obj)
 }
 
 #[cfg(test)]
@@ -1120,6 +1532,7 @@ mod tests {
             label: "5-hour window".to_string(),
             utilization_percent: 58.0,
             resets_at: now().checked_add_millis(83 * MILLIS_PER_MINUTE),
+            ..WindowLimit::default()
         };
 
         let line = window_line(&window, &no_color_shared(), now());
@@ -1143,6 +1556,7 @@ mod tests {
                     label: "5-hour window".to_string(),
                     utilization_percent: 58.0,
                     resets_at: now().checked_add_millis(3_600_000),
+                    ..WindowLimit::default()
                 }],
             }),
             AgentOutcome::unavailable("codex", "Codex", "no credentials"),
@@ -1264,5 +1678,222 @@ mod tests {
             Duration::from_millis(200),
         );
         assert!(matches!(result, Err(AgyExecError::NotFound)));
+    }
+
+    #[test]
+    fn parses_gemini_quota_response_and_handles_token_types() {
+        let body = r#"{
+            "buckets": [
+                {
+                    "modelId": "gemini-2.5-pro",
+                    "tokenType": "REQUESTS",
+                    "remainingFraction": 0.85,
+                    "resetTime": "2026-12-09T00:00:00Z"
+                },
+                {
+                    "modelId": "gemini-2.5-pro",
+                    "tokenType": "TOKENS",
+                    "remainingFraction": 0.6,
+                    "resetTime": "1970-01-01T00:00:00Z"
+                }
+            ]
+        }"#;
+        let limits = parse_gemini_quota(body).unwrap();
+        assert_eq!(limits.agent, "gemini");
+        assert_eq!(limits.title, "Gemini CLI");
+        assert_eq!(limits.windows.len(), 2);
+        assert_eq!(limits.windows[0].name, "gemini-2.5-pro");
+        assert_eq!(limits.windows[0].label, "gemini-2.5-pro");
+        assert!((limits.windows[0].utilization_percent - 15.0).abs() < 1e-9);
+        assert!(limits.windows[0].resets_at.is_some());
+        assert_eq!(limits.windows[1].name, "gemini-2.5-pro-1");
+        assert_eq!(limits.windows[1].label, "gemini-2.5-pro (tokens)");
+        assert!((limits.windows[1].utilization_percent - 40.0).abs() < 1e-9);
+        assert_eq!(limits.windows[1].resets_at, None);
+
+        assert!(parse_gemini_quota(r#"{"buckets":[]}"#).is_err());
+    }
+
+    #[test]
+    fn gemini_credentials_resolve_env_file_expiry_and_missing() {
+        let now_ts = now();
+        let valid_expiry = now_ts.as_millis() + 300_000;
+        let expired = now_ts.as_millis() - 5_000;
+        let fixture = fs_fixture!({
+            ".gemini/oauth_creds.json": &format!(r#"{{"access_token":"gem-file","expiry_date":{valid_expiry}}}"#),
+        });
+        {
+            let _guard = EnvVarsGuard::set_many([
+                ("GEMINI_OAUTH_ACCESS_TOKEN", None),
+                (
+                    "GEMINI_CLI_HOME",
+                    Some(fixture.root().as_os_str().to_os_string()),
+                ),
+                ("HOME", Some(fixture.root().as_os_str().to_os_string())),
+                (
+                    "USERPROFILE",
+                    Some(fixture.root().as_os_str().to_os_string()),
+                ),
+            ]);
+            assert!(matches!(
+                gemini_access_token(now_ts),
+                GeminiCredentialState::Token(ref t) if t == "gem-file"
+            ));
+        }
+
+        let expired_float = format!("{expired}.0");
+        let expired_fixture = fs_fixture!({
+            ".gemini/oauth_creds.json": &format!(r#"{{"access_token":"gem-old","expiry_date":{expired_float}}}"#),
+        });
+        {
+            let _guard2 = EnvVarsGuard::set_many([
+                ("GEMINI_OAUTH_ACCESS_TOKEN", None),
+                (
+                    "GEMINI_CLI_HOME",
+                    Some(expired_fixture.root().as_os_str().to_os_string()),
+                ),
+                (
+                    "HOME",
+                    Some(expired_fixture.root().as_os_str().to_os_string()),
+                ),
+                (
+                    "USERPROFILE",
+                    Some(expired_fixture.root().as_os_str().to_os_string()),
+                ),
+            ]);
+            assert!(matches!(
+                gemini_access_token(now_ts),
+                GeminiCredentialState::Expired
+            ));
+        }
+
+        {
+            let _guard3 = EnvVarsGuard::set_many([(
+                "GEMINI_OAUTH_ACCESS_TOKEN",
+                Some(std::ffi::OsString::from("gem-env")),
+            )]);
+            assert!(matches!(
+                gemini_access_token(now_ts),
+                GeminiCredentialState::Token(ref t) if t == "gem-env"
+            ));
+        }
+    }
+
+    fn loaded_entry(ts_ms: i64, model: &str, tokens: u64, cost: f64) -> crate::LoadedEntry {
+        crate::LoadedEntry {
+            data: crate::UsageEntry {
+                session_id: Some("sess".to_string()),
+                timestamp: "2026-12-07T00:00:00Z".to_string(),
+                version: None,
+                message: crate::UsageMessage {
+                    usage: crate::TokenUsageRaw {
+                        input_tokens: tokens,
+                        ..crate::TokenUsageRaw::default()
+                    },
+                    model: Some(model.to_string()),
+                    id: None,
+                },
+                cost_usd: Some(cost),
+                request_id: None,
+                is_api_error_message: None,
+                is_sidechain: None,
+            },
+            timestamp: TimestampMs::from_millis(ts_ms),
+            date: "2026-12-07".to_string(),
+            project: std::sync::Arc::from("proj"),
+            session_id: std::sync::Arc::from("sess"),
+            project_path: std::sync::Arc::from("/tmp/proj"),
+            cost,
+            extra_total_tokens: 0,
+            credits: None,
+            message_count: None,
+            model: Some(model.to_string()),
+            usage_limit_reset_time: None,
+            missing_pricing_model: None,
+        }
+    }
+
+    #[test]
+    fn correlates_antigravity_window_usage_by_family_and_estimates_remaining() {
+        let now_ts = now();
+        let week_reset = now_ts.checked_add_millis(5 * MILLIS_PER_DAY).unwrap();
+        let fiveh_reset = now_ts.checked_add_millis(4 * MILLIS_PER_HOUR).unwrap();
+        let mut windows = vec![
+            WindowLimit {
+                name: Cow::Borrowed("gemini-weekly"),
+                label: "Gemini Models (weekly)".to_string(),
+                utilization_percent: 10.0,
+                resets_at: Some(week_reset),
+                ..WindowLimit::default()
+            },
+            WindowLimit {
+                name: Cow::Borrowed("gemini-5h"),
+                label: "Gemini Models (5-hour)".to_string(),
+                utilization_percent: 0.5, // sub-1%: should omit extrapolated remaining estimate
+                resets_at: Some(fiveh_reset),
+                ..WindowLimit::default()
+            },
+            WindowLimit {
+                name: Cow::Borrowed("3p-weekly"),
+                label: "Claude and GPT models (weekly)".to_string(),
+                utilization_percent: 100.0,
+                resets_at: Some(week_reset),
+                ..WindowLimit::default()
+            },
+        ];
+        let entries = vec![
+            loaded_entry(
+                now_ts.as_millis() - MILLIS_PER_HOUR / 2,
+                "gemini-4-neon",
+                100_000_000,
+                40.0,
+            ),
+            loaded_entry(
+                now_ts.as_millis() - 24 * MILLIS_PER_HOUR,
+                "orchestrator-carbon",
+                50_000_000,
+                20.0,
+            ),
+            loaded_entry(
+                now_ts.as_millis() - 10 * MILLIS_PER_DAY,
+                "gemini-4-neon",
+                999_000_000,
+                999.0,
+            ),
+            loaded_entry(
+                now_ts.as_millis() - MILLIS_PER_HOUR,
+                "claude-opus-5-5",
+                10_000_000,
+                15.0,
+            ),
+        ];
+
+        correlate_antigravity_window_usage(&mut windows, now_ts, &entries);
+
+        // Weekly Gemini sums both in-window Gemini/Orchestrator entries, excluding old + Claude entries.
+        assert_eq!(windows[0].window_local_tokens, Some(150_000_000));
+        assert_eq!(windows[0].window_local_cost_usd, Some(60.0));
+        assert_eq!(windows[0].estimated_remaining_tokens, Some(1_350_000_000));
+        assert_eq!(windows[0].estimated_remaining_cost_usd, Some(540.0));
+
+        // 5-hour Gemini sees only the 30-min-old entry and skips noisy extrapolation under 1% utilization.
+        assert_eq!(windows[1].window_local_tokens, Some(100_000_000));
+        assert_eq!(windows[1].estimated_remaining_tokens, None);
+
+        // 3p weekly matches Claude entry only and reports 0 remaining when at 100%.
+        assert_eq!(windows[2].window_local_tokens, Some(10_000_000));
+        assert_eq!(windows[2].estimated_remaining_tokens, Some(0));
+        assert_eq!(windows[2].estimated_remaining_cost_usd, Some(0.0));
+
+        let detail = window_usage_detail_line(&windows[0], &no_color_shared()).unwrap();
+        assert!(detail.contains("150.0M tokens"));
+        assert!(detail.contains("$60.00 API est."));
+        assert!(detail.contains("1.35B tokens"));
+        assert!(detail.contains("$540.00 API est."));
+
+        let json = window_json(&windows[0], now_ts);
+        assert_eq!(json["remainingPercent"], json!(90.0));
+        assert_eq!(json["windowLocalTokens"], json!(150_000_000));
+        assert_eq!(json["estimatedRemainingTokens"], json!(1_350_000_000));
     }
 }

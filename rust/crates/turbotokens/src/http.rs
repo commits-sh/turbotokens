@@ -42,18 +42,45 @@ pub(crate) fn fetch_json_with_headers(
     url: &str,
     headers: &[(&str, &str)],
 ) -> std::io::Result<String> {
+    send_json_with_headers(url, headers, None)
+}
+
+/// Sends an HTTP POST request with a JSON body and caller-supplied headers.
+pub(crate) fn post_json_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> std::io::Result<String> {
+    send_json_with_headers(url, headers, Some(body))
+}
+
+fn send_json_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> std::io::Result<String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS)))
         .http_status_as_error(false)
         .build()
         .new_agent();
-    let mut request = agent.get(url);
-    for &(name, value) in headers {
-        request = request.header(name, value);
-    }
-    let mut response = request
-        .call()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut response = if let Some(payload) = body {
+        let mut request = agent.post(url);
+        for &(name, value) in headers {
+            request = request.header(name, value);
+        }
+        request
+            .send(payload)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+    } else {
+        let mut request = agent.get(url);
+        for &(name, value) in headers {
+            request = request.header(name, value);
+        }
+        request
+            .call()
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+    };
     let status = response.status().as_u16();
     if status != 200 {
         return Err(std::io::Error::other(format!("HTTP {status}")));
