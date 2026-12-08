@@ -69,6 +69,10 @@
 				"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report"
 			},
 			{
+				"name": "chat",
+				"description": "Import estimated token usage from ChatGPT and Claude chat exports"
+			},
+			{
 				"name": "heatmap",
 				"description": "Show a GitHub-style token usage heatmap for the last year"
 			},
@@ -230,6 +234,23 @@
 			"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report",
 			"usage": "turbotokens import <FILE> <OPTIONS>",
 			"options": "import_options"
+		},
+		{
+			"path": ["chat"],
+			"description": "Estimated token usage from chat frontend data exports (ChatGPT and Claude).",
+			"usage": "turbotokens chat <COMMANDS>",
+			"commands": [
+				{
+					"name": "import",
+					"description": "Count estimated tokens from a ChatGPT or Claude conversations.json export"
+				}
+			]
+		},
+		{
+			"path": ["chat", "import"],
+			"description": "Count estimated tokens from a ChatGPT or Claude conversations.json export (extract conversations.json from the export .zip first).",
+			"usage": "turbotokens chat import <PATH> <OPTIONS>",
+			"options": "chat_import_options"
 		},
 		{
 			"path": ["heatmap"],

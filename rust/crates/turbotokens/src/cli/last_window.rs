@@ -63,6 +63,7 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
             | Command::Doctor(_)
             | Command::Limits(_)
             | Command::Import(_)
+            | Command::ChatImport(_)
             | Command::Heatmap(_)
             | Command::Wrapped(_)
             | Command::Completions(_),

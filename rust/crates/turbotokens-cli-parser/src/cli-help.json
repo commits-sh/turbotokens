@@ -272,6 +272,35 @@
 			"description": "Display this version"
 		}
 	],
+	"chat_import_options": [
+		{
+			"flags": "-j, --json",
+			"description": "Output the commits.sh chat usage JSON payload",
+			"default": "false"
+		},
+		{
+			"flags": "--push",
+			"description": "POST the ledger rows to commits.sh",
+			"default": "false"
+		},
+		{
+			"flags": "--token <token>",
+			"description": "Device token for --push (or set COMMITS_SH_DEVICE_TOKEN)"
+		},
+		{
+			"flags": "--endpoint <url>",
+			"description": "Endpoint URL for --push",
+			"default": "https://commits.sh/api/usage/chat"
+		},
+		{
+			"flags": "-h, --help",
+			"description": "Display this help message"
+		},
+		{
+			"flags": "-v, --version",
+			"description": "Display this version"
+		}
+	],
 	"heatmap_options": [
 		{
 			"flags": "-j, --json",

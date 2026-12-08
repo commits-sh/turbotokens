@@ -3,12 +3,12 @@ use std::{ffi::OsString, path::PathBuf};
 use crate::arg_parser::ArgParser;
 use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
-    ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
-    CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, HeatmapArgs, ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs,
-    MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs, SharedArgs,
-    SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
-    ZCODE_AGENT_REPORTS, normalize_date_bound,
+    ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, ChatImportArgs,
+    CliConfig, CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource,
+    DaemonAction, DaemonArgs, DailyArgs, HeatmapArgs, ImportArgs, LimitsArgs, LimitsScope,
+    LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS, STANDARD_AGENT_REPORTS,
+    SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
+    WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -376,6 +376,7 @@ fn parse_command(
         }
         "limits" => parse_limits_command(parser, shared, LimitsScope::All),
         "import" => parse_import_command(parser, shared),
+        "chat" => parse_chat_command(parser, shared),
         "heatmap" => {
             let mut args = HeatmapArgs {
                 shared,
@@ -914,6 +915,65 @@ fn parse_import_command(parser: &mut ArgParser, mut shared: SharedArgs) -> Resul
     Ok(Command::Import(ImportArgs { shared, file }))
 }
 
+fn parse_chat_command(parser: &mut ArgParser, shared: SharedArgs) -> Result<Command, String> {
+    let Some(subcommand) = parser.peek() else {
+        return Err(
+            "Usage: turbotokens chat import <PATH> [--json] [--push] [--token <token>] [--endpoint <url>]"
+                .to_string(),
+        );
+    };
+    match subcommand {
+        "import" => {
+            parser.next();
+            parse_chat_import_command(parser, shared)
+        }
+        other if !other.starts_with('-') => Err(format!("Unknown chat command '{other}'")),
+        flag => Err(format!("Unknown chat option '{flag}'")),
+    }
+}
+
+fn parse_chat_import_command(
+    parser: &mut ArgParser,
+    shared: SharedArgs,
+) -> Result<Command, String> {
+    let mut path: Option<PathBuf> = None;
+    let mut json = shared.json;
+    let mut push = false;
+    let mut token: Option<String> = None;
+    let mut endpoint: Option<String> = None;
+
+    while let Some(arg) = parser.peek() {
+        if !arg.starts_with('-') {
+            if path.is_some() {
+                return Err(format!("Unexpected argument '{arg}'"));
+            }
+            path = parser.next().map(PathBuf::from);
+            continue;
+        }
+        match parser.next_flag()?.as_str() {
+            "-j" | "--json" => json = true,
+            "--push" => push = true,
+            "--token" => token = Some(parser.value_for("--token")?),
+            "--endpoint" => endpoint = Some(parser.value_for("--endpoint")?),
+            flag => return Err(format!("Unknown chat import option '{flag}'")),
+        }
+    }
+
+    let Some(path) = path else {
+        return Err(
+            "Usage: turbotokens chat import <PATH> [--json] [--push] [--token <token>] [--endpoint <url>]"
+                .to_string(),
+        );
+    };
+    Ok(Command::ChatImport(ChatImportArgs {
+        path,
+        json,
+        push,
+        token,
+        endpoint,
+    }))
+}
+
 fn parse_agent_report_kind(
     parser: &mut ArgParser,
     agent: &str,
@@ -1008,6 +1068,7 @@ fn is_command(arg: &str) -> bool {
             | "doctor"
             | "limits"
             | "import"
+            | "chat"
             | "heatmap"
             | "wrapped"
             | "completions"
@@ -1182,6 +1243,8 @@ fn option_takes_value(arg: &str) -> bool {
             | "--sections"
             | "--svg"
             | "--year"
+            | "--token"
+            | "--endpoint"
     )
 }
 
@@ -1317,6 +1380,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
         Some(Command::Doctor(shared)) => (shared, false),
         Some(Command::Limits(args)) => (&args.shared, false),
         Some(Command::Import(args)) => (&args.shared, false),
+        Some(Command::ChatImport(_)) => (root_shared, false),
         Some(Command::Heatmap(args)) => (&args.shared, false),
         Some(Command::Wrapped(args)) => (&args.shared, false),
         Some(Command::Completions(_)) => (root_shared, false),

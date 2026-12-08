@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `turbotokens chat import <path> [--json] [--push] [--token <t>] [--endpoint <url>]` to estimate API-equivalent token usage from ChatGPT and Claude `conversations.json` exports (provider auto-detected; unzip export archives first) and optionally push aggregated `(day, app, model)` ledger rows to commits.sh (`POST /api/usage/chat`) in 2,000-row batches spaced 61 seconds apart.
+
 ## 1.2.0 · 2026-12-08
 
 - Turbo Tokens is part of commits.sh: the repository moved to `commits-sh/turbotokens` (old `seammoney/turbotokens` links, installs and downloads redirect), the README and artwork say so, and the [developer guide](https://commits.sh/docs/turbotokens) on commits.sh covers building a real-time token feed. The `turbotokens` npm package and command names are unchanged.

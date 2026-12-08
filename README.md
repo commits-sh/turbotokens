@@ -198,6 +198,18 @@ Add `--cost` to color by estimated spend, or omit `--svg` for a terminal view. B
 
 All product images use synthetic data. The SVG previews are direct CLI exports.
 
+## Chat exports
+
+Estimate API-equivalent token usage from ChatGPT or Claude data exports (unzip the export and pass its `conversations.json`):
+
+```sh
+turbotokens chat import conversations.json                 # Human summary (≈ estimated)
+turbotokens chat import conversations.json --json          # commits.sh ledger JSON
+COMMITS_SH_DEVICE_TOKEN=... turbotokens chat import conversations.json --push
+```
+
+Counts every assistant message against its own ancestor chain (including thinking, tool calls/results, extracted attachment text, and a flat 1,000 input tokens per image), grouped by UTC day, app, and model. No message text, titles, or IDs leave your machine—only aggregated ledger rows.
+
 <a id="see-the-speed"></a>
 
 ## Benchmarks

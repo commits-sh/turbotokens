@@ -38,6 +38,7 @@ fn main() -> Result<()> {
         Some(Command::Doctor(shared)) => commands::run_doctor(shared),
         Some(Command::Limits(args)) => commands::run_limits(args),
         Some(Command::Import(args)) => commands::run_import(args),
+        Some(Command::ChatImport(args)) => commands::run_chat_import(args),
         Some(Command::Heatmap(args)) => commands::run_heatmap(args),
         Some(Command::Wrapped(args)) => commands::run_wrapped(args),
         Some(Command::Completions(args)) => commands::run_completions(args),

@@ -65,3 +65,55 @@ pub(crate) fn fetch_json_with_headers(
         .read_to_string()
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))
 }
+
+const CHAT_PUSH_TIMEOUT_SECONDS: u64 = 30;
+const CHAT_PUSH_RESPONSE_MAX_BYTES: u64 = 1024 * 1024;
+
+pub(crate) struct HttpPostResponse {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) retry_after: Option<String>,
+}
+
+/// POSTs a JSON payload with a Bearer token (`turbotokens chat import --push`).
+///
+/// The token is sent only in the `Authorization` header and never included in
+/// error messages or logs.
+pub(crate) fn post_json_with_bearer(
+    url: &str,
+    token: &str,
+    body: &str,
+) -> std::io::Result<HttpPostResponse> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(CHAT_PUSH_TIMEOUT_SECONDS)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut response = agent
+        .post(url)
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .header(
+            "User-Agent",
+            concat!("turbotokens/", env!("TURBOTOKENS_VERSION")),
+        )
+        .send(body)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(CHAT_PUSH_RESPONSE_MAX_BYTES)
+        .read_to_string()
+        .unwrap_or_default();
+    Ok(HttpPostResponse {
+        status,
+        body,
+        retry_after,
+    })
+}

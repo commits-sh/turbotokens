@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt,
     path::PathBuf,
 };
 
@@ -33,6 +34,7 @@ pub enum Command {
     OpenClaw(AgentCommandArgs),
     Limits(LimitsArgs),
     Import(ImportArgs),
+    ChatImport(ChatImportArgs),
     Heatmap(HeatmapArgs),
     Wrapped(WrappedArgs),
     ZCode(AgentCommandArgs),
@@ -181,6 +183,27 @@ pub enum LimitsScope {
 pub struct ImportArgs {
     pub shared: SharedArgs,
     pub file: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct ChatImportArgs {
+    pub path: PathBuf,
+    pub json: bool,
+    pub push: bool,
+    pub token: Option<String>,
+    pub endpoint: Option<String>,
+}
+
+impl fmt::Debug for ChatImportArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatImportArgs")
+            .field("path", &self.path)
+            .field("json", &self.json)
+            .field("push", &self.push)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("endpoint", &self.endpoint)
+            .finish()
+    }
 }
 
 #[derive(Clone)]
