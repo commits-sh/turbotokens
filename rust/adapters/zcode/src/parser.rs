@@ -4,7 +4,7 @@ use jiff::tz::TimeZone as JiffTimeZone;
 
 use crate::{
     LoadedEntry, PricingMap, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost_for_usage,
+    apply_total_token_fallback, calculate_cost_for_usage_at,
     cli::{CostMode, PricingOverride},
     format_date_tz, format_rfc3339_millis, total_usage_tokens,
 };
@@ -91,17 +91,16 @@ pub(super) fn row_to_entry(
             ..usage
         }
     };
-    // turbotokens pricing is not time-aware, so the local cost helper takes no
-    // timestamp (upstream passes `Some(timestamp)` to `calculate_cost_for_usage_at`).
     let cost = if mode == CostMode::Display {
         0.0
     } else {
-        calculate_cost_for_usage(
+        calculate_cost_for_usage_at(
             cost_model.as_deref(),
             cost_usage,
             None,
             CostMode::Calculate,
             Some(pricing),
+            Some(timestamp),
         )
     };
     let missing_pricing_model = if mode == CostMode::Display || cost_model.is_some() {

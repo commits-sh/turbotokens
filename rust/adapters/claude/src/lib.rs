@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, LoadedFile, PricingMap, Result, Speed, TimestampMs, TokenUsageRaw, UsageEntry,
-    UsageSummary, calculate_cost, calculate_cost_for_usage,
+    UsageSummary, calculate_cost_at, calculate_cost_for_usage_at,
     cli::{CostMode, SharedArgs},
     debug_log,
     fast::{FxHashMap, SmallIndexVec, suffix_string},
@@ -418,7 +418,7 @@ fn finish_raw_usage_entry(
     };
     let timestamp = TimestampMs::from_millis(raw.timestamp_ms);
     let date = format_date_tz(timestamp, tz);
-    let cost = calculate_cost(&data, mode, pricing);
+    let cost = calculate_cost_at(&data, mode, pricing, Some(timestamp));
     let missing_pricing_model = missing_pricing_model_for_usage(
         data.message.model.as_deref(),
         data.message.usage,
@@ -475,12 +475,13 @@ fn finish_raw_usage_entry(
             project: Arc::clone(project),
             session_id: Arc::clone(session_id),
             project_path: Arc::clone(project_path),
-            cost: calculate_cost_for_usage(
+            cost: calculate_cost_for_usage_at(
                 Some(advisor_model),
                 *advisor_usage,
                 None,
                 mode,
                 pricing,
+                Some(timestamp),
             ),
             extra_total_tokens: 0,
             credits: None,

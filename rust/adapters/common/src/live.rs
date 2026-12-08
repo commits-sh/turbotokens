@@ -37,7 +37,7 @@ pub struct LiveEvent {
     pub model: Option<String>,
     pub usage: TokenUsageRaw,
     pub cost: f64,
-    /// Live source: `claude`, `codex`, or `grok`.
+    /// Live source: `claude`, `codex`, `grok`, `antigravity`, or `gemini`.
     pub agent: &'static str,
 }
 
@@ -65,10 +65,11 @@ impl LiveEvent {
 }
 
 pub fn total_tokens(usage: TokenUsageRaw) -> u64 {
-    usage.input_tokens
-        + usage.output_tokens
-        + usage.cache_creation_token_count()
-        + usage.cache_read_input_tokens
+    usage
+        .input_tokens
+        .saturating_add(usage.output_tokens)
+        .saturating_add(usage.cache_creation_token_count())
+        .saturating_add(usage.cache_read_input_tokens)
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -82,23 +83,34 @@ pub struct TokenTotals {
 
 impl TokenTotals {
     pub fn add(&mut self, usage: TokenUsageRaw, cost: f64) {
-        self.input_tokens += usage.input_tokens;
-        self.output_tokens += usage.output_tokens;
-        self.cache_creation_tokens += usage.cache_creation_token_count();
-        self.cache_read_tokens += usage.cache_read_input_tokens;
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(usage.cache_creation_token_count());
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(usage.cache_read_input_tokens);
         self.cost += cost;
     }
 
     pub fn subtract(&mut self, usage: TokenUsageRaw, cost: f64) {
-        self.input_tokens -= usage.input_tokens;
-        self.output_tokens -= usage.output_tokens;
-        self.cache_creation_tokens -= usage.cache_creation_token_count();
-        self.cache_read_tokens -= usage.cache_read_input_tokens;
+        self.input_tokens = self.input_tokens.saturating_sub(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_sub(usage.output_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_sub(usage.cache_creation_token_count());
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_sub(usage.cache_read_input_tokens);
         self.cost -= cost;
     }
 
     pub fn total(&self) -> u64 {
-        self.input_tokens + self.output_tokens + self.cache_creation_tokens + self.cache_read_tokens
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_creation_tokens)
+            .saturating_add(self.cache_read_tokens)
     }
 }
 

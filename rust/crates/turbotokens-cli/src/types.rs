@@ -129,6 +129,8 @@ pub enum LiveAgent {
     Claude,
     Codex,
     Grok,
+    Antigravity,
+    Gemini,
 }
 
 #[derive(Clone)]

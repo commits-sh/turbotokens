@@ -149,7 +149,7 @@
 		},
 		{
 			"flags": "--agent <agent>",
-			"description": "Agent to watch (choices: claude | codex | grok)",
+			"description": "Agent to watch (choices: claude | codex | grok | antigravity | gemini)",
 			"default": "claude"
 		},
 		{

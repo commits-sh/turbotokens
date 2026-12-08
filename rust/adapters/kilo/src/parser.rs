@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, PricingMap, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost_for_usage, cli::CostMode, format_date_tz,
+    apply_total_token_fallback, calculate_cost_for_usage_at, cli::CostMode, format_date_tz,
     missing_pricing_model_for_candidates,
 };
 use turbotokens_adapter_common::jsonl;
@@ -151,7 +151,7 @@ pub(super) fn message_value_to_entry(
         },
         ..data.clone()
     };
-    let cost = calculate_kilo_cost(&cost_data, provider.as_deref(), mode, pricing);
+    let cost = calculate_kilo_cost(&cost_data, provider.as_deref(), mode, pricing, timestamp);
     let missing_pricing_model =
         missing_kilo_pricing(&cost_data, provider.as_deref(), mode, pricing);
     Some(LoadedEntry {
@@ -188,13 +188,14 @@ fn calculate_kilo_cost(
     provider: Option<&str>,
     mode: CostMode,
     pricing: &PricingMap,
+    timestamp: TimestampMs,
 ) -> f64 {
     match mode {
         CostMode::Display => data.cost_usd.unwrap_or(0.0),
         CostMode::Auto => data
             .cost_usd
-            .unwrap_or_else(|| calculate_kilo_cost_from_tokens(data, provider, pricing)),
-        CostMode::Calculate => calculate_kilo_cost_from_tokens(data, provider, pricing),
+            .unwrap_or_else(|| calculate_kilo_cost_from_tokens(data, provider, pricing, timestamp)),
+        CostMode::Calculate => calculate_kilo_cost_from_tokens(data, provider, pricing, timestamp),
     }
 }
 
@@ -202,18 +203,20 @@ fn calculate_kilo_cost_from_tokens(
     data: &UsageEntry,
     provider: Option<&str>,
     pricing: &PricingMap,
+    timestamp: TimestampMs,
 ) -> f64 {
     let Some(model) = data.message.model.as_deref() else {
         return 0.0;
     };
     for candidate in model_candidates(model, provider) {
         if pricing.find(&candidate).is_some() {
-            return calculate_cost_for_usage(
+            return calculate_cost_for_usage_at(
                 Some(&candidate),
                 data.message.usage,
                 None,
                 CostMode::Calculate,
                 Some(pricing),
+                Some(timestamp),
             );
         }
     }

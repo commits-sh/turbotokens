@@ -4,8 +4,9 @@ use jiff::tz::TimeZone as JiffTimeZone;
 use serde::Deserialize;
 
 use crate::{
-    LoadedEntry, PricingMap, TokenUsageRaw, UsageEntry, UsageMessage, calculate_cost_for_usage,
-    cli::CostMode, format_date_tz, missing_pricing_model_for_candidates,
+    LoadedEntry, PricingMap, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
+    calculate_cost_for_usage_at, cli::CostMode, format_date_tz,
+    missing_pricing_model_for_candidates,
 };
 use turbotokens_adapter_common::jsonl;
 
@@ -67,7 +68,14 @@ pub(super) fn row_to_entry(
         is_api_error_message: None,
         is_sidechain: None,
     };
-    let cost = calculate_goose_cost(&model, &provider_id, usage, reasoning_tokens, pricing);
+    let cost = calculate_goose_cost(
+        &model,
+        &provider_id,
+        usage,
+        reasoning_tokens,
+        pricing,
+        timestamp,
+    );
     let missing_pricing_model =
         missing_goose_pricing(&model, &provider_id, usage, reasoning_tokens, pricing);
 
@@ -171,29 +179,32 @@ fn calculate_goose_cost(
     usage: TokenUsageRaw,
     reasoning_tokens: u64,
     pricing: &PricingMap,
+    timestamp: TimestampMs,
 ) -> f64 {
     let cost_usage = TokenUsageRaw {
         output_tokens: usage.output_tokens.saturating_add(reasoning_tokens),
         cache_creation: None,
         ..usage
     };
-    let raw = calculate_cost_for_usage(
+    let raw = calculate_cost_for_usage_at(
         Some(model),
         cost_usage,
         None,
         CostMode::Calculate,
         Some(pricing),
+        Some(timestamp),
     );
     if raw > 0.0 || provider_id == "goose" {
         return raw;
     }
     let candidate = format!("{provider_id}/{model}");
-    calculate_cost_for_usage(
+    calculate_cost_for_usage_at(
         Some(&candidate),
         cost_usage,
         None,
         CostMode::Calculate,
         Some(pricing),
+        Some(timestamp),
     )
 }
 
@@ -219,4 +230,27 @@ fn missing_goose_pricing(
         crate::total_usage_tokens(cost_usage),
         Some(pricing),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bills_gemini_3_8_flash_across_jan_2027_cutover() {
+        let pricing = PricingMap::load_embedded();
+        let before = crate::parse_ts_timestamp("2026-12-31T23:59:59.999Z").unwrap();
+        let after = crate::parse_ts_timestamp("2027-01-01T00:00:00.000Z").unwrap();
+        let usage = TokenUsageRaw {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            ..TokenUsageRaw::default()
+        };
+
+        let dec = calculate_goose_cost("gemini-3.8-flash", "google", usage, 0, &pricing, before);
+        let jan = calculate_goose_cost("gemini-3.8-flash", "google", usage, 0, &pricing, after);
+
+        assert!((dec - 4.5).abs() < 1e-9, "dec={dec}");
+        assert!((jan - 9.0).abs() < 1e-9, "jan={jan}");
+    }
 }

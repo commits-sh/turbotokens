@@ -1,10 +1,19 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    fs,
+    path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime},
+};
 
 use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, parse_tz};
 
 use super::{
-    parser::{AntigravityUsageEvent, event_to_loaded, merge_usage_event, parse_sqlite_file},
-    paths::conversation_db_paths,
+    parser::{
+        AntigravityUsageEvent, event_to_loaded, merge_usage_event, parse_sqlite_file,
+        parse_transcript_file,
+    },
+    paths::{conversation_db_paths, transcript_paths, transcript_session_id},
 };
 
 /// Loads Antigravity generation metadata from all discovered conversation databases.
@@ -31,7 +40,124 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
         .collect())
 }
 
-fn deduplicate_events(
+/// Loads recent Antigravity entries (modified within the last 48 hours) for
+/// `turbotokens statusline` today-cost and active-block calculations.
+///
+/// Unlike [`load_entries`], this skips old historical `.db` files by mtime
+/// (including SQLite WAL sidecars), ignores locked/corrupt `.db` files
+/// gracefully, and includes transcript-only sessions whose conversations do not
+/// yet have a readable `.db` file so statusline `today_cost` never contradicts
+/// `session_cost`.
+pub fn load_statusline_entries(
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+) -> Result<Vec<LoadedEntry>> {
+    const STATUSLINE_LOOKBACK: Duration = Duration::from_secs(48 * 60 * 60);
+    let cutoff = SystemTime::now().checked_sub(STATUSLINE_LOOKBACK);
+    let timezone = parse_tz(shared.timezone.as_deref());
+    let mut parsed_events = Vec::new();
+    let mut db_sessions = HashSet::new();
+
+    for database_path in conversation_db_paths()? {
+        if !db_recently_modified(&database_path, cutoff) {
+            continue;
+        }
+        if let Ok(db_events) = parse_sqlite_file(&database_path)
+            && !db_events.is_empty()
+        {
+            if let Some(stem) = database_path.file_stem().and_then(|stem| stem.to_str()) {
+                db_sessions.insert(stem.to_string());
+            }
+            parsed_events.extend(db_events);
+        }
+    }
+
+    for transcript_path in transcript_paths()? {
+        let session_id = transcript_session_id(&transcript_path);
+        if db_sessions.contains(&session_id) || !path_recently_modified(&transcript_path, cutoff) {
+            continue;
+        }
+        if let Ok(transcript_events) = parse_transcript_file(&transcript_path) {
+            parsed_events.extend(transcript_events);
+        }
+    }
+
+    let mut events = deduplicate_events(parsed_events);
+    events.sort_by_key(|event| event.timestamp);
+    Ok(events
+        .into_iter()
+        .map(|event| event_to_loaded(event, timezone.as_ref(), shared.mode, pricing))
+        .collect())
+}
+
+fn path_recently_modified(path: &Path, cutoff: Option<SystemTime>) -> bool {
+    let Some(cutoff) = cutoff else {
+        return true;
+    };
+    let Ok(modified) = fs::metadata(path).and_then(|meta| meta.modified()) else {
+        return true;
+    };
+    modified >= cutoff
+}
+
+fn db_recently_modified(path: &Path, cutoff: Option<SystemTime>) -> bool {
+    if path_recently_modified(path, cutoff) {
+        return true;
+    }
+    let mut raw = OsString::from(path.as_os_str());
+    raw.push("-wal");
+    let wal_path = PathBuf::from(raw);
+    wal_path.exists() && path_recently_modified(&wal_path, cutoff)
+}
+
+fn is_valid_session_id(session_id: &str) -> bool {
+    if session_id.is_empty() || session_id.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(session_id).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+/// Loads Antigravity entries for a single `session_id` without scanning every
+/// conversation database on disk. Checks matching `<session_id>.db` files first
+/// and falls back to matching `brain/<session_id>/.system_generated/logs/transcript.jsonl`
+/// files when no readable SQLite database exists for that session.
+pub fn load_session_entries(
+    session_id: &str,
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+) -> Result<Vec<LoadedEntry>> {
+    let trimmed = session_id.trim();
+    if !is_valid_session_id(trimmed) {
+        return Ok(Vec::new());
+    }
+    let timezone = parse_tz(shared.timezone.as_deref());
+    let mut parsed_events = Vec::new();
+    for database_path in conversation_db_paths()? {
+        if database_path.file_stem().and_then(|stem| stem.to_str()) == Some(trimmed)
+            && let Ok(db_events) = parse_sqlite_file(&database_path)
+        {
+            parsed_events.extend(db_events);
+        }
+    }
+    if parsed_events.is_empty() {
+        for transcript_path in transcript_paths()? {
+            if transcript_session_id(&transcript_path) == trimmed
+                && let Ok(transcript_events) = parse_transcript_file(&transcript_path)
+            {
+                parsed_events.extend(transcript_events);
+            }
+        }
+    }
+    let mut events = deduplicate_events(parsed_events);
+    events.sort_by_key(|event| event.timestamp);
+    Ok(events
+        .into_iter()
+        .map(|event| event_to_loaded(event, timezone.as_ref(), shared.mode, pricing))
+        .collect())
+}
+
+pub(super) fn deduplicate_events(
     events: impl IntoIterator<Item = AntigravityUsageEvent>,
 ) -> Vec<AntigravityUsageEvent> {
     let mut slots: Vec<Option<AntigravityUsageEvent>> = Vec::new();
@@ -947,5 +1073,102 @@ mod tests {
         assert_eq!(entries[0].model.as_deref(), Some("gemini-4-neon"));
         assert!(entries[0].cost > 0.0);
         assert!(entries[0].missing_pricing_model.is_none());
+    }
+
+    #[test]
+    fn load_session_entries_rejects_invalid_and_traversal_session_ids() {
+        let fixture = Fixture::new();
+        let _ = fixture.write_file(
+            "brain/valid-session/.system_generated/logs/transcript.jsonl",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":100,"output_tokens":20}"#,
+        );
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(fixture.root())),
+        )]);
+        let pricing = PricingMap::load_embedded();
+        let shared = shared(true);
+
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../outside",
+            "/tmp/target",
+            "a/b",
+            r"a\b",
+            "bad\0id",
+        ] {
+            let entries = load_session_entries(invalid, &shared, &pricing).unwrap();
+            assert!(
+                entries.is_empty(),
+                "expected invalid session_id {invalid:?} to return empty"
+            );
+        }
+
+        let valid = load_session_entries("valid-session", &shared, &pricing).unwrap();
+        assert_eq!(valid.len(), 1);
+    }
+
+    #[test]
+    fn load_session_entries_falls_back_to_transcript_when_db_is_corrupt() {
+        let fixture = Fixture::new();
+        let session_id = "corrupt-db-session";
+        let _ = fixture.write_file(
+            format!("conversations/{session_id}.db"),
+            "not a valid sqlite database",
+        );
+        let _ = fixture.write_file(
+            format!("brain/{session_id}/.system_generated/logs/transcript.jsonl"),
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":250,"output_tokens":50}"#,
+        );
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(fixture.root())),
+        )]);
+
+        let entries =
+            load_session_entries(session_id, &shared(true), &PricingMap::load_embedded()).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(entries[0].data.message.usage.input_tokens, 250);
+        assert_eq!(entries[0].data.message.usage.output_tokens, 50);
+    }
+
+    #[test]
+    fn load_session_entries_deduplicates_transcripts_across_multiple_roots() {
+        let fixture = Fixture::new();
+        let session_id = "multi-root-session";
+        let transcript = [
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":300,"output_tokens":75}"#,
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:05Z","model":"gemini-4-neon","input_tokens":100,"output_tokens":25}"#,
+        ]
+        .join("\n");
+        let _ = fixture.write_file(
+            format!("active/brain/{session_id}/.system_generated/logs/transcript.jsonl"),
+            &transcript,
+        );
+        let _ = fixture.write_file(
+            format!("backup/brain/{session_id}/.system_generated/logs/transcript.jsonl"),
+            &transcript,
+        );
+        let override_value = format!(
+            "{},{}",
+            fixture.path("active").display(),
+            fixture.path("backup").display()
+        );
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(override_value)),
+        )]);
+
+        let entries =
+            load_session_entries(session_id, &shared(true), &PricingMap::load_embedded()).unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].data.message.usage.input_tokens, 300);
+        assert_eq!(entries[1].data.message.usage.input_tokens, 100);
     }
 }

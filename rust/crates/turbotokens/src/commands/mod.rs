@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     io::{self, IsTerminal as _, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -369,6 +369,8 @@ pub(crate) fn run_live(args: LiveArgs) -> Result<()> {
         LiveAgent::Claude => crate::adapter::claude::run_live(&args),
         LiveAgent::Codex => crate::adapter::codex::run_live(&args),
         LiveAgent::Grok => crate::adapter::grok::run_live(&args),
+        LiveAgent::Antigravity => crate::adapter::antigravity::run_live(&args),
+        LiveAgent::Gemini => crate::adapter::gemini::run_live(&args),
     }
 }
 
@@ -420,15 +422,15 @@ pub(crate) fn run_statusline(args: StatuslineArgs) -> Result<()> {
         offline: args.offline && !args.no_offline,
         ..SharedArgs::default()
     };
-    let cache_enabled = args.cache && !args.no_cache;
-    let cache_path = statusline_cache_path(&hook.session_id);
-    let transcript_path = Path::new(&hook.transcript_path);
-    let current_mtime = transcript_mtime_ms(transcript_path).unwrap_or_default();
-    let initial_cache = if cache_enabled {
-        read_statusline_cache(&cache_path)
+    let cache_path = (args.cache && !args.no_cache)
+        .then(|| statusline_cache_path(&hook.session_id))
+        .flatten();
+    let current_mtime = if hook.transcript_path.is_empty() {
+        0
     } else {
-        None
+        transcript_mtime_ms(Path::new(&hook.transcript_path)).unwrap_or_default()
     };
+    let initial_cache = cache_path.as_deref().and_then(read_statusline_cache);
 
     if let Some(cache) = initial_cache.as_ref()
         && let Some(output) =
@@ -438,17 +440,17 @@ pub(crate) fn run_statusline(args: StatuslineArgs) -> Result<()> {
         return Ok(());
     }
 
-    if cache_enabled {
-        mark_statusline_cache_updating(&cache_path, &hook, current_mtime, initial_cache.as_ref());
+    if let Some(path) = cache_path.as_deref() {
+        mark_statusline_cache_updating(path, &hook, current_mtime, initial_cache.as_ref());
     }
 
     let statusline_result = render_statusline(&hook, &args, &shared);
     match statusline_result {
         Ok(statusline) => {
             println!("{statusline}");
-            if cache_enabled {
+            if let Some(path) = cache_path.as_deref() {
                 write_statusline_cache(
-                    &cache_path,
+                    path,
                     StatuslineCache::completed(&hook, statusline, current_mtime, now_millis()),
                 );
             }
@@ -462,8 +464,8 @@ pub(crate) fn run_statusline(args: StatuslineArgs) -> Result<()> {
             } else {
                 println!("❌ Error generating status");
             }
-            if cache_enabled {
-                release_statusline_cache(&cache_path);
+            if let Some(path) = cache_path.as_deref() {
+                release_statusline_cache(path);
             }
             return Err(error);
         }
@@ -505,21 +507,32 @@ fn render_statusline(
     args: &StatuslineArgs,
     shared: &SharedArgs,
 ) -> Result<String> {
-    let session_cost = match args.cost_source {
-        CostSource::Cc => hook.cost.as_ref().map(|cost| cost.total_cost_usd),
-        CostSource::Turbotokens => calculate_session_cost(&hook.session_id, shared).ok(),
-        CostSource::Auto => hook
-            .cost
-            .as_ref()
-            .map(|cost| cost.total_cost_usd)
-            .or_else(|| calculate_session_cost(&hook.session_id, shared).ok()),
-        CostSource::Both => None,
+    let (session_cost, matched_agent) = match args.cost_source {
+        CostSource::Cc => (hook.cost.as_ref().map(|cost| cost.total_cost_usd), None),
+        CostSource::Turbotokens => match resolve_session_cost_and_agent(&hook.session_id, shared) {
+            Ok((cost, agent)) => (Some(cost), agent),
+            Err(_) => (None, None),
+        },
+        CostSource::Auto => {
+            if let Some(cost) = hook.cost.as_ref().map(|cost| cost.total_cost_usd) {
+                (Some(cost), None)
+            } else {
+                match resolve_session_cost_and_agent(&hook.session_id, shared) {
+                    Ok((cost, agent)) => (Some(cost), agent),
+                    Err(_) => (None, None),
+                }
+            }
+        }
+        CostSource::Both => (None, None),
     };
 
-    let turbotokens_cost = if args.cost_source == CostSource::Both {
-        calculate_session_cost(&hook.session_id, shared).ok()
+    let (turbotokens_cost, both_agent) = if args.cost_source == CostSource::Both {
+        match resolve_session_cost_and_agent(&hook.session_id, shared) {
+            Ok((cost, agent)) => (Some(cost), agent),
+            Err(_) => (None, None),
+        }
     } else {
-        None
+        (None, None)
     };
     let cc_cost = if args.cost_source == CostSource::Both {
         hook.cost.as_ref().map(|cost| cost.total_cost_usd)
@@ -527,22 +540,9 @@ fn render_statusline(
         None
     };
 
+    let agent = infer_statusline_agent(hook, matched_agent.or(both_agent));
     let today_shared = statusline_today_shared(args, shared, utc_now());
-    let today_cost = load_entries(&today_shared, None)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter(|entry| {
-                    entry.date.replace('-', "") == today_shared.since.as_deref().unwrap_or_default()
-                })
-                .map(|entry| entry.cost)
-                .sum::<f64>()
-        })
-        .unwrap_or(0.0);
-
-    let blocks = load_entries(shared, None)
-        .map(|entries| identify_session_blocks(entries, DEFAULT_SESSION_DURATION_HOURS))
-        .unwrap_or_default();
+    let (today_cost, blocks) = load_statusline_today_and_blocks(agent, args, shared, &today_shared);
     let active_block = blocks.iter().find(|block| block.is_active && !block.is_gap);
     let (block_info, burn_rate_info) = if let Some(block) = active_block {
         let remaining = block.end_time.duration_since(utc_now()) / MILLIS_PER_MINUTE;
@@ -585,7 +585,7 @@ fn render_statusline(
     let context_info = hook
         .context_window
         .as_ref()
-        .map(|context| (context.total_input_tokens, context.context_window_size))
+        .and_then(|context| format_hook_context(context, hook.model.id.as_deref(), args, shared))
         .or_else(|| {
             calculate_context_tokens_from_transcript(
                 Path::new(&hook.transcript_path),
@@ -593,10 +593,14 @@ fn render_statusline(
                 shared.offline,
                 shared,
             )
-            .map(|context| (context.total_input_tokens, context.context_window_size))
-        })
-        .map(|(total_input_tokens, context_window_size)| {
-            format_statusline_context(total_input_tokens, context_window_size, args, shared)
+            .map(|context| {
+                format_statusline_context(
+                    context.total_input_tokens,
+                    context.context_window_size,
+                    args,
+                    shared,
+                )
+            })
         });
 
     let session_display = if args.cost_source == CostSource::Both {
@@ -615,7 +619,7 @@ fn render_statusline(
             .unwrap_or_else(|| "N/A".to_string())
     };
 
-    let model_label = resolve_model_label(&args.model_label_aliases, &hook.model.display_name);
+    let model_label = resolve_model_label(&args.model_label_aliases, hook.model.display_label());
     let model_segment = format_model_segment(model_label, hook.effort.as_ref());
 
     Ok(format!(
@@ -645,15 +649,246 @@ fn statusline_today_shared(
     }
 }
 
-fn calculate_session_cost(session_id: &str, shared: &SharedArgs) -> Result<f64> {
-    Ok(load_entries(shared, None)?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatuslineAgent {
+    Claude,
+    Antigravity,
+    Gemini,
+}
+
+fn is_valid_session_id(session_id: &str) -> bool {
+    if session_id.is_empty() || session_id.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(session_id).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn is_antigravity_transcript_path(transcript_path: &str) -> bool {
+    if transcript_path.is_empty() {
+        return false;
+    }
+    let normalized = transcript_path.replace('\\', "/").to_ascii_lowercase();
+    normalized.contains("/.system_generated/logs/transcript.jsonl")
+        || normalized.contains("/antigravity/")
+        || normalized.contains("/antigravity-cli/")
+        || (normalized.contains("/brain/") && normalized.ends_with("/transcript.jsonl"))
+}
+
+fn is_gemini_model_hint(model: &HookModel) -> bool {
+    [model.id.as_deref(), model.display_name.as_deref()]
         .into_iter()
-        .filter(|entry| {
-            entry.data.session_id.as_deref() == Some(session_id)
-                || entry.session_id.as_ref() == session_id
+        .flatten()
+        .any(|raw| {
+            let lower = raw.trim().to_ascii_lowercase();
+            lower.starts_with("gemini-")
+                || lower.starts_with("gemini ")
+                || lower.starts_with("gemma-")
+                || lower.starts_with("gemma ")
+                || lower.starts_with("google/gemini")
+                || lower.starts_with("google/gemma")
+                || lower.starts_with("vertex_ai/gemini")
+                || lower.starts_with("gemini/")
+                || lower.starts_with("model_placeholder_m")
         })
-        .map(|entry| entry.cost)
-        .sum())
+}
+
+fn infer_statusline_agent(
+    hook: &StatuslineHook,
+    matched_agent: Option<StatuslineAgent>,
+) -> StatuslineAgent {
+    if let Some(agent) = matched_agent {
+        return agent;
+    }
+    if hook.agent_state.is_some() || is_antigravity_transcript_path(&hook.transcript_path) {
+        return StatuslineAgent::Antigravity;
+    }
+    if is_gemini_model_hint(&hook.model) {
+        return StatuslineAgent::Gemini;
+    }
+    StatuslineAgent::Claude
+}
+
+fn load_statusline_today_and_blocks(
+    agent: StatuslineAgent,
+    args: &StatuslineArgs,
+    shared: &SharedArgs,
+    today_shared: &SharedArgs,
+) -> (f64, Vec<crate::blocks::SessionBlock>) {
+    let today_yyyymmdd = today_shared.since.as_deref().unwrap_or_default();
+    match agent {
+        StatuslineAgent::Claude => {
+            let today_cost = load_entries(today_shared, None)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.date.replace('-', "") == today_yyyymmdd)
+                        .map(|entry| entry.cost)
+                        .sum::<f64>()
+                })
+                .unwrap_or(0.0);
+            let blocks = load_entries(shared, None)
+                .map(|entries| identify_session_blocks(entries, DEFAULT_SESSION_DURATION_HOURS))
+                .unwrap_or_default();
+            (today_cost, blocks)
+        }
+        StatuslineAgent::Antigravity => {
+            let pricing = PricingMap::load_with_overrides(
+                shared.offline,
+                false,
+                shared.pricing_overrides.iter(),
+            );
+            let agent_shared = SharedArgs {
+                offline: shared.offline,
+                pricing_overrides: shared.pricing_overrides.clone(),
+                timezone: args.timezone.clone(),
+                ..SharedArgs::default()
+            };
+            let entries =
+                crate::adapter::antigravity::load_statusline_entries(&agent_shared, &pricing)
+                    .unwrap_or_default();
+            let today_cost = entries
+                .iter()
+                .filter(|entry| entry.date.replace('-', "") == today_yyyymmdd)
+                .map(|entry| entry.cost)
+                .sum::<f64>();
+            let blocks = identify_session_blocks(entries, DEFAULT_SESSION_DURATION_HOURS);
+            (today_cost, blocks)
+        }
+        StatuslineAgent::Gemini => {
+            let pricing = PricingMap::load_with_overrides(
+                shared.offline,
+                false,
+                shared.pricing_overrides.iter(),
+            );
+            let agent_shared = SharedArgs {
+                offline: shared.offline,
+                pricing_overrides: shared.pricing_overrides.clone(),
+                timezone: args.timezone.clone(),
+                ..SharedArgs::default()
+            };
+            let entries =
+                crate::adapter::gemini::load_entries(&agent_shared, &pricing).unwrap_or_default();
+            let today_cost = entries
+                .iter()
+                .filter(|entry| entry.date.replace('-', "") == today_yyyymmdd)
+                .map(|entry| entry.cost)
+                .sum::<f64>();
+            let blocks = identify_session_blocks(entries, DEFAULT_SESSION_DURATION_HOURS);
+            (today_cost, blocks)
+        }
+    }
+}
+
+#[cfg(test)]
+fn calculate_session_cost(session_id: &str, shared: &SharedArgs) -> Result<f64> {
+    resolve_session_cost_and_agent(session_id, shared).map(|(cost, _)| cost)
+}
+
+fn resolve_session_cost_and_agent(
+    session_id: &str,
+    shared: &SharedArgs,
+) -> Result<(f64, Option<StatuslineAgent>)> {
+    let session_id = session_id.trim();
+    if !is_valid_session_id(session_id) {
+        return Err(crate::cli_error("Invalid session ID"));
+    }
+    let claude_result = load_entries(shared, None);
+    if let Ok(entries) = &claude_result {
+        let mut matched = false;
+        let mut total = 0.0;
+        for entry in entries {
+            if entry.data.session_id.as_deref() == Some(session_id)
+                || entry.session_id.as_ref() == session_id
+            {
+                matched = true;
+                total += entry.cost;
+            }
+        }
+        if matched {
+            return Ok((total, Some(StatuslineAgent::Claude)));
+        }
+    }
+
+    // Only pay for Antigravity / Gemini lookup when Claude Code has no matching session.
+    let pricing =
+        PricingMap::load_with_overrides(shared.offline, false, shared.pricing_overrides.iter());
+    if let Ok(entries) =
+        crate::adapter::antigravity::load_session_entries(session_id, shared, &pricing)
+        && !entries.is_empty()
+    {
+        return Ok((
+            entries.iter().map(|entry| entry.cost).sum(),
+            Some(StatuslineAgent::Antigravity),
+        ));
+    }
+    if let Ok(entries) = crate::adapter::gemini::load_entries(shared, &pricing) {
+        let mut matched = false;
+        let mut total = 0.0;
+        for entry in entries {
+            if entry.data.session_id.as_deref() == Some(session_id)
+                || entry.session_id.as_ref() == session_id
+            {
+                matched = true;
+                total += entry.cost;
+            }
+        }
+        if matched {
+            return Ok((total, Some(StatuslineAgent::Gemini)));
+        }
+    }
+
+    claude_result.map(|_| (0.0, None))
+}
+
+fn clamp_context_percentage(value: f64) -> Option<u64> {
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.clamp(0.0, 100.0).round() as u64)
+}
+
+fn lookup_context_limit(model_id: Option<&str>, offline: bool, shared: &SharedArgs) -> Option<u64> {
+    model_id
+        .filter(|model_id| !model_id.is_empty())
+        .and_then(|model_id| {
+            PricingMap::load_with_overrides(offline, false, shared.pricing_overrides.iter())
+                .context_limit(model_id)
+        })
+}
+
+fn format_hook_context(
+    context: &HookContext,
+    model_id: Option<&str>,
+    args: &StatuslineArgs,
+    shared: &SharedArgs,
+) -> Option<String> {
+    if let Some(total_input_tokens) = context.total_input_tokens {
+        let context_window_size = context
+            .context_window_size
+            .or_else(|| lookup_context_limit(model_id, shared.offline, shared))
+            .unwrap_or(200_000);
+        return Some(format_statusline_context(
+            total_input_tokens,
+            context_window_size,
+            args,
+            shared,
+        ));
+    }
+    let raw_percentage = context.used_percentage?;
+    let percentage = clamp_context_percentage(raw_percentage)?;
+    let context_color = statusline_context_color(percentage, args);
+    let colored_pct = color(shared, format!("{percentage}%"), context_color);
+    if let Some(window_size) = context.context_window_size.filter(|size| *size > 0) {
+        let clamped_ratio = raw_percentage.clamp(0.0, 100.0) / 100.0;
+        let estimated_tokens = ((window_size as f64) * clamped_ratio).round() as u64;
+        Some(format!(
+            "{} ({colored_pct})",
+            format_number(estimated_tokens)
+        ))
+    } else {
+        Some(colored_pct)
+    }
 }
 
 fn format_statusline_context(
@@ -696,6 +931,13 @@ struct TranscriptContextLine {
     #[serde(rename = "type")]
     kind: Option<String>,
     message: Option<TranscriptContextMessage>,
+    model: Option<String>,
+    input_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_creation_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -710,33 +952,100 @@ struct TranscriptContextUsage {
     cache_read_input_tokens: Option<u64>,
 }
 
-fn latest_context_usage(content: &[u8]) -> Option<u64> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResolvedTranscriptContext {
+    total_input_tokens: u64,
+    context_window_size: u64,
+}
+
+fn latest_context_usage(content: &[u8]) -> Option<(u64, Option<String>)> {
+    let assistant_marker = memchr::memmem::Finder::new(br#""type":"assistant""#);
     let usage_marker = memchr::memmem::Finder::new(br#""usage":{"#);
+    let planner_marker = memchr::memmem::Finder::new(br#""PLANNER_RESPONSE""#);
+    let checkpoint_marker = memchr::memmem::Finder::new(br#""CHECKPOINT""#);
+    let input_tokens_marker = memchr::memmem::Finder::new(br#""input_tokens""#);
+    let cache_read_marker = memchr::memmem::Finder::new(br#""cache_read"#);
+    let cache_write_marker = memchr::memmem::Finder::new(br#""cache_write"#);
+    let cache_creation_marker = memchr::memmem::Finder::new(br#""cache_creation"#);
+    let model_marker = memchr::memmem::Finder::new(br#""model""#);
+
+    let mut pending_antigravity_tokens: Option<u64> = None;
+
     for line in crate::fast::byte_lines(content).rev() {
-        if memchr::memmem::find(line, br#""type":"assistant""#).is_none()
-            || usage_marker.find(line).is_none()
-        {
+        if let Some(tokens) = pending_antigravity_tokens {
+            if (planner_marker.find(line).is_some() || checkpoint_marker.find(line).is_some())
+                && model_marker.find(line).is_some()
+                && let Ok(parsed) = serde_json::from_slice::<TranscriptContextLine>(line)
+                && matches!(
+                    parsed.kind.as_deref(),
+                    Some("PLANNER_RESPONSE" | "CHECKPOINT")
+                )
+                && let Some(model) = parsed.model.filter(|model| !model.trim().is_empty())
+            {
+                return Some((tokens, Some(model)));
+            }
+            continue;
+        }
+        let is_claude_candidate =
+            assistant_marker.find(line).is_some() && usage_marker.find(line).is_some();
+        let is_antigravity_candidate = (planner_marker.find(line).is_some()
+            || checkpoint_marker.find(line).is_some())
+            && (input_tokens_marker.find(line).is_some()
+                || cache_read_marker.find(line).is_some()
+                || cache_write_marker.find(line).is_some()
+                || cache_creation_marker.find(line).is_some());
+        if !is_claude_candidate && !is_antigravity_candidate {
             continue;
         }
         let Ok(line) = serde_json::from_slice::<TranscriptContextLine>(line) else {
             continue;
         };
-        if line.kind.as_deref() != Some("assistant") {
-            continue;
+        match line.kind.as_deref() {
+            Some("assistant") => {
+                let Some(usage) = line.message.and_then(|message| message.usage) else {
+                    continue;
+                };
+                let Some(input_tokens) = usage.input_tokens else {
+                    continue;
+                };
+                return Some((
+                    input_tokens
+                        .saturating_add(usage.cache_creation_input_tokens.unwrap_or_default())
+                        .saturating_add(usage.cache_read_input_tokens.unwrap_or_default()),
+                    None,
+                ));
+            }
+            Some("PLANNER_RESPONSE" | "CHECKPOINT") => {
+                let has_tokens = line.input_tokens.is_some()
+                    || line.cache_read_tokens.is_some()
+                    || line.cache_read_input_tokens.is_some()
+                    || line.cache_write_tokens.is_some()
+                    || line.cache_creation_input_tokens.is_some()
+                    || line.cache_creation_tokens.is_some();
+                if !has_tokens {
+                    continue;
+                }
+                let input = line.input_tokens.unwrap_or_default();
+                let cache_read = line
+                    .cache_read_tokens
+                    .or(line.cache_read_input_tokens)
+                    .unwrap_or_default();
+                let cache_write = line
+                    .cache_write_tokens
+                    .or(line.cache_creation_input_tokens)
+                    .or(line.cache_creation_tokens)
+                    .unwrap_or_default();
+                let total = input.saturating_add(cache_read).saturating_add(cache_write);
+                let model = line.model.filter(|model| !model.trim().is_empty());
+                if model.is_some() {
+                    return Some((total, model));
+                }
+                pending_antigravity_tokens = Some(total);
+            }
+            _ => {}
         }
-        let Some(usage) = line.message.and_then(|message| message.usage) else {
-            continue;
-        };
-        let Some(input_tokens) = usage.input_tokens else {
-            continue;
-        };
-        return Some(
-            input_tokens
-                + usage.cache_creation_input_tokens.unwrap_or_default()
-                + usage.cache_read_input_tokens.unwrap_or_default(),
-        );
     }
-    None
+    pending_antigravity_tokens.map(|tokens| (tokens, None))
 }
 
 fn calculate_context_tokens_from_transcript(
@@ -744,18 +1053,19 @@ fn calculate_context_tokens_from_transcript(
     model_id: Option<&str>,
     offline: bool,
     shared: &SharedArgs,
-) -> Option<HookContext> {
-    let total_input_tokens = read_tail(path, TRANSCRIPT_TAIL_BYTES)
+) -> Option<ResolvedTranscriptContext> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let (total_input_tokens, transcript_model) = read_tail(path, TRANSCRIPT_TAIL_BYTES)
         .and_then(|tail| latest_context_usage(&tail))
         .or_else(|| latest_context_usage(&fs::read(path).ok()?))?;
-    let context_window_size = model_id
-        .filter(|model_id| !model_id.is_empty())
-        .and_then(|model_id| {
-            PricingMap::load_with_overrides(offline, false, shared.pricing_overrides.iter())
-                .context_limit(model_id)
-        })
-        .unwrap_or(200_000);
-    Some(HookContext {
+    let effective_model = model_id
+        .filter(|id| !id.is_empty())
+        .or(transcript_model.as_deref());
+    let context_window_size =
+        lookup_context_limit(effective_model, offline, shared).unwrap_or(200_000);
+    Some(ResolvedTranscriptContext {
         total_input_tokens,
         context_window_size,
     })
@@ -866,10 +1176,16 @@ fn process_is_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-fn statusline_cache_path(session_id: &str) -> PathBuf {
-    env::temp_dir()
-        .join("turbotokens-semaphore")
-        .join(format!("{session_id}.lock"))
+fn statusline_cache_path(session_id: &str) -> Option<PathBuf> {
+    let trimmed = session_id.trim();
+    if !is_valid_session_id(trimmed) {
+        return None;
+    }
+    Some(
+        env::temp_dir()
+            .join("turbotokens-semaphore")
+            .join(format!("{trimmed}.lock")),
+    )
 }
 
 fn read_statusline_cache(path: &Path) -> Option<StatuslineCache> {
@@ -927,24 +1243,48 @@ fn format_cache_date(millis: u64) -> String {
     format_rfc3339_millis(TimestampMs::from_millis(millis.min(i64::MAX as u64) as i64))
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct StatuslineHook {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     session_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     transcript_path: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     model: HookModel,
     cost: Option<HookCost>,
     context_window: Option<HookContext>,
     effort: Option<HookEffort>,
+    #[serde(default)]
+    agent_state: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct HookModel {
     id: Option<String>,
-    display_name: String,
+    display_name: Option<String>,
+}
+
+impl HookModel {
+    fn display_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.id.as_deref().filter(|id| !id.is_empty()))
+            .unwrap_or("unknown")
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct HookEffort {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     level: String,
 }
 
@@ -955,8 +1295,9 @@ struct HookCost {
 
 #[derive(Debug, Deserialize)]
 struct HookContext {
-    total_input_tokens: u64,
-    context_window_size: u64,
+    total_input_tokens: Option<u64>,
+    context_window_size: Option<u64>,
+    used_percentage: Option<f64>,
 }
 
 #[cfg(test)]
@@ -1181,5 +1522,315 @@ mod tests {
             Some("xhigh")
         );
         assert!(without_effort.effort.is_none());
+    }
+
+    #[test]
+    fn parses_and_renders_antigravity_statusline_with_used_percentage_and_no_transcript() {
+        let hook: StatuslineHook = serde_json::from_str(
+            r#"{
+                "model": {"id": "gemini-4-neon-xhigh"},
+                "context_window": {"used_percentage": 62.4, "context_window_size": 1000000},
+                "agent_state": "thinking"
+            }"#,
+        )
+        .unwrap();
+
+        assert!(hook.session_id.is_empty());
+        assert!(hook.transcript_path.is_empty());
+        assert_eq!(hook.model.display_label(), "gemini-4-neon-xhigh");
+        assert_eq!(hook.agent_state.as_deref(), Some("thinking"));
+
+        let args = StatuslineArgs::default();
+        let shared = SharedArgs {
+            offline: true,
+            no_color: true,
+            ..SharedArgs::default()
+        };
+        let rendered_context = format_hook_context(
+            hook.context_window.as_ref().unwrap(),
+            hook.model.id.as_deref(),
+            &args,
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(rendered_context, "624,000 (62%)");
+
+        // Percentage-only context without context_window_size renders cleanly and clamps.
+        let pct_only = HookContext {
+            total_input_tokens: None,
+            context_window_size: None,
+            used_percentage: Some(42.6),
+        };
+        assert_eq!(
+            format_hook_context(&pct_only, None, &args, &shared).as_deref(),
+            Some("43%")
+        );
+        let over_100 = HookContext {
+            total_input_tokens: None,
+            context_window_size: None,
+            used_percentage: Some(180.0),
+        };
+        assert_eq!(
+            format_hook_context(&over_100, None, &args, &shared).as_deref(),
+            Some("100%")
+        );
+        let negative = HookContext {
+            total_input_tokens: None,
+            context_window_size: None,
+            used_percentage: Some(-5.0),
+        };
+        assert_eq!(
+            format_hook_context(&negative, None, &args, &shared).as_deref(),
+            Some("0%")
+        );
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bad = HookContext {
+                total_input_tokens: None,
+                context_window_size: Some(1_000_000),
+                used_percentage: Some(non_finite),
+            };
+            assert_eq!(format_hook_context(&bad, None, &args, &shared), None);
+        }
+
+        // Model display falls back to "unknown" when both display_name and id are missing.
+        let minimal: StatuslineHook = serde_json::from_str("{}").unwrap();
+        assert_eq!(minimal.model.display_label(), "unknown");
+    }
+
+    #[test]
+    fn extracts_context_tokens_from_antigravity_transcript_planner_and_checkpoint_lines() {
+        let fixture = fs_fixture!({
+            "transcript.jsonl": [
+                r#"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"hi"}"#,
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-xhigh","input_tokens":10000,"cache_read_tokens":5000,"output_tokens":300}"#,
+                r#"{"step_index":2,"source":"SYSTEM","type":"CHECKPOINT","input_tokens":2000,"cache_read_tokens":15000,"cache_write_tokens":500,"output_tokens":400}"#,
+            ]
+            .join("\n"),
+        });
+
+        let context = calculate_context_tokens_from_transcript(
+            &fixture.path("transcript.jsonl"),
+            Some("gemini-4-neon-xhigh"),
+            true,
+            &SharedArgs::default(),
+        )
+        .unwrap();
+
+        assert_eq!(context.total_input_tokens, 17_500);
+        assert_eq!(context.context_window_size, 1_048_576);
+
+        // Also supports `cache_creation_input_tokens` on PLANNER_RESPONSE lines.
+        let fixture2 = fs_fixture!({
+            "transcript2.jsonl": r#"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-3.8-flash","input_tokens":4000,"cache_read_tokens":1000,"cache_creation_input_tokens":250,"output_tokens":100}"#,
+        });
+        let context2 = calculate_context_tokens_from_transcript(
+            &fixture2.path("transcript2.jsonl"),
+            None,
+            true,
+            &SharedArgs::default(),
+        )
+        .unwrap();
+        assert_eq!(context2.total_input_tokens, 5_250);
+        assert_eq!(context2.context_window_size, 1_048_576);
+
+        // Carries earlier PLANNER_RESPONSE model across a model-less CHECKPOINT
+        // and supports the `cache_creation_tokens` alias.
+        let fixture3 = fs_fixture!({
+            "transcript3.jsonl": [
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-xhigh","input_tokens":8000,"output_tokens":200}"#,
+                r#"{"step_index":2,"type":"CHECKPOINT","input_tokens":1000,"cache_read_tokens":9000,"cache_creation_tokens":300,"output_tokens":100}"#,
+            ]
+            .join("\n"),
+        });
+        let context3 = calculate_context_tokens_from_transcript(
+            &fixture3.path("transcript3.jsonl"),
+            None,
+            true,
+            &SharedArgs::default(),
+        )
+        .unwrap();
+        assert_eq!(context3.total_input_tokens, 10_300);
+        assert_eq!(context3.context_window_size, 1_048_576);
+    }
+
+    #[test]
+    fn parses_statusline_hook_with_explicit_null_fields() {
+        let hook: StatuslineHook = serde_json::from_str(
+            r#"{
+                "session_id": null,
+                "transcript_path": null,
+                "model": null,
+                "cost": null,
+                "context_window": null,
+                "effort": {"level": null},
+                "agent_state": null
+            }"#,
+        )
+        .unwrap();
+
+        assert!(hook.session_id.is_empty());
+        assert!(hook.transcript_path.is_empty());
+        assert_eq!(hook.model.display_label(), "unknown");
+        assert!(hook.cost.is_none());
+        assert!(hook.context_window.is_none());
+        assert_eq!(hook.effort.as_ref().map(|e| e.level.as_str()), Some(""));
+        assert!(hook.agent_state.is_none());
+    }
+
+    #[test]
+    fn rejects_empty_and_path_traversal_session_ids_in_cache_and_cost() {
+        let shared = SharedArgs {
+            offline: true,
+            ..SharedArgs::default()
+        };
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../outside",
+            "/tmp/target",
+            "a/b",
+            r"a\b",
+            "bad\0id",
+        ] {
+            assert_eq!(
+                statusline_cache_path(invalid),
+                None,
+                "expected statusline_cache_path({invalid:?}) == None"
+            );
+            assert!(
+                calculate_session_cost(invalid, &shared).is_err(),
+                "expected calculate_session_cost({invalid:?}) to fail"
+            );
+        }
+        assert!(statusline_cache_path("agy-session-123").is_some());
+    }
+
+    #[test]
+    fn renders_antigravity_and_gemini_today_cost_from_matching_agent_entries() {
+        use std::ffi::OsString;
+        use turbotokens_test_support::EnvVarsGuard;
+
+        let now = utc_now();
+        let now_rfc3339 = format_rfc3339_millis(now);
+        let fixture = fs_fixture!({
+            "claude/projects/placeholder.txt": "",
+            "antigravity/brain/agy-today-1/.system_generated/logs/transcript.jsonl": format!(
+                r#"{{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"{now_rfc3339}","model":"gemini-4-neon","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}}"#
+            ),
+            "antigravity/brain/agy-today-2/.system_generated/logs/transcript.jsonl": format!(
+                r#"{{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"{now_rfc3339}","model":"gemini-4-neon","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}}"#
+            ),
+            "gemini/project/chats/session-gem-today.json": format!(
+                r#"{{"sessionId":"gem-today-1","startTime":"{now_rfc3339}","messages":[{{"id":"m1","type":"gemini","timestamp":"{now_rfc3339}","model":"gemini-4-neon","tokens":{{"input":1000000,"output":0,"cached":0,"total":1000000}}}}]}}"#
+            ),
+        });
+        let _guard = EnvVarsGuard::set_many([
+            (
+                "CLAUDE_CONFIG_DIR",
+                Some(OsString::from(fixture.path("claude"))),
+            ),
+            (
+                "ANTIGRAVITY_DATA_DIR",
+                Some(OsString::from(fixture.path("antigravity"))),
+            ),
+            (
+                "GEMINI_DATA_DIR",
+                Some(OsString::from(fixture.path("gemini"))),
+            ),
+        ]);
+        let args = StatuslineArgs {
+            timezone: Some("UTC".to_string()),
+            ..StatuslineArgs::default()
+        };
+        let shared = SharedArgs {
+            offline: true,
+            no_color: true,
+            timezone: Some("UTC".to_string()),
+            ..SharedArgs::default()
+        };
+
+        let agy_hook: StatuslineHook = serde_json::from_str(
+            r#"{
+                "session_id": "agy-today-1",
+                "model": {"id": "gemini-4-neon"},
+                "context_window": {"used_percentage": 25.0},
+                "agent_state": "idle"
+            }"#,
+        )
+        .unwrap();
+        let agy_line = render_statusline(&agy_hook, &args, &shared).unwrap();
+        // Both Antigravity sessions contribute to today's total (today_cost == 2 * session_cost),
+        // never $0.00 today from an empty Claude directory.
+        assert!(
+            !agy_line.contains("$0.00 today"),
+            "Antigravity today_cost must not be $0.00: {agy_line}"
+        );
+        assert!(
+            !agy_line.contains("No active block"),
+            "Antigravity statusline should compute an active block from Antigravity entries: {agy_line}"
+        );
+        let agy_session_cost = calculate_session_cost("agy-today-1", &shared).unwrap();
+        let expected_agy_today = format_currency(agy_session_cost * 2.0);
+        assert!(
+            agy_line.contains(&format!("{expected_agy_today} today")),
+            "expected {expected_agy_today} today in {agy_line}"
+        );
+
+        let gem_hook: StatuslineHook = serde_json::from_str(
+            r#"{
+                "session_id": "gem-today-1",
+                "model": {"id": "gemini-4-neon"}
+            }"#,
+        )
+        .unwrap();
+        let gem_line = render_statusline(&gem_hook, &args, &shared).unwrap();
+        let gem_session_cost = calculate_session_cost("gem-today-1", &shared).unwrap();
+        let expected_gem_today = format_currency(gem_session_cost);
+        assert!(
+            gem_line.contains(&format!("{expected_gem_today} today")),
+            "expected {expected_gem_today} today in {gem_line}"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_antigravity_and_gemini_session_cost_when_claude_has_no_match() {
+        use std::ffi::OsString;
+        use turbotokens_test_support::EnvVarsGuard;
+
+        let fixture = fs_fixture!({
+            "claude/projects/placeholder.txt": "",
+            "antigravity/brain/agy-sess-1/.system_generated/logs/transcript.jsonl":
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T02:00:00Z","model":"gemini-3.8-flash","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}"#,
+            "gemini/project/chats/session-gem-1.json":
+                r#"{"sessionId":"gem-sess-1","startTime":"2026-12-08T02:00:00.000Z","messages":[{"id":"m1","type":"gemini","timestamp":"2026-12-08T02:00:01.000Z","model":"gemini-3.8-flash","tokens":{"input":1000000,"output":0,"cached":0,"total":1000000}}]}"#,
+        });
+        let _guard = EnvVarsGuard::set_many([
+            (
+                "CLAUDE_CONFIG_DIR",
+                Some(OsString::from(fixture.path("claude"))),
+            ),
+            (
+                "ANTIGRAVITY_DATA_DIR",
+                Some(OsString::from(fixture.path("antigravity"))),
+            ),
+            (
+                "GEMINI_DATA_DIR",
+                Some(OsString::from(fixture.path("gemini"))),
+            ),
+        ]);
+        let shared = SharedArgs {
+            offline: true,
+            ..SharedArgs::default()
+        };
+
+        let agy_cost = calculate_session_cost("agy-sess-1", &shared).unwrap();
+        assert!((agy_cost - 0.75).abs() < 1e-9, "agy_cost={agy_cost}");
+
+        let gem_cost = calculate_session_cost("gem-sess-1", &shared).unwrap();
+        assert!((gem_cost - 0.75).abs() < 1e-9, "gem_cost={gem_cost}");
+
+        assert!(calculate_session_cost("", &shared).is_err());
     }
 }

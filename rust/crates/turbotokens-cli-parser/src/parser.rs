@@ -312,9 +312,11 @@ fn parse_command(
                             "claude" => LiveAgent::Claude,
                             "codex" => LiveAgent::Codex,
                             "grok" => LiveAgent::Grok,
+                            "antigravity" | "agy" => LiveAgent::Antigravity,
+                            "gemini" => LiveAgent::Gemini,
                             agent => {
                                 return Err(format!(
-                                    "Unknown live agent '{agent}'. Expected claude, codex, or grok."
+                                    "Unknown live agent '{agent}'. Expected claude, codex, grok, antigravity, or gemini."
                                 ));
                             }
                         }

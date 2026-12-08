@@ -17,7 +17,7 @@ use turbotokens_adapter_common::live::{
 };
 
 use crate::{
-    PricingMap, Result, TokenUsageRaw, calculate_cost_for_usage,
+    PricingMap, Result, TokenUsageRaw, calculate_cost_for_usage_at,
     cli::{CostMode, LiveArgs, SharedArgs},
     format_date_tz, json_float, log_level, non_cached_input_tokens, parse_ts_timestamp, parse_tz,
     utc_now,
@@ -445,12 +445,13 @@ impl CodexLiveState {
             speed: None,
             cache_creation: None,
         };
-        let cost = calculate_cost_for_usage(
+        let cost = calculate_cost_for_usage_at(
             event.model.as_deref(),
             usage,
             None,
             self.mode,
             self.pricing.as_ref(),
+            Some(timestamp),
         );
         let live_event = LiveEvent {
             timestamp_ms: timestamp.as_millis(),

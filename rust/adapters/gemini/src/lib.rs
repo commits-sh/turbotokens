@@ -3,6 +3,7 @@ use turbotokens_adapter_common::{
 };
 use turbotokens_core::*;
 
+mod live;
 mod loader;
 mod parser;
 mod paths;
@@ -13,6 +14,7 @@ use crate::{
     wants_json,
 };
 
+pub use live::run_live;
 pub use loader::load_entries;
 pub use paths::data_dirs;
 pub(crate) use report::report_from_rows;

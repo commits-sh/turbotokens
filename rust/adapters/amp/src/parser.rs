@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{
     LoadedEntry, PricingMap, Result, TokenUsageRaw, UsageEntry, UsageMessage,
-    apply_total_token_fallback, calculate_cost, cli::CostMode, format_date_tz, json_value_u64,
+    apply_total_token_fallback, calculate_cost_at, cli::CostMode, format_date_tz, json_value_u64,
     missing_pricing_model_for_usage, non_empty_json_string,
 };
 
@@ -193,7 +193,7 @@ fn parse_ledger_events(
             },
             ..data.clone()
         };
-        let cost = calculate_cost(&cost_data, mode, pricing);
+        let cost = calculate_cost_at(&cost_data, mode, pricing, Some(timestamp));
         let missing_pricing_model = missing_pricing_model_for_usage(
             Some(&model),
             cost_data.message.usage,
@@ -301,7 +301,7 @@ fn parse_message_usage(
             },
             ..data.clone()
         };
-        let cost = calculate_cost(&cost_data, mode, pricing);
+        let cost = calculate_cost_at(&cost_data, mode, pricing, Some(timestamp));
         let missing_pricing_model = missing_pricing_model_for_usage(
             Some(&model),
             cost_data.message.usage,
@@ -550,5 +550,30 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].data.message.usage.input_tokens, 10);
         assert_eq!(entries[0].data.message.usage.output_tokens, 178);
+    }
+
+    #[test]
+    fn bills_gemini_3_8_flash_across_jan_2027_cutover() {
+        let fixture = fs_fixture!({
+            "thread.json": r#"{
+                "id":"T-thread-cutover",
+                "usageLedger":{"events":[
+                    {"id":"e1","timestamp":"2026-12-31T23:59:59.999Z","model":"gemini-3.8-flash","tokens":{"input":1000000,"output":1000000}},
+                    {"id":"e2","timestamp":"2027-01-01T00:00:00.000Z","model":"gemini-3.8-flash","tokens":{"input":1000000,"output":1000000}}
+                ]}
+            }"#,
+        });
+        let pricing = PricingMap::load_embedded();
+        let entries = read_thread_file(
+            &fixture.path("thread.json"),
+            None,
+            CostMode::Calculate,
+            Some(&pricing),
+        )
+        .unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert!((entries[0].cost - 4.5).abs() < 1e-9);
+        assert!((entries[1].cost - 9.0).abs() < 1e-9);
     }
 }
