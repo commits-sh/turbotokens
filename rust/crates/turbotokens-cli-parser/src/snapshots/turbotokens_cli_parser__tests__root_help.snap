@@ -17,7 +17,7 @@ COMMANDS:
   stream                     Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON
   daemon                     Run a resident index daemon for near-instant reports
   doctor                     Diagnose data directories, cache health, and pricing setup
-  limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex, Antigravity)
+  limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex, Gemini CLI, Antigravity)
   import                     Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report
   heatmap                    Show a GitHub-style token usage heatmap for the last year
   wrapped                    Show a year-in-review summary of your agent usage
