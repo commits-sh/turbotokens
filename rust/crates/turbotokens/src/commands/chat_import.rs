@@ -7,10 +7,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    env, fs,
+    env, fs, io,
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub(crate) const DEVICE_TOKEN_ENV: &str = "COMMITS_SH_DEVICE_TOKEN";
 const IMAGE_INPUT_TOKENS: u64 = 1_000;
 const MAX_ROWS_PER_PUSH: usize = 2_000;
 const PUSH_BATCH_DELAY: Duration = Duration::from_secs(61);
+const MAX_ROW_AGE_DAYS: i64 = 799;
+const MAX_FUTURE_DAYS: i64 = 1;
 const PAYLOAD_VERSION: u32 = 1;
 const PAYLOAD_SOURCE: &str = "export";
 const CLIENT_NAME: &str = "turbotokens";
@@ -86,13 +88,107 @@ struct PushSummary {
     preview: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SkippedRows {
+    pub older_count: usize,
+    pub first_older_day: Option<String>,
+    pub future_count: usize,
+    pub last_future_day: Option<String>,
+    pub invalid_count: usize,
+}
+
+impl SkippedRows {
+    pub(crate) fn total(&self) -> usize {
+        self.older_count + self.future_count + self.invalid_count
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    pub(crate) fn format_note(&self) -> Option<String> {
+        let total = self.total();
+        if total == 0 {
+            return None;
+        }
+        let plural = |n: usize| if n == 1 { "row" } else { "rows" };
+
+        if self.future_count == 0 && self.invalid_count == 0 {
+            let first_day = self.first_older_day.as_deref().unwrap_or("unknown");
+            return Some(format!(
+                "skipped {} {} older than 800 days (first day {first_day})",
+                self.older_count,
+                plural(self.older_count)
+            ));
+        }
+
+        if self.older_count == 0 && self.invalid_count == 0 {
+            let last_day = self.last_future_day.as_deref().unwrap_or("unknown");
+            return Some(format!(
+                "skipped {} {} later than today+1 (last day {last_day})",
+                self.future_count,
+                plural(self.future_count)
+            ));
+        }
+
+        if self.older_count == 0 && self.future_count == 0 {
+            return Some(format!(
+                "skipped {} {} with invalid day",
+                self.invalid_count,
+                plural(self.invalid_count)
+            ));
+        }
+
+        let mut parts: Vec<String> = Vec::new();
+        if self.older_count > 0 {
+            let first_day = self.first_older_day.as_deref().unwrap_or("unknown");
+            parts.push(format!(
+                "{} older than 800 days, first day {first_day}",
+                self.older_count
+            ));
+        }
+        if self.future_count > 0 {
+            let last_day = self.last_future_day.as_deref().unwrap_or("unknown");
+            parts.push(format!(
+                "{} later than today+1, last day {last_day}",
+                self.future_count
+            ));
+        }
+        if self.invalid_count > 0 {
+            parts.push(format!("{} with invalid day", self.invalid_count));
+        }
+
+        Some(format!(
+            "skipped {} {} outside upload window ({})",
+            total,
+            plural(total),
+            parts.join("; ")
+        ))
+    }
+}
+
 pub(super) fn run(args: &ChatImportArgs) -> Result<()> {
-    let rows = load_export_file(&args.path)?;
-    let payload = build_payload(rows);
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    run_with_io(args, utc_today_days(), &mut stdout, &mut stderr)
+}
+
+fn run_with_io(
+    args: &ChatImportArgs,
+    today_days: i64,
+    out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
+) -> Result<()> {
+    let all_rows = load_export_file(&args.path)?;
+    let (payload, skipped) = build_windowed_payload(&all_rows, today_days);
+    let skipped_note = skipped.format_note();
 
     if args.push {
         let token = resolve_token(args.token.as_deref())?;
         let endpoint = args.endpoint.as_deref().unwrap_or(DEFAULT_ENDPOINT);
+        if let Some(note) = &skipped_note {
+            writeln!(err, "{note}")?;
+        }
         let summary = push_payload(&payload, endpoint, &token)?;
         if args.json {
             let mut msg = format!(
@@ -107,12 +203,12 @@ pub(super) fn run(args: &ChatImportArgs) -> Result<()> {
             if summary.preview {
                 msg.push_str(" [preview]");
             }
-            eprintln!("{msg}");
+            writeln!(err, "{msg}")?;
         } else {
-            print!("{}", format_human_summary(&payload.rows));
-            println!();
+            write!(out, "{}", format_human_summary(&all_rows, &skipped))?;
+            writeln!(out)?;
             if summary.rows_sent == 0 {
-                println!("Nothing to push (0 rows).");
+                writeln!(out, "Nothing to push (0 rows).")?;
             } else {
                 let mut msg = format!(
                     "Pushed {} rows in {} batch{} to {endpoint}",
@@ -126,16 +222,21 @@ pub(super) fn run(args: &ChatImportArgs) -> Result<()> {
                 if summary.preview {
                     msg.push_str(" [preview: server accepted without writing]");
                 }
-                println!("{msg}.");
+                writeln!(out, "{msg}.")?;
             }
             return Ok(());
         }
     }
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        if !args.push
+            && let Some(note) = &skipped_note
+        {
+            writeln!(err, "{note}")?;
+        }
+        writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
     } else {
-        print!("{}", format_human_summary(&payload.rows));
+        write!(out, "{}", format_human_summary(&all_rows, &skipped))?;
     }
     Ok(())
 }
@@ -194,6 +295,51 @@ fn build_payload(rows: Vec<ChatLedgerRow>) -> ChatUsagePayload {
         },
         rows,
     }
+}
+
+fn build_windowed_payload(
+    rows: &[ChatLedgerRow],
+    today_days: i64,
+) -> (ChatUsagePayload, SkippedRows) {
+    let (kept, skipped) = filter_rows_for_window(rows, today_days);
+    (build_payload(kept), skipped)
+}
+
+fn filter_rows_for_window(
+    rows: &[ChatLedgerRow],
+    today_days: i64,
+) -> (Vec<ChatLedgerRow>, SkippedRows) {
+    let min_day = today_days - MAX_ROW_AGE_DAYS;
+    let max_day = today_days + MAX_FUTURE_DAYS;
+
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut skipped = SkippedRows::default();
+    let mut min_older_day_num: Option<i64> = None;
+    let mut max_future_day_num: Option<i64> = None;
+
+    for row in rows {
+        let Some(day_num) = parse_iso_day(&row.day) else {
+            skipped.invalid_count += 1;
+            continue;
+        };
+        if day_num < min_day {
+            skipped.older_count += 1;
+            if min_older_day_num.is_none_or(|prev| day_num < prev) {
+                min_older_day_num = Some(day_num);
+                skipped.first_older_day = Some(row.day.clone());
+            }
+        } else if day_num > max_day {
+            skipped.future_count += 1;
+            if max_future_day_num.is_none_or(|prev| day_num > prev) {
+                max_future_day_num = Some(day_num);
+                skipped.last_future_day = Some(row.day.clone());
+            }
+        } else {
+            kept.push(row.clone());
+        }
+    }
+
+    (kept, skipped)
 }
 
 fn load_export_file(path: &Path) -> Result<Vec<ChatLedgerRow>> {
@@ -1093,6 +1239,30 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+fn utc_today_days() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(dur) => (dur.as_secs() / 86_400) as i64,
+        Err(err) => {
+            let secs = err.duration().as_secs() as i64;
+            (-secs).div_euclid(86_400)
+        }
+    }
+}
+
+fn parse_iso_day(day: &str) -> Option<i64> {
+    let bytes = day.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_ascii_u32(&bytes[0..4])? as i32;
+    let month = parse_ascii_u32(&bytes[5..7])?;
+    let day_num = parse_ascii_u32(&bytes[8..10])?;
+    if !(1..=12).contains(&month) || day_num == 0 || day_num > days_in_month(year, month) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day_num))
+}
+
 fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
@@ -1121,7 +1291,7 @@ struct AppSummary {
     last_day: String,
 }
 
-fn format_human_summary(rows: &[ChatLedgerRow]) -> String {
+fn format_human_summary(rows: &[ChatLedgerRow], skipped: &SkippedRows) -> String {
     if rows.is_empty() {
         return "No assistant messages found in export (0 rows, ≈ estimated).\n".to_string();
     }
@@ -1166,6 +1336,11 @@ fn format_human_summary(rows: &[ChatLedgerRow]) -> String {
             format_number(summary.messages),
             format_number(summary.rows),
         ));
+    }
+    if let Some(note) = skipped.format_note() {
+        out.push('\n');
+        out.push_str(&note);
+        out.push('\n');
     }
     out
 }
@@ -1483,7 +1658,7 @@ mod tests {
         assert!(!payload_json.contains("hello world"));
         assert!(!payload_json.contains("file-IMG1"));
 
-        let summary = format_human_summary(&rows);
+        let summary = format_human_summary(&rows, &SkippedRows::default());
         assert!(summary.contains("≈ estimated"));
         assert!(summary.contains("chatgpt"));
         assert!(summary.contains("2026-12-07 .. 2026-12-08"));
@@ -1869,5 +2044,320 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].output, 5); // "hi" (1) + "你好世界" (4)
         assert_eq!(rows[0].messages, 1);
+    }
+
+    fn make_row(day: &str, app: &str, input: u64, output: u64) -> ChatLedgerRow {
+        ChatLedgerRow {
+            day: day.to_string(),
+            app: app.to_string(),
+            model: "unknown".to_string(),
+            input,
+            output,
+            messages: 1,
+            conversations: 1,
+        }
+    }
+
+    #[test]
+    fn window_filter_exact_edges_with_injectable_today() {
+        let today = parse_iso_day("2026-12-08").unwrap();
+        // Verify exact calendar edges relative to 2026-12-08 UTC:
+        //   today - 800 = 2024-09-29 (dropped)
+        //   today - 799 = 2024-09-30 (kept)
+        //   today + 1   = 2026-12-09 (kept)
+        //   today + 2   = 2026-12-10 (dropped)
+        assert_eq!(utc_day_from_unix_secs((today - 800) * 86_400), "2024-09-29");
+        assert_eq!(utc_day_from_unix_secs((today - 799) * 86_400), "2024-09-30");
+        assert_eq!(utc_day_from_unix_secs((today + 1) * 86_400), "2026-12-09");
+        assert_eq!(utc_day_from_unix_secs((today + 2) * 86_400), "2026-12-10");
+
+        let rows = vec![
+            make_row("2024-09-29", "chatgpt", 10, 1), // today - 800 -> dropped
+            make_row("2024-09-30", "chatgpt", 20, 2), // today - 799 -> kept
+            make_row("2026-12-08", "chatgpt", 30, 3), // today       -> kept
+            make_row("2026-12-09", "chatgpt", 40, 4), // today + 1   -> kept
+            make_row("2026-12-10", "chatgpt", 50, 5), // today + 2   -> dropped
+        ];
+        let (payload, skipped) = build_windowed_payload(&rows, today);
+        let kept_days: Vec<&str> = payload.rows.iter().map(|r| r.day.as_str()).collect();
+        assert_eq!(kept_days, vec!["2024-09-30", "2026-12-08", "2026-12-09"]);
+        assert_eq!(
+            skipped,
+            SkippedRows {
+                older_count: 1,
+                first_older_day: Some("2024-09-29".to_string()),
+                future_count: 1,
+                last_future_day: Some("2026-12-10".to_string()),
+                invalid_count: 0,
+            }
+        );
+        let combined_note = skipped.format_note().unwrap();
+        assert!(!combined_note.contains('\n'));
+        assert!(combined_note.contains("1 older than 800 days, first day 2024-09-29"));
+        assert!(combined_note.contains("1 later than today+1, last day 2026-12-10"));
+
+        // Older-only singular & plural (even when unsorted).
+        let (kept_one_old, skipped_one_old) = filter_rows_for_window(
+            &[
+                make_row("2024-09-29", "claude", 10, 1),
+                make_row("2024-09-30", "claude", 20, 2),
+            ],
+            today,
+        );
+        assert_eq!(kept_one_old.len(), 1);
+        assert_eq!(kept_one_old[0].day, "2024-09-30");
+        assert_eq!(
+            skipped_one_old.format_note().as_deref(),
+            Some("skipped 1 row older than 800 days (first day 2024-09-29)")
+        );
+
+        let (kept_two_old, skipped_two_old) = filter_rows_for_window(
+            &[
+                make_row("2024-09-29", "claude", 10, 1),
+                make_row("2024-09-24", "claude", 15, 2),
+                make_row("2024-09-30", "claude", 20, 3),
+            ],
+            today,
+        );
+        assert_eq!(kept_two_old.len(), 1);
+        assert_eq!(
+            skipped_two_old.format_note().as_deref(),
+            Some("skipped 2 rows older than 800 days (first day 2024-09-24)")
+        );
+
+        // Future-only edge (today + 2 dropped, today + 1 kept).
+        let (kept_future, skipped_future) = filter_rows_for_window(
+            &[
+                make_row("2026-12-09", "chatgpt", 40, 4),
+                make_row("2026-12-10", "chatgpt", 50, 5),
+            ],
+            today,
+        );
+        assert_eq!(kept_future.len(), 1);
+        assert_eq!(kept_future[0].day, "2026-12-09");
+        assert_eq!(
+            skipped_future.format_note().as_deref(),
+            Some("skipped 1 row later than today+1 (last day 2026-12-10)")
+        );
+
+        // In-window only -> no skipped note.
+        let (kept_all, skipped_none) = filter_rows_for_window(
+            &[
+                make_row("2024-09-30", "chatgpt", 20, 2),
+                make_row("2026-12-09", "chatgpt", 40, 4),
+            ],
+            today,
+        );
+        assert_eq!(kept_all.len(), 2);
+        assert!(skipped_none.is_empty());
+        assert_eq!(skipped_none.format_note(), None);
+    }
+
+    #[test]
+    fn human_summary_keeps_full_export_totals_and_appends_skipped_note() {
+        let today = parse_iso_day("2026-12-08").unwrap();
+        let all_rows = vec![
+            make_row("2024-09-28", "claude", 100, 10), // today - 801 -> skipped
+            make_row("2024-09-29", "claude", 200, 20), // today - 800 -> skipped
+            make_row("2024-09-30", "claude", 300, 30), // today - 799 -> kept
+            make_row("2026-12-09", "claude", 400, 40), // today + 1   -> kept
+        ];
+        let (kept, skipped) = filter_rows_for_window(&all_rows, today);
+        assert_eq!(kept.len(), 2);
+
+        let summary = format_human_summary(&all_rows, &skipped);
+        // Per-app totals reflect ALL 4 rows found in the export (not only the 2 kept rows).
+        assert!(summary.contains("claude (2024-09-28 .. 2026-12-09)"));
+        assert!(summary.contains("1,000 tokens"));
+        assert!(summary.contains("100 tokens"));
+        assert!(summary.contains("4 (4 rows)"));
+        assert!(summary.contains("skipped 2 rows older than 800 days (first day 2024-09-28)"));
+    }
+
+    #[test]
+    fn json_and_push_drop_out_of_window_rows_and_log_skip_on_stderr() {
+        let today = parse_iso_day("2026-12-08").unwrap();
+        let export = json!([
+            {
+                "uuid": "c-old-1",
+                "created_at": "2024-09-28T12:00:00Z",
+                "chat_messages": [
+                    { "uuid": "m1", "sender": "human", "created_at": "2024-09-28T12:00:00Z", "text": "hello world" },
+                    { "uuid": "m2", "sender": "assistant", "created_at": "2024-09-28T12:00:05Z", "text": "hello world" }
+                ]
+            },
+            {
+                "uuid": "c-old-2",
+                "created_at": "2024-09-29T12:00:00Z",
+                "chat_messages": [
+                    { "uuid": "m3", "sender": "human", "created_at": "2024-09-29T12:00:00Z", "text": "hello world" },
+                    { "uuid": "m4", "sender": "assistant", "created_at": "2024-09-29T12:00:05Z", "text": "hello world" }
+                ]
+            },
+            {
+                "uuid": "c-edge-in-low",
+                "created_at": "2024-09-30T12:00:00Z",
+                "chat_messages": [
+                    { "uuid": "m5", "sender": "human", "created_at": "2024-09-30T12:00:00Z", "text": "hello world" },
+                    { "uuid": "m6", "sender": "assistant", "created_at": "2024-09-30T12:00:05Z", "text": "hello world" }
+                ]
+            },
+            {
+                "uuid": "c-edge-in-high",
+                "created_at": "2026-12-09T12:00:00Z",
+                "chat_messages": [
+                    { "uuid": "m7", "sender": "human", "created_at": "2026-12-09T12:00:00Z", "text": "hello world" },
+                    { "uuid": "m8", "sender": "assistant", "created_at": "2026-12-09T12:00:05Z", "text": "hello world" }
+                ]
+            }
+        ]);
+        let fixture = fs_fixture!({
+            "conversations.json": serde_json::to_string(&export).unwrap(),
+        });
+        let path = fixture.path("conversations.json");
+
+        // 1) Default human mode: full export totals + skipped note on stdout, empty stderr.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_io(
+            &ChatImportArgs {
+                path: path.clone(),
+                json: false,
+                push: false,
+                token: None,
+                endpoint: None,
+            },
+            today,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let stdout = String::from_utf8(out).unwrap();
+        let stderr = String::from_utf8(err).unwrap();
+        assert!(stdout.contains("claude (2024-09-28 .. 2026-12-09)"));
+        assert!(stdout.contains("4 (4 rows)"));
+        assert!(stdout.contains("skipped 2 rows older than 800 days (first day 2024-09-28)"));
+        assert!(stderr.is_empty());
+
+        // 2) --json mode: filtered payload on stdout, skipped line on stderr.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_io(
+            &ChatImportArgs {
+                path: path.clone(),
+                json: true,
+                push: false,
+                token: None,
+                endpoint: None,
+            },
+            today,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let payload: ChatUsagePayload = serde_json::from_slice(&out).unwrap();
+        let json_days: Vec<&str> = payload.rows.iter().map(|r| r.day.as_str()).collect();
+        assert_eq!(json_days, vec!["2024-09-30", "2026-12-09"]);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "skipped 2 rows older than 800 days (first day 2024-09-28)\n"
+        );
+
+        // 3) --push (human mode): filtered payload POSTed, skipped line on stderr, full summary on stdout.
+        let spawn_capture_server = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let captured = Arc::new(Mutex::new(String::new()));
+            let captured_server = Arc::clone(&captured);
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap();
+                *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = r#"{"ok":true,"stored":2}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            });
+            (format!("http://{addr}/api/usage/chat"), captured, handle)
+        };
+
+        let (endpoint, captured, server) = spawn_capture_server();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_io(
+            &ChatImportArgs {
+                path: path.clone(),
+                json: false,
+                push: true,
+                token: Some("test-tok".to_string()),
+                endpoint: Some(endpoint),
+            },
+            today,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        let req = captured.lock().unwrap().clone();
+        let (_, json_body) = req.split_once("\r\n\r\n").unwrap();
+        let pushed: ChatUsagePayload = serde_json::from_str(json_body).unwrap();
+        let pushed_days: Vec<&str> = pushed.rows.iter().map(|r| r.day.as_str()).collect();
+        assert_eq!(pushed_days, vec!["2024-09-30", "2026-12-09"]);
+
+        let stdout = String::from_utf8(out).unwrap();
+        let stderr = String::from_utf8(err).unwrap();
+        assert_eq!(
+            stderr,
+            "skipped 2 rows older than 800 days (first day 2024-09-28)\n"
+        );
+        assert!(stdout.contains("claude (2024-09-28 .. 2026-12-09)"));
+        assert!(stdout.contains("4 (4 rows)"));
+        assert!(stdout.contains("skipped 2 rows older than 800 days (first day 2024-09-28)"));
+        assert!(stdout.contains("Pushed 2 rows in 1 batch"));
+
+        // 4) --push --json: filtered payload POSTed and on stdout; skipped line emitted ONCE on stderr.
+        let (endpoint, captured, server) = spawn_capture_server();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_io(
+            &ChatImportArgs {
+                path,
+                json: true,
+                push: true,
+                token: Some("test-tok".to_string()),
+                endpoint: Some(endpoint),
+            },
+            today,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        let req = captured.lock().unwrap().clone();
+        let (_, json_body) = req.split_once("\r\n\r\n").unwrap();
+        let pushed: ChatUsagePayload = serde_json::from_str(json_body).unwrap();
+        let stdout_payload: ChatUsagePayload = serde_json::from_slice(&out).unwrap();
+        assert_eq!(pushed, stdout_payload);
+        assert_eq!(pushed.rows.len(), 2);
+
+        let stderr = String::from_utf8(err).unwrap();
+        let skip_lines: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("skipped "))
+            .collect();
+        assert_eq!(
+            skip_lines,
+            vec!["skipped 2 rows older than 800 days (first day 2024-09-28)"]
+        );
+        assert!(stderr.contains("Pushed 2 rows in 1 batch"));
     }
 }
