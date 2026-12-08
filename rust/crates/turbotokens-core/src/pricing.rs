@@ -2698,7 +2698,14 @@ mod tests {
 
     #[test]
     fn gpt_5_6_alias_resolves_to_sol_across_pricing_metadata() {
-        let pricing = PricingMap::load_embedded();
+        let mut pricing = PricingMap::load_embedded();
+        // Upstream LiteLLM later published a distinct `gpt-5.6` entry; remove
+        // any direct `gpt-5.6` keys so this test exercises the static alias.
+        pricing.entries.remove("gpt-5.6");
+        pricing.entries.remove("openai/gpt-5.6");
+        pricing.context_limits.remove("gpt-5.6");
+        pricing.context_limits.remove("openai/gpt-5.6");
+        pricing.clear_find_cache();
         let alias = pricing.find("gpt-5.6").unwrap();
         let sol = pricing.find("gpt-5.6-sol").unwrap();
 
@@ -3321,6 +3328,13 @@ mod tests {
         #[test]
         fn exact_override_wins_over_gpt_5_6_alias() {
             let mut pricing = PricingMap::load_embedded();
+            // Exercise override merging against the `gpt-5.6` -> `gpt-5.6-sol`
+            // alias even when upstream LiteLLM carries a direct `gpt-5.6` row.
+            pricing.entries.remove("gpt-5.6");
+            pricing.entries.remove("openai/gpt-5.6");
+            pricing.context_limits.remove("gpt-5.6");
+            pricing.context_limits.remove("openai/gpt-5.6");
+            pricing.clear_find_cache();
             let sol = pricing.find("gpt-5.6-sol").unwrap();
             let overrides = build_overrides("gpt-5.6", |o| {
                 o.input_cost_per_token = Some(42e-6);
