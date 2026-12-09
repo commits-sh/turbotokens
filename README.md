@@ -32,7 +32,7 @@ Turbo Tokens is part of [commits.sh](https://commits.sh/turbotokens), the live b
 
 Choose your platform. Native downloads are available for **Apple Silicon / ARM64 and Intel / AMD x64**.
 
-**Release status:** Native downloads and Homebrew install **v1.1.6**. npm currently installs **v1.1.2** while its package update awaits publication. Use the native Windows ZIP for the latest fixes.
+**Release status:** Native downloads and Homebrew install **v1.2.1**. npm currently installs **v1.1.5** while its package update awaits publication (`v1.2.1` wrapper is prepared in `npm/`). Use the native Windows ZIP for the latest releases.
 
 ### macOS
 
@@ -46,7 +46,7 @@ For a standalone install, follow the [macOS instructions](docs/installation.md#m
 
 ### Windows
 
-For **v1.1.6**, download the [Windows x64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) or [Windows ARM64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip). Extract it, open PowerShell in that folder, and run:
+For **v1.2.1**, download the [Windows x64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) or [Windows ARM64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip). Extract it, open PowerShell in that folder, and run:
 
 ```powershell
 .\turbotokens.exe doctor
@@ -55,7 +55,7 @@ For **v1.1.6**, download the [Windows x64 ZIP](https://github.com/commits-sh/tur
 
 The [Windows guide](docs/installation.md#windows) explains checksums, PATH, and WSL. No Node.js runtime is needed.
 
-With Node.js installed, npm currently provides **v1.1.2**. Run this in PowerShell or Command Prompt:
+With Node.js installed, npm currently provides **v1.1.5**. Run this in PowerShell or Command Prompt:
 
 ```powershell
 npm install -g turbotokens
@@ -76,7 +76,7 @@ The installer selects x64 or ARM64 and prints the install location. If it uses `
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The v1.1.6 Linux downloads are static builds tested on Ubuntu 22.04, Debian 12, and Alpine 3.22. See [Linux instructions](docs/installation.md#linux) for distro compatibility, persistent PATH setup, and pinned releases. No Node.js runtime is needed.
+The v1.2.1 Linux downloads are static builds tested on Ubuntu 22.04, Debian 12, and Alpine 3.22. See [Linux instructions](docs/installation.md#linux) for distro compatibility, persistent PATH setup, and pinned releases. No Node.js runtime is needed.
 
 ### Run your first report
 
@@ -123,6 +123,7 @@ The [migration guide](docs/migrating-from-ccusage.md) includes command mappings,
 | Which Claude project accounts for the spend | `turbotokens claude daily --instances` |
 | Usage by session | `turbotokens codex session` |
 | Monthly trends | `turbotokens monthly --since 20260101` |
+| Subscription quota pools | `turbotokens limits` |
 | Current Claude billing block | `turbotokens blocks --active` |
 | Each agent's share, as JSON | `turbotokens daily --json --by-agent` |
 
@@ -141,7 +142,7 @@ Filter by date, project, or timezone where the source supports it. Run `turbotok
 | [pi-agent](rust/adapters/pi) · `pi` | [Antigravity](rust/adapters/antigravity) · `antigravity` | [ZCode](rust/adapters/zcode) · `zcode` |
 | [Muse](rust/adapters/muse) · `muse` | | |
 
-Agent formats differ. Available model, project, cache, and session details depend on what each agent records. Live mode currently supports Claude Code, Codex, and Grok Build. [Adapter notes →](rust/adapters/README.md)
+Agent formats differ. Available model, project, cache, and session details depend on what each agent records. Live mode supports Claude Code, Codex, Grok Build, Antigravity (`agy`), and Gemini CLI (`gemini`). [Adapter notes →](rust/adapters/README.md)
 
 </details>
 
@@ -149,12 +150,14 @@ Agent formats differ. Available model, project, cache, and session details depen
 
 ## Live dashboard
 
-Grok live mode and `stream` require **v1.1.3 or newer**. Check the [release status](#install) before installing.
+Grok live mode and `stream` require **v1.1.3 or newer**; Antigravity and Gemini CLI live/limits/statusline require **v1.2.0+** (`v1.2.1+` for `gemini weekly`/`limits`, `antigravity statusline`, and capacity estimates). Check the [release status](#install) before installing.
 
 ```sh
 turbotokens live                    # Claude Code
 turbotokens live --agent codex
 turbotokens live --agent grok
+turbotokens live --agent antigravity
+turbotokens live --agent gemini
 ```
 
 <img src="assets/live-demo.gif?v=28ea241e0f51" alt="The turbotokens terminal dashboard updating token counts, estimated cost, burn rate, and active sessions as synthetic usage records arrive." width="100%">
@@ -169,7 +172,7 @@ turbotokens live --alert-cost 25              # Notify at $25 estimated spend
 turbotokens live --serve 127.0.0.1:9090        # Local Prometheus endpoint
 ```
 
-Budget alerts can call a webhook; they do not stop the coding agent. See [live options and payloads](docs/usage.md#live-mode), or add `turbotokens statusline` to your [Claude Code status line](docs/usage.md#claude-code-status-line).
+Budget alerts can call a webhook; they do not stop the coding agent. See [live options and payloads](docs/usage.md#live-mode), or add `turbotokens statusline` / `turbotokens antigravity statusline` to your [Claude Code or Antigravity status line](docs/usage.md#claude-code-and-antigravity-status-line).
 
 <a id="your-usage-worth-sharing"></a>
 

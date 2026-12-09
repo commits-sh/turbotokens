@@ -1,8 +1,8 @@
 <p align="center"><img src="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/hero.svg" alt="turbotokens: Know what your coding agents spend." width="100%"></p>
 
-**Fast usage reports, a live dashboard, and shareable stats for 18 AI coding agents.** Read the logs already on your machine, including Claude Code, Codex, OpenCode, Gemini, and more. No account or API key needed for local reports.
+**Fast usage reports, a live dashboard, and shareable stats for 19 AI coding agents.** Read the logs already on your machine, including Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, and more. No account or API key needed for local reports.
 
-If turbotokens helps you, [star the repo on GitHub](https://github.com/commits-sh/turbotokens) — it helps other developers find it.
+If turbotokens helps you, [star the repo on GitHub](https://github.com/commits-sh/turbotokens) so more developers find it.
 
 ## Install
 
@@ -29,13 +29,16 @@ turbotokens codex session                   # Codex usage by session
 turbotokens daily --json                    # Structured output
 turbotokens live --agent grok               # Follow Grok Build while it works
 turbotokens live --agent codex              # Follow Codex while it works
-turbotokens stream                         # JSON token events, one object per line
+turbotokens live --agent antigravity        # Follow Antigravity while it works
+turbotokens live --agent gemini             # Follow Gemini CLI while it works
+turbotokens limits                          # Subscription 5h/weekly quota windows
+turbotokens stream                          # JSON token events, one object per line
 turbotokens heatmap --svg heatmap.svg       # Contribution graph
 turbotokens wrapped --year 2026 --svg wrapped.svg
 turbotokens doctor                         # Data discovery and diagnostics
 ```
 
-Grok live mode and `stream` require **v1.1.3 or newer**. Check `turbotokens --version` after installing.
+Grok live mode and `stream` require **v1.1.3 or newer**; Antigravity and Gemini CLI live/limits/statusline require **v1.2.0+** (`v1.2.1+` for `gemini limits` and Antigravity capacity estimates). Check `turbotokens --version` after installing.
 
 Live mode also supports budget webhooks, JSON events, and Prometheus metrics. See the [full usage guide](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md).
 
