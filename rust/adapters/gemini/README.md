@@ -15,11 +15,18 @@ Anything that is not specific to this source belongs in `turbotokens-core` or
 
 ## Data source
 
-- `${GEMINI_DATA_DIR:-~/.gemini}/tmp/**/chats/*.{json,jsonl}`
+- `${GEMINI_DATA_DIR}` comma-separated session directories, or
+- `${GEMINI_CLI_HOME}/.gemini/tmp` (falling back to `${GEMINI_CLI_HOME}/tmp`), plus `~/.gemini/tmp/**/chats/*.{json,jsonl}`
 
 Reads plain files through `turbotokens-adapter-common`, which handles walking, size-balanced
-chunking, and ordered parallel reads. Antigravity SQLite data is owned by the
-standalone `turbotokens-adapter-antigravity` source.
+chunking, and ordered parallel reads. Reference pricing for `gemini-3.8-flash` switches from
+$0.75/$3.75 per 1M input/output through December 31, 2026 UTC to $1.50/$7.50 starting
+January 1, 2027 at 00:00:00 UTC. Antigravity SQLite data is owned by the standalone
+`turbotokens-adapter-antigravity` source.
+
+With Turbo Tokens 1.2.1+, `turbotokens gemini` also supports `weekly` (Monday week start)
+and `limits` (`retrieveUserQuota` with OAuth refresh and `Antigravity` window fallback),
+alongside live `turbotokens live --agent gemini` / `turbotokens stream --agent gemini`.
 
 ## Public surface
 

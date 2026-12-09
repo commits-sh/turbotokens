@@ -17,13 +17,16 @@ Anything that is not specific to this source belongs in `turbotokens-core` or
 
 ## Data source
 
-The adapter reads `.db` files below these default roots:
+The adapter reads `.db` files (and guarded single-model `transcript.jsonl`
+histories) below these default roots:
 
-- `~/.gemini/antigravity/conversations/`
-- `~/.gemini/antigravity-cli/conversations/`
-- `~/.gemini/antigravity-ide/conversations/`
-- `~/.gemini/antigravity-backup/conversations/`
-- `~/.config/antigravity/conversations/`
+- `~/.gemini/antigravity/`
+- `~/.gemini/antigravity-cli/`
+- `~/.gemini/antigravity-ide/`
+- `~/.gemini/antigravity-backup/`
+- `~/.config/antigravity/`
+- `~/.antigravity/`
+- `~/Library/Application Support/Antigravity/` (with `conversations/` or `brain/`)
 
 `ANTIGRAVITY_DATA_DIR` accepts one or more comma-separated data roots. Each
 root may contain a `conversations/` child or be the conversation directory
@@ -36,11 +39,18 @@ are reported instead of becoming empty or partial reports.
 Usage records report input, total output, cache creation, cache read,
 reasoning, and visible output tokens. Reasoning is carried as an extra
 total-token bucket and priced at the model's output rate. Models come from the
-recorded model label or the numeric model id, normalized to LiteLLM-style
-names; Google provider records also try the `google/`, `gemini/`,
-`vertex_ai/`, and `openrouter/google/` pricing prefixes. Retries and duplicate
+recorded model label or dynamic per-DB `model_id` resolution, normalized to
+LiteLLM-style names; Google provider records also try the `google/`, `gemini/`,
+`vertex_ai/`, and `openrouter/google/` pricing prefixes. Reference pricing for
+`gemini-3.8-flash` switches from $0.75/$3.75 per 1M input/output to
+$1.50/$7.50 starting January 1, 2027 at 00:00:00 UTC. Retries and duplicate
 copies of the same conversation are deduplicated by response, provider, and
 message identities, keeping the max token counts.
+
+With Turbo Tokens 1.2.0+, `--agent antigravity` (`agy`) supports `live`,
+`stream`, and `turbotokens antigravity limits`; 1.2.1+ adds `turbotokens
+antigravity statusline` and `estimatedRemainingTokens` /
+`estimatedRemainingCostUsd` capacity estimates on active quota windows.
 
 ## Public surface
 
