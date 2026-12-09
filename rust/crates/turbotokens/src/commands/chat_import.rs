@@ -7,8 +7,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    env, fmt, fs,
-    io,
+    env, fmt, fs, io,
     path::Path,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -114,6 +113,7 @@ impl SkippedRows {
         self.older_count + self.future_count + self.invalid_count
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.total() == 0
     }
@@ -511,6 +511,7 @@ fn zip_unsupported_message(path: &Path) -> String {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn parse_export_json(text: &str) -> Result<Vec<ChatLedgerRow>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut deserializer = serde_json::Deserializer::from_str(text);
@@ -787,14 +788,13 @@ fn normalize_image_identity(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let stripped =
-        if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "file-service://") {
-            rest.trim_matches('/')
-        } else if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "sediment://") {
-            rest.trim_matches('/')
-        } else {
-            trimmed
-        };
+    let stripped = if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "file-service://") {
+        rest.trim_matches('/')
+    } else if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "sediment://") {
+        rest.trim_matches('/')
+    } else {
+        trimmed
+    };
     if stripped.is_empty() {
         None
     } else {
@@ -1644,8 +1644,7 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                         let output_tokens =
                             content.thoughts_tokens.saturating_add(content.text_tokens);
                         if matches!(role, Some("assistant")) && output_tokens > 0 {
-                            let context_tokens =
-                                output_tokens.saturating_add(meta.att_text_tokens);
+                            let context_tokens = output_tokens.saturating_add(meta.att_text_tokens);
                             (
                                 ChatGptNodeKind::AssistantThoughts,
                                 output_tokens,
@@ -1912,10 +1911,16 @@ impl<'de> Deserialize<'de> for LossyChatGptMetadata {
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "model_slug" => {
-                            meta.model_slug = map.next_value::<LossyOptString>()?.0;
+                            meta.model_slug = map
+                                .next_value::<LossyOptString>()?
+                                .0
+                                .filter(|s| !s.trim().is_empty());
                         }
                         "default_model_slug" => {
-                            meta.default_model_slug = map.next_value::<LossyOptString>()?.0;
+                            meta.default_model_slug = map
+                                .next_value::<LossyOptString>()?
+                                .0
+                                .filter(|s| !s.trim().is_empty());
                         }
                         "is_visually_hidden_from_conversation" => {
                             meta.is_visually_hidden_from_conversation =
@@ -2673,7 +2678,10 @@ fn process_chatgpt_conversation(
                 let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
                     continue;
                 };
-                let model = normalize_model(node.model.as_deref().or(conv_default_model));
+                let model = normalize_model(
+                    non_empty_model(node.model.as_deref())
+                        .or_else(|| non_empty_model(conv_default_model)),
+                );
                 let key = (day.to_string(), "chatgpt", model);
                 buckets
                     .entry(key)
@@ -2718,9 +2726,14 @@ fn process_chatgpt_conversation(
                 };
 
                 let input = turn_input_start
-                    .map(|start| chatgpt_chain_total(start, &turn_visited, &nodes, &mut chain_total))
+                    .map(|start| {
+                        chatgpt_chain_total(start, &turn_visited, &nodes, &mut chain_total)
+                    })
                     .unwrap_or(0);
-                let model = normalize_model(node.model.as_deref().or(conv_default_model));
+                let model = normalize_model(
+                    non_empty_model(node.model.as_deref())
+                        .or_else(|| non_empty_model(conv_default_model)),
+                );
                 let key = (day.to_string(), "chatgpt", model);
                 buckets
                     .entry(key)
@@ -2921,7 +2934,10 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                             updated_at = map.next_value::<LossyUtcDay>()?.0;
                         }
                         "model" => {
-                            model = map.next_value::<LossyOptString>()?.0;
+                            model = map
+                                .next_value::<LossyOptString>()?
+                                .0
+                                .filter(|s| !s.trim().is_empty());
                         }
                         "text" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
@@ -3087,9 +3103,8 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
                             None => true,
                         };
                         if is_new_image {
-                            out.running_step_context = out
-                                .running_step_context
-                                .saturating_add(IMAGE_INPUT_TOKENS);
+                            out.running_step_context =
+                                out.running_step_context.saturating_add(IMAGE_INPUT_TOKENS);
                         }
                         out.images.push(img);
                     }
@@ -3802,7 +3817,9 @@ fn process_claude_conversation(
             .saturating_add(1)
             .saturating_mul(ancestor_input)
             .saturating_add(msg.step_prefix_sum_total);
-        let model = normalize_model(msg.model.as_deref().or(conv_model));
+        let model = normalize_model(
+            non_empty_model(msg.model.as_deref()).or_else(|| non_empty_model(conv_model)),
+        );
         let key = (day.to_string(), "claude", model);
         buckets
             .entry(key)
@@ -3869,6 +3886,10 @@ fn estimate_tool_input_tokens(input: &Value) -> u64 {
 // ---------------------------------------------------------------------------
 // Normalization & UTC date parsing
 // ---------------------------------------------------------------------------
+
+fn non_empty_model(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
 
 fn normalize_model(raw: Option<&str>) -> String {
     let Some(raw) = raw else {
@@ -6648,7 +6669,10 @@ mod tests {
             fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
                 if !self.injected_eintr && self.pos == 1 {
                     self.injected_eintr = true;
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "simulated eintr"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "simulated eintr",
+                    ));
                 }
                 if self.pos >= self.bytes.len() || out.is_empty() {
                     return Ok(0);
@@ -7426,6 +7450,153 @@ mod tests {
                 messages: 2,
                 conversations: 1,
             }]
+        );
+    }
+
+    #[test]
+    fn empty_message_model_falls_back_to_conversation_default_before_normalization() {
+        let ts = 1_796_688_000.0_f64;
+        let chatgpt = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "GPT-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello"] }
+                        }
+                    },
+                    "t1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": [{ "content": "abcd" }]
+                            },
+                            "metadata": { "model_slug": "" }
+                        }
+                    },
+                    "a1": {
+                        "parent": "t1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] },
+                            "metadata": { "model_slug": "", "default_model_slug": "   " }
+                        }
+                    },
+                    "a2": {
+                        "parent": "a1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] },
+                            "metadata": { "model_slug": "   " }
+                        }
+                    },
+                    "a3": {
+                        "parent": "a2",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] },
+                            "metadata": { "model_slug": "bad model/name" }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let chatgpt_rows = parse_export_value(&chatgpt).unwrap();
+        assert_eq!(
+            chatgpt_rows,
+            vec![
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "chatgpt".to_string(),
+                    model: "gpt-5".to_string(),
+                    input: 6,
+                    output: 3,
+                    messages: 2,
+                    conversations: 1,
+                },
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "chatgpt".to_string(),
+                    model: "unknown".to_string(),
+                    input: 5,
+                    output: 1,
+                    messages: 1,
+                    conversations: 1,
+                },
+            ]
+        );
+
+        let claude = json!([
+            {
+                "uuid": "conv-empty-model",
+                "created_at": "2026-12-08T10:00:00Z",
+                "model": "Claude-Opus-4-5",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello"
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "model": "",
+                        "text": "abcd"
+                    },
+                    {
+                        "uuid": "a2",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:02Z",
+                        "model": "   ",
+                        "text": "abcd"
+                    },
+                    {
+                        "uuid": "a3",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:03Z",
+                        "model": "bad model/name",
+                        "text": "abcd"
+                    }
+                ]
+            }
+        ]);
+
+        let claude_rows = parse_export_value(&claude).unwrap();
+        assert_eq!(
+            claude_rows,
+            vec![
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "claude".to_string(),
+                    model: "claude-opus-4-5".to_string(),
+                    input: 5,
+                    output: 2,
+                    messages: 2,
+                    conversations: 1,
+                },
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "claude".to_string(),
+                    model: "unknown".to_string(),
+                    input: 4,
+                    output: 1,
+                    messages: 1,
+                    conversations: 1,
+                },
+            ]
         );
     }
 }

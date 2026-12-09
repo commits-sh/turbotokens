@@ -127,7 +127,10 @@ impl Cli {
             )?),
         };
         if let Some(extra) = parser.next() {
-            return Err(format!("Unexpected argument '{extra}'"));
+            return Err(format!(
+                "Unexpected argument '{}'",
+                redact_secret_arg(&extra)
+            ));
         }
         if let Some(message) = last_option_error(command.as_ref(), &shared) {
             return Err(message);
@@ -915,6 +918,18 @@ fn parse_import_command(parser: &mut ArgParser, mut shared: SharedArgs) -> Resul
     Ok(Command::Import(ImportArgs { shared, file }))
 }
 
+fn redact_secret_arg(arg: &str) -> String {
+    if let Some((name, _)) = arg.split_once('=') {
+        if name == "--token" {
+            return "--token=<redacted>".to_string();
+        }
+        if name.starts_with('-') {
+            return name.to_string();
+        }
+    }
+    arg.to_string()
+}
+
 fn parse_chat_command(parser: &mut ArgParser, shared: SharedArgs) -> Result<Command, String> {
     let Some(subcommand) = parser.peek() else {
         return Err(
@@ -927,8 +942,11 @@ fn parse_chat_command(parser: &mut ArgParser, shared: SharedArgs) -> Result<Comm
             parser.next();
             parse_chat_import_command(parser, shared)
         }
-        other if !other.starts_with('-') => Err(format!("Unknown chat command '{other}'")),
-        flag => Err(format!("Unknown chat option '{flag}'")),
+        other if !other.starts_with('-') => Err(format!(
+            "Unknown chat command '{}'",
+            redact_secret_arg(other)
+        )),
+        flag => Err(format!("Unknown chat option '{}'", redact_secret_arg(flag))),
     }
 }
 
@@ -945,7 +963,12 @@ fn parse_chat_import_command(
     while let Some(arg) = parser.peek() {
         if !arg.starts_with('-') {
             if path.is_some() {
-                return Err(format!("Unexpected argument '{arg}'"));
+                let display = if token.as_deref() == Some(arg) {
+                    "<redacted>".to_string()
+                } else {
+                    redact_secret_arg(arg)
+                };
+                return Err(format!("Unexpected argument '{display}'"));
             }
             path = parser.next().map(PathBuf::from);
             continue;

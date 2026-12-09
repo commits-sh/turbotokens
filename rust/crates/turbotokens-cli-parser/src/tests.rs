@@ -1774,3 +1774,55 @@ fn chat_import_validates_arguments_and_renders_help() {
     assert!(import_help.contains("--push"));
     assert!(import_help.contains("--endpoint"));
 }
+
+#[test]
+fn chat_command_errors_never_leak_token_values() {
+    let secret = "super-secret-device-token-xyz";
+    let inline_token = format!("--token={secret}");
+    let inline_bogus = format!("--bogus={secret}");
+    let cases: &[&[&str]] = &[
+        &["turbotokens", "chat", &inline_token],
+        &["turbotokens", "chat", &inline_token, "import", "a.json"],
+        &["turbotokens", "chat", "--token", secret, "import", "a.json"],
+        &["turbotokens", &inline_token, "chat", "import", "a.json"],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            &inline_token,
+            "b.json",
+        ],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            "--token",
+            secret,
+            secret,
+        ],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            &inline_token,
+            "--bogus",
+        ],
+        &["turbotokens", "chat", &inline_bogus],
+    ];
+
+    for args in cases {
+        let err = parse_error(args);
+        assert!(
+            !err.contains(secret),
+            "error for {args:?} leaked secret: {err}"
+        );
+    }
+
+    assert_eq!(
+        parse_error(&["turbotokens", "chat", &inline_token]),
+        "Unknown chat option '--token=<redacted>'"
+    );
+}
