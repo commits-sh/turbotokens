@@ -1,5 +1,5 @@
-//! `turbotokens chat import` — estimate token usage from ChatGPT and Claude
-//! data exports (`conversations.json`) and optionally push ledger rows to
+//! `turbotokens chat import` — estimate token usage from ChatGPT, Claude,
+//! DeepSeek, and Grok data exports and optionally push ledger rows to
 //! commits.sh (`POST /api/usage/chat`).
 //!
 //! No chat text, titles, or IDs ever leave the machine: output and uploads
@@ -426,7 +426,7 @@ fn load_export_file(path: &Path) -> Result<Vec<ChatLedgerRow>> {
     }
     if path.is_dir() {
         return Err(cli_error(format!(
-            "'{}' is a directory; pass the path to conversations.json",
+            "'{}' is a directory; pass the path to conversations.json or prod-grok-backend.json",
             path.display()
         )));
     }
@@ -506,7 +506,7 @@ fn looks_like_zip_bytes(bytes: &[u8]) -> bool {
 
 fn zip_unsupported_message(path: &Path) -> String {
     format!(
-        "Reading .zip archives directly is not supported ({}): no zip crate is linked in this build. Extract conversations.json from the export archive and pass its path instead.",
+        "Reading .zip archives directly is not supported ({}): no zip crate is linked in this build. Extract conversations.json (or prod-grok-backend.json for Grok) from the export archive and pass its path instead.",
         path.display()
     )
 }
@@ -538,7 +538,7 @@ fn parse_export_deserializer<'de, R>(
 where
     R: serde_json::de::Read<'de>,
 {
-    let buckets = map_export_de_result(deserializer.deserialize_seq(ExportStreamVisitor))?;
+    let buckets = map_export_de_result(deserializer.deserialize_any(ExportStreamVisitor))?;
     map_export_de_result(deserializer.end())?;
     Ok(buckets
         .into_iter()
@@ -571,7 +571,9 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
     type Value = BTreeMap<(String, &'static str, String), RowAcc>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON array of conversations (ChatGPT or Claude conversations.json)")
+        formatter.write_str(
+            "a JSON array of conversations (ChatGPT, Claude, or DeepSeek) or a Grok export object",
+        )
     }
 
     fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
@@ -584,30 +586,110 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
         // Stream one conversation at a time so peak memory is bounded by a single
         // conversation's lightweight node graph rather than the entire export file.
         while let Some(conv) = seq.next_element::<RawConversation>()? {
-            if let Some(mapping) = conv.mapping {
-                process_chatgpt_conversation(
-                    mapping,
-                    conv.default_model_slug.as_deref(),
-                    conv.create_time.or(conv.update_time),
-                    conv_idx,
-                    &mut buckets,
-                );
-            } else if let Some(chat_messages) = conv.chat_messages {
-                process_claude_conversation(
-                    chat_messages,
-                    conv.model.as_deref(),
-                    conv.created_at.or(conv.updated_at),
-                    conv_idx,
-                    &mut buckets,
-                );
-            } else {
-                return Err(de::Error::custom(
-                    "Unrecognized export format: expected ChatGPT conversations (with 'mapping') or Claude conversations (with 'chat_messages')",
-                ));
+            match conv.mapping {
+                Some(RawMapping::ChatGpt(mapping)) => {
+                    process_chatgpt_conversation(
+                        mapping,
+                        conv.default_model_slug.as_deref(),
+                        conv.create_time.or(conv.update_time),
+                        conv_idx,
+                        &mut buckets,
+                    );
+                }
+                Some(RawMapping::DeepSeek(mapping)) => {
+                    process_deepseek_conversation(
+                        mapping,
+                        conv.default_model_slug.as_deref().or(conv.model.as_deref()),
+                        conv.inserted_at.or(conv.updated_at).or(conv.create_time),
+                        conv_idx,
+                        &mut buckets,
+                    );
+                }
+                None => {
+                    if let Some(chat_messages) = conv.chat_messages {
+                        process_claude_conversation(
+                            chat_messages,
+                            conv.model.as_deref(),
+                            conv.created_at.or(conv.updated_at),
+                            conv_idx,
+                            &mut buckets,
+                        );
+                    } else if let Some(responses) = conv.grok_responses {
+                        process_grok_conversation(
+                            responses,
+                            conv.grok_meta_day.or(conv.create_time).or(conv.created_at),
+                            conv_idx,
+                            &mut buckets,
+                        );
+                    } else {
+                        return Err(de::Error::custom(
+                            "Unrecognized export format: expected ChatGPT or DeepSeek conversations (with 'mapping'), Claude conversations (with 'chat_messages'), or Grok conversations (with 'responses')",
+                        ));
+                    }
+                }
             }
             conv_idx += 1;
         }
 
+        Ok(buckets)
+    }
+
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        // Grok's official download (`prod-grok-backend.json`) is a top-level
+        // object: `{conversations, projects, tasks, media_posts}`.
+        let mut buckets: BTreeMap<(String, &'static str, String), RowAcc> = BTreeMap::new();
+        let mut conv_idx: usize = 0;
+        let mut saw_conversations = false;
+        let mut single_responses: Option<Vec<GrokNode>> = None;
+        let mut single_fallback_day: Option<String> = None;
+
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "conversations" => {
+                    saw_conversations = true;
+                    let conversations = map.next_value::<LossyGrokConversationList>()?.0;
+                    for conversation in conversations {
+                        process_grok_conversation(
+                            conversation.nodes,
+                            conversation.fallback_day,
+                            conv_idx,
+                            &mut buckets,
+                        );
+                        conv_idx += 1;
+                    }
+                }
+                "responses" => {
+                    single_responses = Some(map.next_value::<LossyGrokResponses>()?.0);
+                }
+                "create_time" | "created_at" | "createTime" if single_fallback_day.is_none() => {
+                    single_fallback_day = map.next_value::<LossyGrokDay>()?.0;
+                }
+                "create_time" | "created_at" | "createTime" => {
+                    let _ = map.next_value::<IgnoredAny>()?;
+                }
+                _ => {
+                    let _ = map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+
+        if let Some(responses) = single_responses {
+            if saw_conversations {
+                return Err(de::Error::custom(
+                    "Unrecognized export format: Grok export has both 'conversations' and top-level 'responses'",
+                ));
+            }
+            process_grok_conversation(responses, single_fallback_day, conv_idx, &mut buckets);
+            return Ok(buckets);
+        }
+        if !saw_conversations {
+            return Err(de::Error::custom(
+                "Unrecognized export format: expected a JSON array of conversations (ChatGPT, Claude, or DeepSeek) or a Grok export object (with 'conversations')",
+            ));
+        }
         Ok(buckets)
     }
 }
@@ -859,15 +941,23 @@ fn has_image_extension(name: &str) -> bool {
 // Streaming serde deserialization helpers (narrow typed structs, no DOM)
 // ---------------------------------------------------------------------------
 
+enum RawMapping {
+    ChatGpt(BTreeMap<String, ChatGptNode>),
+    DeepSeek(BTreeMap<String, DeepSeekNode>),
+}
+
 struct RawConversation {
-    mapping: Option<BTreeMap<String, ChatGptNode>>,
+    mapping: Option<RawMapping>,
     default_model_slug: Option<String>,
     create_time: Option<String>,
     update_time: Option<String>,
     chat_messages: Option<Vec<ClaudeMessageSummary>>,
     created_at: Option<String>,
     updated_at: Option<String>,
+    inserted_at: Option<String>,
     model: Option<String>,
+    grok_responses: Option<Vec<GrokNode>>,
+    grok_meta_day: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for RawConversation {
@@ -896,13 +986,16 @@ impl<'de> Deserialize<'de> for RawConversation {
                     chat_messages: None,
                     created_at: None,
                     updated_at: None,
+                    inserted_at: None,
                     model: None,
+                    grok_responses: None,
+                    grok_meta_day: None,
                 };
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "mapping" => {
-                            conv.mapping = map.next_value::<LossyChatGptMapping>()?.0;
+                            conv.mapping = map.next_value::<LossyUnifiedMapping>()?.0;
                         }
                         "default_model_slug" => {
                             conv.default_model_slug = map.next_value::<LossyOptString>()?.0;
@@ -922,8 +1015,17 @@ impl<'de> Deserialize<'de> for RawConversation {
                         "updated_at" => {
                             conv.updated_at = map.next_value::<LossyUtcDay>()?.0;
                         }
+                        "inserted_at" => {
+                            conv.inserted_at = map.next_value::<LossyUtcDay>()?.0;
+                        }
                         "model" => {
                             conv.model = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "responses" => {
+                            conv.grok_responses = Some(map.next_value::<LossyGrokResponses>()?.0);
+                        }
+                        "conversation" => {
+                            conv.grok_meta_day = map.next_value::<LossyGrokConversationMeta>()?.0;
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -1197,6 +1299,630 @@ impl<'de> Deserialize<'de> for LossyUtcDay {
             ) -> std::result::Result<Self::Value, A::Error> {
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
                 Ok(LossyUtcDay(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers for DeepSeek / Grok shapes
+// ---------------------------------------------------------------------------
+
+/// String identifier that also accepts JSON numbers (defensive: some exports
+/// write numeric node/response ids).
+struct LossyIdString(Option<String>);
+
+impl<'de> Deserialize<'de> for LossyIdString {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyIdString;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("string or numeric id")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let trimmed = v.trim();
+                Ok(LossyIdString(
+                    (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                ))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                let trimmed = v.trim();
+                Ok(LossyIdString(
+                    (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                ))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyIdString(Some(v.to_string())))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyIdString(Some(v.to_string())))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                if v.is_finite() && v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_992.0 {
+                    Ok(LossyIdString(Some(format!("{v:.0}"))))
+                } else {
+                    Ok(LossyIdString(None))
+                }
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyIdString(None))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyIdString(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyIdString(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyIdString(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LossyIdString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn grok_day_from_epoch_number(value: f64) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let magnitude = value.abs();
+    let seconds = if magnitude >= 1e17 {
+        value / 1e9
+    } else if magnitude >= 1e14 {
+        value / 1e6
+    } else if magnitude >= 1e11 {
+        value / 1e3
+    } else {
+        value
+    };
+    utc_day_from_unix_f64(seconds)
+}
+
+fn grok_sort_secs_from_epoch_number(value: f64) -> Option<i64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let magnitude = value.abs();
+    let seconds = if magnitude >= 1e17 {
+        value / 1e9
+    } else if magnitude >= 1e14 {
+        value / 1e6
+    } else if magnitude >= 1e11 {
+        value / 1e3
+    } else {
+        value
+    };
+    if !seconds.is_finite() {
+        return None;
+    }
+    let floored = seconds.floor();
+    if floored < i64::MIN as f64 || floored > i64::MAX as f64 {
+        return None;
+    }
+    Some(floored as i64)
+}
+
+fn grok_sort_secs_from_str(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(secs) = rfc3339_to_unix_secs(trimmed) {
+        return Some(secs);
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .and_then(grok_sort_secs_from_epoch_number)
+}
+
+#[derive(Default)]
+struct GrokTimestamp {
+    day: Option<String>,
+    sort_secs: Option<i64>,
+}
+
+struct LossyGrokTimestamp(GrokTimestamp);
+
+impl<'de> Deserialize<'de> for LossyGrokTimestamp {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokTimestamp;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok timestamp")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(LossyGrokTimestamp(GrokTimestamp::default()));
+                }
+                if let Some(day) = utc_day_from_rfc3339(trimmed) {
+                    return Ok(LossyGrokTimestamp(GrokTimestamp {
+                        day: Some(day),
+                        sort_secs: grok_sort_secs_from_str(trimmed),
+                    }));
+                }
+                let parsed = trimmed.parse::<f64>().ok();
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: parsed.and_then(grok_day_from_epoch_number),
+                    sort_secs: grok_sort_secs_from_str(trimmed),
+                }))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                self.visit_str(&v)
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v as f64),
+                    sort_secs: grok_sort_secs_from_epoch_number(v as f64),
+                }))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v as f64),
+                    sort_secs: grok_sort_secs_from_epoch_number(v as f64),
+                }))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v),
+                    sort_secs: grok_sort_secs_from_epoch_number(v),
+                }))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = GrokTimestamp::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "$date" => {
+                            let inner = map.next_value::<LossyGrokTimestamp>()?.0;
+                            if out.day.is_none() {
+                                out.day = inner.day;
+                            }
+                            if out.sort_secs.is_none() {
+                                out.sort_secs = inner.sort_secs;
+                            }
+                        }
+                        "$numberLong" | "$numberInt" | "$numberDouble" => {
+                            let raw = map.next_value::<Value>()?;
+                            let parsed = match &raw {
+                                Value::String(s) => s.trim().parse::<f64>().ok(),
+                                Value::Number(n) => n.as_f64(),
+                                _ => None,
+                            };
+                            if out.day.is_none() {
+                                out.day = parsed.and_then(grok_day_from_epoch_number);
+                            }
+                            if out.sort_secs.is_none() {
+                                out.sort_secs = parsed.and_then(grok_sort_secs_from_epoch_number);
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokTimestamp(out))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// UTC day from Grok timestamps: RFC 3339 strings, epoch seconds / ms / us,
+/// numeric strings, and MongoDB `{$date: {$numberLong: "<ms>"}}` objects.
+struct LossyGrokDay(Option<String>);
+
+impl<'de> Deserialize<'de> for LossyGrokDay {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokDay;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok timestamp")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(LossyGrokDay(None));
+                }
+                if let Some(day) = utc_day_from_rfc3339(trimmed) {
+                    return Ok(LossyGrokDay(Some(day)));
+                }
+                Ok(LossyGrokDay(
+                    trimmed
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(grok_day_from_epoch_number),
+                ))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                self.visit_str(&v)
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(grok_day_from_epoch_number(v as f64)))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(grok_day_from_epoch_number(v as f64)))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(grok_day_from_epoch_number(v)))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut day: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "$date" => {
+                            let inner = map.next_value::<LossyGrokDay>()?.0;
+                            if day.is_none() {
+                                day = inner;
+                            }
+                        }
+                        "$numberLong" | "$numberInt" | "$numberDouble" => {
+                            let raw = map.next_value::<Value>()?;
+                            let parsed = match &raw {
+                                Value::String(s) => s.trim().parse::<f64>().ok(),
+                                Value::Number(n) => n.as_f64(),
+                                _ => None,
+                            };
+                            if day.is_none() {
+                                day = parsed.and_then(grok_day_from_epoch_number);
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokDay(day))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(None))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokDay(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokDay(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn is_nested_text_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "text"
+            | "content"
+            | "message"
+            | "snippet"
+            | "title"
+            | "result"
+            | "results"
+            | "stdout"
+            | "stderr"
+            | "output"
+            | "thinking"
+            | "summary"
+            | "name"
+            | "input"
+            | "arguments"
+            | "parameters"
+            | "query"
+            | "value"
+    )
+}
+
+/// Estimates tokens from string leaves of a nested JSON value. Object string
+/// leaves count only under text-like keys, so ids, urls, and type tags in
+/// search/tool payloads are not billed as prose.
+fn estimate_nested_text_tokens(value: &Value) -> u64 {
+    match value {
+        Value::String(s) => estimate_tokens(s),
+        Value::Array(items) => items.iter().map(estimate_nested_text_tokens).sum(),
+        Value::Object(map) => {
+            let mut total: u64 = 0;
+            for (key, val) in map {
+                match val {
+                    Value::String(_) if is_nested_text_key(key) => {
+                        total = total.saturating_add(estimate_nested_text_tokens(val));
+                    }
+                    Value::Array(_) | Value::Object(_) => {
+                        total = total.saturating_add(estimate_nested_text_tokens(val));
+                    }
+                    _ => {}
+                }
+            }
+            total
+        }
+        _ => 0,
+    }
+}
+
+/// Token count for a field that may be a plain string or a nested
+/// string / array / object payload (fragments, thinking traces, cards).
+struct NestedTextTokens(u64);
+
+impl<'de> Deserialize<'de> for NestedTextTokens {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Ok(NestedTextTokens(estimate_nested_text_tokens(&value)))
+    }
+}
+
+#[derive(Default)]
+struct LossyExportFiles {
+    text_tokens: u64,
+    images: Vec<ImageRef>,
+    present: bool,
+}
+
+impl<'de> Deserialize<'de> for LossyExportFiles {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyExportFiles;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("export files array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = LossyExportFiles {
+                    present: true,
+                    ..Default::default()
+                };
+                while let Some(item) = seq.next_element::<LossyExportFileItem>()? {
+                    out.text_tokens = out.text_tokens.saturating_add(item.text_tokens);
+                    if let Some(img) = item.image {
+                        out.images.push(img);
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFiles::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LossyExportFiles::default())
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct LossyExportFileItem {
+    text_tokens: u64,
+    image: Option<ImageRef>,
+}
+
+impl<'de> Deserialize<'de> for LossyExportFileItem {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyExportFileItem;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("export file object")
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut extracted: Option<u64> = None;
+                let mut text: Option<u64> = None;
+                let mut is_image = false;
+                let mut img = ImageRef::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "extracted_content" => {
+                            let tok = map.next_value::<TokenizedOptStr>()?;
+                            if tok.present {
+                                extracted = Some(tok.tokens);
+                            }
+                        }
+                        "text" => {
+                            let tok = map.next_value::<TokenizedOptStr>()?;
+                            if tok.present {
+                                text = Some(tok.tokens);
+                            }
+                        }
+                        "mimeType" | "mime_type" | "file_type" | "content_type" | "mime" => {
+                            if let Some(mime) = map.next_value::<LossyOptString>()?.0
+                                && is_mime_image(&mime)
+                            {
+                                is_image = true;
+                            }
+                        }
+                        "file_kind" | "kind" => {
+                            if let Some(kind) = map.next_value::<LossyOptString>()?.0
+                                && kind.eq_ignore_ascii_case("image")
+                            {
+                                is_image = true;
+                            }
+                        }
+                        "name" | "file_name" | "filename" => {
+                            if let Some(name) = map.next_value::<LossyOptString>()?.0
+                                && has_image_extension(&name)
+                            {
+                                is_image = true;
+                            }
+                        }
+                        "file_uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_file_uuid(&v);
+                            }
+                        }
+                        "file_id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_file_id(&v);
+                            }
+                        }
+                        "uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyIdString>()?.0 {
+                                img.outer.set_id(&v);
+                            }
+                        }
+                        "asset_pointer" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_asset_pointer(&v);
+                            }
+                        }
+                        "content_hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_hash(&v);
+                            }
+                        }
+                        "url" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_url_or_data(&v);
+                            }
+                        }
+                        "image_url" => {
+                            if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
+                                img.outer.set_image_url_or_data(&v);
+                            }
+                        }
+                        "source" => {
+                            let src = map.next_value::<LossyImageSource>()?.0;
+                            img.set_source(src);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyExportFileItem {
+                    text_tokens: extracted.or(text).unwrap_or(0),
+                    image: is_image.then_some(img),
+                })
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyExportFileItem::default())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyExportFileItem::default())
             }
         }
         deserializer.deserialize_any(V)
@@ -1495,85 +2221,138 @@ impl ChatGptNode {
     }
 }
 
-struct LossyChatGptMapping(Option<BTreeMap<String, ChatGptNode>>);
+struct LossyUnifiedMapping(Option<RawMapping>);
 
-impl<'de> Deserialize<'de> for LossyChatGptMapping {
+impl<'de> Deserialize<'de> for LossyUnifiedMapping {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = LossyChatGptMapping;
+            type Value = LossyUnifiedMapping;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("ChatGPT mapping object")
+                f.write_str("ChatGPT or DeepSeek mapping object")
             }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut nodes = BTreeMap::new();
+                let mut temps: Vec<(String, UnifiedMappingNode)> = Vec::new();
+                let mut any_deepseek = false;
                 while let Some((node_id, node_opt)) =
-                    map.next_entry::<String, LossyChatGptNode>()?
+                    map.next_entry::<String, LossyUnifiedNode>()?
                 {
                     if let Some(node) = node_opt.0 {
-                        nodes.insert(node_id, node);
+                        any_deepseek |= node.is_deepseek;
+                        temps.push((node_id, node));
                     }
                 }
-                Ok(LossyChatGptMapping(Some(nodes)))
+                if any_deepseek {
+                    let mut nodes: BTreeMap<String, DeepSeekNode> = BTreeMap::new();
+                    for (node_id, node) in temps {
+                        nodes.insert(node_id, node.deepseek);
+                    }
+                    Ok(LossyUnifiedMapping(Some(RawMapping::DeepSeek(nodes))))
+                } else {
+                    let mut nodes: BTreeMap<String, ChatGptNode> = BTreeMap::new();
+                    for (node_id, node) in temps {
+                        nodes.insert(node_id, node.chatgpt);
+                    }
+                    Ok(LossyUnifiedMapping(Some(RawMapping::ChatGpt(nodes))))
+                }
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyChatGptMapping(None))
+                Ok(LossyUnifiedMapping(None))
             }
         }
         deserializer.deserialize_any(V)
     }
 }
 
-struct LossyChatGptNode(Option<ChatGptNode>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeepSeekNodeKind {
+    Assistant,
+    Context,
+    Ignored,
+}
 
-impl<'de> Deserialize<'de> for LossyChatGptNode {
+struct DeepSeekNode {
+    parent: Option<String>,
+    kind: DeepSeekNodeKind,
+    /// Tokens written by the model (`THINK` + `RESPONSE` fragments).
+    output_tokens: u64,
+    /// Text tokens contributed as context for subsequent turns on this branch.
+    context_tokens: u64,
+    /// Number of `SEARCH` fragments (`k`, giving `k + 1` inputs).
+    step_count: u64,
+    /// Sum of cumulative in-message context at each `SEARCH` boundary.
+    step_prefix_sum: u64,
+    image_count: u64,
+    day: Option<String>,
+    model: Option<String>,
+}
+
+impl DeepSeekNode {
+    fn ancestor_contribution(&self) -> u64 {
+        if self.kind == DeepSeekNodeKind::Ignored {
+            return 0;
+        }
+        self.context_tokens
+            .saturating_add(self.image_count.saturating_mul(IMAGE_INPUT_TOKENS))
+    }
+}
+
+struct UnifiedMappingNode {
+    chatgpt: ChatGptNode,
+    deepseek: DeepSeekNode,
+    is_deepseek: bool,
+}
+
+struct LossyUnifiedNode(Option<UnifiedMappingNode>);
+
+impl<'de> Deserialize<'de> for LossyUnifiedNode {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = LossyChatGptNode;
+            type Value = LossyUnifiedNode;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("ChatGPT mapping node object")
+                f.write_str("ChatGPT or DeepSeek mapping node object")
             }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut parent: Option<String> = None;
-                let mut message: Option<RawChatGptMessage> = None;
+                let mut message: Option<UnifiedMessage> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -1584,7 +2363,7 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                                 .filter(|s| !s.is_empty());
                         }
                         "message" => {
-                            message = map.next_value::<LossyChatGptMessage>()?.0;
+                            message = map.next_value::<LossyUnifiedMessage>()?.0;
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -1593,129 +2372,607 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                 }
 
                 let Some(msg) = message else {
-                    return Ok(LossyChatGptNode(Some(ChatGptNode {
-                        parent,
-                        kind: ChatGptNodeKind::Ignored,
-                        output_tokens: 0,
-                        context_tokens: 0,
-                        image_count: 0,
-                        day: None,
-                        model: None,
+                    return Ok(LossyUnifiedNode(Some(UnifiedMappingNode {
+                        chatgpt: ChatGptNode {
+                            parent: parent.clone(),
+                            kind: ChatGptNodeKind::Ignored,
+                            output_tokens: 0,
+                            context_tokens: 0,
+                            image_count: 0,
+                            day: None,
+                            model: None,
+                        },
+                        deepseek: DeepSeekNode {
+                            parent,
+                            kind: DeepSeekNodeKind::Ignored,
+                            output_tokens: 0,
+                            context_tokens: 0,
+                            step_count: 0,
+                            step_prefix_sum: 0,
+                            image_count: 0,
+                            day: None,
+                            model: None,
+                        },
+                        is_deepseek: false,
                     })));
                 };
 
-                let role = msg.author_role.as_deref();
-                let author_name = msg.author_name.as_deref();
-                let recipient = msg.recipient.as_deref();
-                let meta = msg.metadata.unwrap_or_default();
-                let content = msg.content.unwrap_or_default();
-
-                let hidden = meta.is_visually_hidden_from_conversation
-                    || meta.is_user_system_message
-                    || meta.is_hidden
-                    || matches!(role, Some("system" | "developer"))
-                    || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
-                    || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
-
-                let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none()
-                {
-                    (ChatGptNodeKind::Ignored, 0, 0, 0)
-                } else if matches!(role, Some("tool")) {
-                    // Non-hidden `role: "tool"` nodes (browsing/search/`tether_quote`/
-                    // `tether_browsing_display`/`sonic_webpage`/code execution results and any
-                    // other tool content) are always context for later assistant turns on their
-                    // branch; they are never output and never turns.
-                    let content_tokens = if content.text_tokens > 0 {
-                        content.text_tokens
-                    } else if content.snippet_tokens > 0 {
-                        content.snippet_tokens
-                    } else {
-                        content.raw_content_tokens
-                    };
-                    let context_tokens = content_tokens.saturating_add(meta.att_text_tokens);
-                    let images = count_message_images(&[&content.part_images, &meta.att_images]);
-                    (ChatGptNodeKind::Context, 0, context_tokens, images)
-                } else {
-                    let content_kind =
-                        classify_chatgpt_content_type(content.content_type.as_deref());
-                    if content_kind == ChatGptContentKind::Ignored {
-                        (ChatGptNodeKind::Ignored, 0, 0, 0)
-                    } else if content_kind == ChatGptContentKind::Thoughts {
-                        let output_tokens =
-                            content.thoughts_tokens.saturating_add(content.text_tokens);
-                        if matches!(role, Some("assistant")) && output_tokens > 0 {
-                            let context_tokens = output_tokens.saturating_add(meta.att_text_tokens);
-                            (
-                                ChatGptNodeKind::AssistantThoughts,
-                                output_tokens,
-                                context_tokens,
-                                0,
-                            )
-                        } else {
-                            (ChatGptNodeKind::Ignored, 0, 0, 0)
-                        }
-                    } else {
-                        let images =
-                            count_message_images(&[&content.part_images, &meta.att_images]);
-                        if matches!(role, Some("assistant")) {
-                            // Attachment text on assistant nodes is ancestor context only,
-                            // never model output.
-                            let output_tokens = content.text_tokens;
-                            let context_tokens =
-                                content.text_tokens.saturating_add(meta.att_text_tokens);
-                            let kind = if output_tokens > 0 || images > 0 {
-                                ChatGptNodeKind::AssistantReply
-                            } else if context_tokens > 0 {
-                                ChatGptNodeKind::Context
-                            } else {
-                                ChatGptNodeKind::Ignored
-                            };
-                            (kind, output_tokens, context_tokens, images)
-                        } else {
-                            let context_tokens =
-                                content.text_tokens.saturating_add(meta.att_text_tokens);
-                            (ChatGptNodeKind::Context, 0, context_tokens, images)
-                        }
-                    }
-                };
-
-                Ok(LossyChatGptNode(Some(ChatGptNode {
-                    parent,
-                    kind,
-                    output_tokens,
-                    context_tokens,
-                    image_count,
-                    day: msg.create_time.or(msg.update_time),
-                    model: meta.model_slug.or(meta.default_model_slug),
+                let is_deepseek = msg.is_deepseek_shape();
+                let deepseek = build_deepseek_node(parent.clone(), &msg);
+                let chatgpt = build_chatgpt_node(parent, msg.chatgpt);
+                Ok(LossyUnifiedNode(Some(UnifiedMappingNode {
+                    chatgpt,
+                    deepseek,
+                    is_deepseek,
                 })))
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyChatGptNode(None))
+                Ok(LossyUnifiedNode(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGptNode {
+    let role = msg.author_role.as_deref();
+    let author_name = msg.author_name.as_deref();
+    let recipient = msg.recipient.as_deref();
+    let meta = msg.metadata.unwrap_or_default();
+    let content = msg.content.unwrap_or_default();
+
+    let hidden = meta.is_visually_hidden_from_conversation
+        || meta.is_user_system_message
+        || meta.is_hidden
+        || matches!(role, Some("system" | "developer"))
+        || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
+        || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
+
+    let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none() {
+        (ChatGptNodeKind::Ignored, 0, 0, 0)
+    } else if matches!(role, Some("tool")) {
+        // Non-hidden `role: "tool"` nodes (browsing/search/`tether_quote`/
+        // `tether_browsing_display`/`sonic_webpage`/code execution results and any
+        // other tool content) are always context for later assistant turns on their
+        // branch; they are never output and never turns.
+        let content_tokens = if content.text_tokens > 0 {
+            content.text_tokens
+        } else if content.snippet_tokens > 0 {
+            content.snippet_tokens
+        } else {
+            content.raw_content_tokens
+        };
+        let context_tokens = content_tokens.saturating_add(meta.att_text_tokens);
+        let images = count_message_images(&[&content.part_images, &meta.att_images]);
+        (ChatGptNodeKind::Context, 0, context_tokens, images)
+    } else {
+        let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
+        if content_kind == ChatGptContentKind::Ignored {
+            (ChatGptNodeKind::Ignored, 0, 0, 0)
+        } else if content_kind == ChatGptContentKind::Thoughts {
+            let output_tokens = content.thoughts_tokens.saturating_add(content.text_tokens);
+            if matches!(role, Some("assistant")) && output_tokens > 0 {
+                let context_tokens = output_tokens.saturating_add(meta.att_text_tokens);
+                (
+                    ChatGptNodeKind::AssistantThoughts,
+                    output_tokens,
+                    context_tokens,
+                    0,
+                )
+            } else {
+                (ChatGptNodeKind::Ignored, 0, 0, 0)
+            }
+        } else {
+            let images = count_message_images(&[&content.part_images, &meta.att_images]);
+            if matches!(role, Some("assistant")) {
+                // Attachment text on assistant nodes is ancestor context only,
+                // never model output.
+                let output_tokens = content.text_tokens;
+                let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
+                let kind = if output_tokens > 0 || images > 0 {
+                    ChatGptNodeKind::AssistantReply
+                } else if context_tokens > 0 {
+                    ChatGptNodeKind::Context
+                } else {
+                    ChatGptNodeKind::Ignored
+                };
+                (kind, output_tokens, context_tokens, images)
+            } else {
+                let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
+                (ChatGptNodeKind::Context, 0, context_tokens, images)
+            }
+        }
+    };
+
+    ChatGptNode {
+        parent,
+        kind,
+        output_tokens,
+        context_tokens,
+        image_count,
+        day: msg.create_time.or(msg.update_time),
+        model: meta.model_slug.or(meta.default_model_slug),
+    }
+}
+
+fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeekNode {
+    let frag = &msg.frag_stats;
+    let role = msg
+        .explicit_role
+        .as_deref()
+        .map(|value| value.trim().to_ascii_lowercase());
+    let is_system = matches!(role.as_deref(), Some("system" | "developer"));
+    let explicit_assistant = matches!(
+        role.as_deref(),
+        Some("assistant" | "assist" | "ai" | "model" | "bot")
+    );
+    let explicit_user = matches!(role.as_deref(), Some("human" | "user"));
+    let is_assistant = if explicit_assistant || explicit_user || is_system {
+        explicit_assistant
+    } else {
+        frag.has_think || frag.has_response || frag.has_search
+    };
+    let image_count = count_message_images(&[msg.files_images.as_slice()]);
+    let fragment_context = frag
+        .request_tokens
+        .saturating_add(frag.think_tokens)
+        .saturating_add(frag.response_tokens)
+        .saturating_add(frag.search_tokens);
+    let context_tokens = fragment_context.saturating_add(msg.files_text_tokens);
+    let day = msg
+        .inserted_day
+        .clone()
+        .or_else(|| msg.chatgpt.create_time.clone())
+        .or_else(|| msg.chatgpt.update_time.clone());
+    if is_system {
+        return DeepSeekNode {
+            parent,
+            kind: DeepSeekNodeKind::Ignored,
+            output_tokens: 0,
+            context_tokens: 0,
+            step_count: 0,
+            step_prefix_sum: 0,
+            image_count: 0,
+            day,
+            model: msg.direct_model.clone(),
+        };
+    }
+    if is_assistant {
+        DeepSeekNode {
+            parent,
+            kind: DeepSeekNodeKind::Assistant,
+            output_tokens: frag.think_tokens.saturating_add(frag.response_tokens),
+            context_tokens,
+            step_count: frag.search_count,
+            step_prefix_sum: frag.step_prefix_sum,
+            image_count,
+            day,
+            model: msg.direct_model.clone(),
+        }
+    } else {
+        let kind = if context_tokens == 0 && image_count == 0 {
+            DeepSeekNodeKind::Ignored
+        } else {
+            DeepSeekNodeKind::Context
+        };
+        DeepSeekNode {
+            parent,
+            kind,
+            output_tokens: 0,
+            context_tokens,
+            step_count: 0,
+            step_prefix_sum: 0,
+            image_count,
+            day,
+            model: msg.direct_model.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeepSeekFragmentKind {
+    Request,
+    Think,
+    Response,
+    Search,
+    Unknown,
+}
+
+#[derive(Default)]
+struct DeepSeekFragmentStats {
+    request_tokens: u64,
+    think_tokens: u64,
+    response_tokens: u64,
+    search_tokens: u64,
+    has_request: bool,
+    has_think: bool,
+    has_response: bool,
+    has_search: bool,
+    search_count: u64,
+    step_prefix_sum: u64,
+}
+
+struct LossyDeepSeekFragments {
+    stats: DeepSeekFragmentStats,
+    present: bool,
+}
+
+impl<'de> Deserialize<'de> for LossyDeepSeekFragments {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyDeepSeekFragments;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("DeepSeek fragments array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut stats = DeepSeekFragmentStats::default();
+                let mut running: u64 = 0;
+                while let Some(fragment) = seq.next_element::<LossyDeepSeekFragment>()? {
+                    match fragment.kind {
+                        DeepSeekFragmentKind::Request => {
+                            stats.has_request = true;
+                            stats.request_tokens =
+                                stats.request_tokens.saturating_add(fragment.tokens);
+                            running = running.saturating_add(fragment.tokens);
+                        }
+                        DeepSeekFragmentKind::Think => {
+                            stats.has_think = true;
+                            stats.think_tokens = stats.think_tokens.saturating_add(fragment.tokens);
+                            running = running.saturating_add(fragment.tokens);
+                        }
+                        DeepSeekFragmentKind::Response => {
+                            stats.has_response = true;
+                            stats.response_tokens =
+                                stats.response_tokens.saturating_add(fragment.tokens);
+                            running = running.saturating_add(fragment.tokens);
+                        }
+                        DeepSeekFragmentKind::Search => {
+                            stats.has_search = true;
+                            stats.search_tokens =
+                                stats.search_tokens.saturating_add(fragment.tokens);
+                            running = running.saturating_add(fragment.tokens);
+                            stats.search_count = stats.search_count.saturating_add(1);
+                            stats.step_prefix_sum = stats.step_prefix_sum.saturating_add(running);
+                        }
+                        DeepSeekFragmentKind::Unknown => {}
+                    }
+                }
+                Ok(LossyDeepSeekFragments {
+                    stats,
+                    present: true,
+                })
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LossyDeepSeekFragments {
+                    stats: DeepSeekFragmentStats::default(),
+                    present: false,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LossyDeepSeekFragment {
+    kind: DeepSeekFragmentKind,
+    tokens: u64,
+}
+
+impl<'de> Deserialize<'de> for LossyDeepSeekFragment {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyDeepSeekFragment;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("DeepSeek fragment object")
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut kind = DeepSeekFragmentKind::Unknown;
+                let mut content_tokens: Option<u64> = None;
+                let mut text_tokens: Option<u64> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "type" => {
+                            let raw = map.next_value::<LossyOptString>()?.0;
+                            kind = match raw
+                                .as_deref()
+                                .map(|value| value.trim().to_ascii_lowercase())
+                                .as_deref()
+                            {
+                                Some("request") => DeepSeekFragmentKind::Request,
+                                Some("think") => DeepSeekFragmentKind::Think,
+                                Some("response") => DeepSeekFragmentKind::Response,
+                                Some("search") => DeepSeekFragmentKind::Search,
+                                _ => DeepSeekFragmentKind::Unknown,
+                            };
+                        }
+                        "content" => {
+                            content_tokens = Some(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        "text" => {
+                            text_tokens = Some(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyDeepSeekFragment {
+                    kind,
+                    tokens: content_tokens.or(text_tokens).unwrap_or(0),
+                })
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyDeepSeekFragment {
+                    kind: DeepSeekFragmentKind::Unknown,
+                    tokens: 0,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct UnifiedMessage {
+    chatgpt: RawChatGptMessage,
+    frag_stats: DeepSeekFragmentStats,
+    has_fragments: bool,
+    has_files: bool,
+    has_model_key: bool,
+    has_inserted_key: bool,
+    files_text_tokens: u64,
+    files_images: Vec<ImageRef>,
+    direct_model: Option<String>,
+    inserted_day: Option<String>,
+    explicit_role: Option<String>,
+}
+
+impl UnifiedMessage {
+    fn is_deepseek_shape(&self) -> bool {
+        self.has_fragments
+            || self.has_files
+            || self.has_model_key
+            || self.has_inserted_key
+            || self.explicit_role.is_some()
+    }
+}
+
+struct LossyUnifiedMessage(Option<UnifiedMessage>);
+
+impl<'de> Deserialize<'de> for LossyUnifiedMessage {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyUnifiedMessage;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("ChatGPT or DeepSeek message object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut msg = UnifiedMessage::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "author" => {
+                            let author = map.next_value::<LossyChatGptAuthor>()?;
+                            msg.chatgpt.author_role = author.role;
+                            msg.chatgpt.author_name = author.name;
+                        }
+                        "recipient" => {
+                            msg.chatgpt.recipient = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "create_time" => {
+                            msg.chatgpt.create_time = map.next_value::<LossyUtcDay>()?.0;
+                        }
+                        "update_time" => {
+                            msg.chatgpt.update_time = map.next_value::<LossyUtcDay>()?.0;
+                        }
+                        "content" => {
+                            msg.chatgpt.content = map.next_value::<LossyChatGptContent>()?.0;
+                        }
+                        "metadata" => {
+                            msg.chatgpt.metadata = map.next_value::<LossyChatGptMetadata>()?.0;
+                        }
+                        "fragments" => {
+                            let parsed = map.next_value::<LossyDeepSeekFragments>()?;
+                            msg.frag_stats = parsed.stats;
+                            msg.has_fragments = parsed.present;
+                        }
+                        "files" => {
+                            let parsed = map.next_value::<LossyExportFiles>()?;
+                            msg.files_text_tokens = parsed.text_tokens;
+                            msg.files_images = parsed.images;
+                            msg.has_files = parsed.present;
+                        }
+                        "model" => {
+                            msg.has_model_key = true;
+                            msg.direct_model = map
+                                .next_value::<LossyOptString>()?
+                                .0
+                                .filter(|value| !value.trim().is_empty());
+                        }
+                        "inserted_at" => {
+                            msg.has_inserted_key = true;
+                            msg.inserted_day = map.next_value::<LossyUtcDay>()?.0;
+                        }
+                        "role" => {
+                            msg.explicit_role = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "sender" if msg.explicit_role.is_none() => {
+                            msg.explicit_role = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "sender" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyUnifiedMessage(Some(msg)))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyUnifiedMessage(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyUnifiedMessage(None))
             }
         }
         deserializer.deserialize_any(V)
@@ -1731,86 +2988,6 @@ struct RawChatGptMessage {
     update_time: Option<String>,
     content: Option<RawChatGptContent>,
     metadata: Option<RawChatGptMetadata>,
-}
-
-struct LossyChatGptMessage(Option<RawChatGptMessage>);
-
-impl<'de> Deserialize<'de> for LossyChatGptMessage {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = LossyChatGptMessage;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("ChatGPT message object")
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut msg = RawChatGptMessage::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "author" => {
-                            let author = map.next_value::<LossyChatGptAuthor>()?;
-                            msg.author_role = author.role;
-                            msg.author_name = author.name;
-                        }
-                        "recipient" => {
-                            msg.recipient = map.next_value::<LossyOptString>()?.0;
-                        }
-                        "create_time" => {
-                            msg.create_time = map.next_value::<LossyUtcDay>()?.0;
-                        }
-                        "update_time" => {
-                            msg.update_time = map.next_value::<LossyUtcDay>()?.0;
-                        }
-                        "content" => {
-                            msg.content = map.next_value::<LossyChatGptContent>()?.0;
-                        }
-                        "metadata" => {
-                            msg.metadata = map.next_value::<LossyChatGptMetadata>()?.0;
-                        }
-                        _ => {
-                            let _ = map.next_value::<IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(LossyChatGptMessage(Some(msg)))
-            }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptMessage(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyChatGptMessage(None))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
 }
 
 #[derive(Default)]
@@ -2789,6 +3966,102 @@ fn chatgpt_chain_total<'a>(
         }
     }
 
+    acc
+}
+
+// ---------------------------------------------------------------------------
+// DeepSeek export parser
+// ---------------------------------------------------------------------------
+
+fn process_deepseek_conversation(
+    nodes: BTreeMap<String, DeepSeekNode>,
+    conv_default_model: Option<&str>,
+    conv_fallback_day: Option<String>,
+    conv_idx: usize,
+    buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
+) {
+    // `BTreeMap` iteration keeps results independent of map iteration order.
+    let mut chain_total: HashMap<&str, u64> = HashMap::with_capacity(nodes.len());
+    for (node_id, node) in &nodes {
+        if node.kind != DeepSeekNodeKind::Assistant {
+            continue;
+        }
+        // An explicit assistant turn with no text output still counts when it
+        // carries attached context (`SEARCH`/file text) or images.
+        if node.output_tokens == 0
+            && node.image_count == 0
+            && node.context_tokens == 0
+            && node.step_count == 0
+        {
+            continue;
+        }
+        let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
+            continue;
+        };
+        let mut seed: HashSet<&str> = HashSet::new();
+        seed.insert(node_id.as_str());
+        let ancestor_input = node
+            .parent
+            .as_deref()
+            .map(|start| deepseek_chain_total(start, &seed, &nodes, &mut chain_total))
+            .unwrap_or(0);
+        // Each `SEARCH` fragment ends a step, so `k` searches contribute
+        // `k + 1` inputs: `(k + 1) * ancestors + sum of in-message prefixes`.
+        let total_input = node
+            .step_count
+            .saturating_add(1)
+            .saturating_mul(ancestor_input)
+            .saturating_add(node.step_prefix_sum);
+        let model = normalize_model(
+            non_empty_model(node.model.as_deref()).or_else(|| non_empty_model(conv_default_model)),
+        );
+        let key = (day.to_string(), "deepseek", model);
+        buckets
+            .entry(key)
+            .or_default()
+            .record(total_input, node.output_tokens, conv_idx);
+    }
+}
+
+fn deepseek_chain_total<'a>(
+    start: &'a str,
+    seed_visited: &HashSet<&'a str>,
+    nodes: &'a BTreeMap<String, DeepSeekNode>,
+    memo: &mut HashMap<&'a str, u64>,
+) -> u64 {
+    if seed_visited.contains(start) {
+        return 0;
+    }
+    if let Some(&cached) = memo.get(start) {
+        return cached;
+    }
+    let mut path: Vec<&'a str> = Vec::new();
+    let mut visiting: HashSet<&'a str> = seed_visited.clone();
+    let mut cursor = Some(start);
+    let mut acc: u64 = 0;
+    let mut hit_cycle = false;
+    while let Some(id) = cursor {
+        if let Some(&cached) = memo.get(id) {
+            acc = cached;
+            break;
+        }
+        if !visiting.insert(id) {
+            hit_cycle = true;
+            break;
+        }
+        let Some(node) = nodes.get(id) else {
+            break;
+        };
+        path.push(id);
+        cursor = node.parent.as_deref();
+    }
+    for &id in path.iter().rev() {
+        let contribution = nodes.get(id).map_or(0, DeepSeekNode::ancestor_contribution);
+        acc = acc.saturating_add(contribution);
+        if !hit_cycle {
+            memo.insert(id, acc);
+        }
+    }
     acc
 }
 
@@ -3872,6 +5145,806 @@ fn claude_chain_total(
     acc
 }
 
+// ---------------------------------------------------------------------------
+// Grok export parser
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrokNodeKind {
+    Assistant,
+    Context,
+    Ignored,
+}
+
+struct GrokNode {
+    id: String,
+    parent: Option<String>,
+    kind: GrokNodeKind,
+    /// Tokens written by the model (message + thinking trace + tool-call inputs).
+    output_tokens: u64,
+    /// Text tokens contributed as context for subsequent turns on this branch.
+    context_tokens: u64,
+    image_count: u64,
+    day: Option<String>,
+    model: Option<String>,
+    sort_secs: Option<i64>,
+    file_index: usize,
+}
+
+impl GrokNode {
+    fn ancestor_contribution(&self) -> u64 {
+        if self.kind == GrokNodeKind::Ignored {
+            return 0;
+        }
+        self.context_tokens
+            .saturating_add(self.image_count.saturating_mul(IMAGE_INPUT_TOKENS))
+    }
+}
+
+struct GrokConversation {
+    nodes: Vec<GrokNode>,
+    fallback_day: Option<String>,
+}
+
+#[derive(Default)]
+struct GrokResponseBuilder {
+    id: Option<String>,
+    parent: Option<String>,
+    sender: Option<String>,
+    message_tokens: Option<u64>,
+    fallback_text_tokens: Option<u64>,
+    thinking_tokens: u64,
+    web_tokens: u64,
+    tool_call_tokens: u64,
+    files_text_tokens: u64,
+    files_images: Vec<ImageRef>,
+    day: Option<String>,
+    sort_secs: Option<i64>,
+    model: Option<String>,
+}
+
+impl GrokResponseBuilder {
+    fn build(self, fallback_id: String, file_index: usize) -> GrokNode {
+        let id = self
+            .id
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(fallback_id);
+        let sender = self
+            .sender
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase());
+        let message_tokens = self
+            .message_tokens
+            .or(self.fallback_text_tokens)
+            .unwrap_or(0);
+        let image_count = count_message_images(&[self.files_images.as_slice()]);
+        let is_system = matches!(sender.as_deref(), Some("system" | "developer"));
+        let is_tool_sender = matches!(
+            sender.as_deref(),
+            Some(
+                "tool"
+                    | "web"
+                    | "search"
+                    | "function"
+                    | "browser"
+                    | "tool_result"
+                    | "web_search"
+                    | "search_result"
+            )
+        );
+        let is_assistant_sender = matches!(
+            sender.as_deref(),
+            Some("assistant" | "assist" | "ai" | "model" | "grok" | "bot")
+        );
+        let is_user_sender = matches!(sender.as_deref(), Some("human" | "user"));
+        // Unknown or missing senders only become turns when a thinking trace
+        // marks them as model output; otherwise they are branch context.
+        let is_assistant = !is_system
+            && !is_tool_sender
+            && (is_assistant_sender || (!is_user_sender && self.thinking_tokens > 0));
+        if is_system {
+            return GrokNode {
+                id,
+                parent: self.parent,
+                kind: GrokNodeKind::Ignored,
+                output_tokens: 0,
+                context_tokens: 0,
+                image_count: 0,
+                day: self.day,
+                model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
+            };
+        }
+        if is_assistant {
+            let output_tokens = message_tokens
+                .saturating_add(self.thinking_tokens)
+                .saturating_add(self.tool_call_tokens);
+            let context_tokens = output_tokens
+                .saturating_add(self.web_tokens)
+                .saturating_add(self.files_text_tokens);
+            GrokNode {
+                id,
+                parent: self.parent,
+                kind: GrokNodeKind::Assistant,
+                output_tokens,
+                context_tokens,
+                image_count,
+                day: self.day,
+                model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
+            }
+        } else {
+            let context_tokens = message_tokens
+                .saturating_add(self.thinking_tokens)
+                .saturating_add(self.web_tokens)
+                .saturating_add(self.files_text_tokens);
+            let kind = if context_tokens == 0 && image_count == 0 {
+                GrokNodeKind::Ignored
+            } else {
+                GrokNodeKind::Context
+            };
+            GrokNode {
+                id,
+                parent: self.parent,
+                kind,
+                output_tokens: 0,
+                context_tokens,
+                image_count,
+                day: self.day,
+                model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
+            }
+        }
+    }
+}
+
+struct LossyGrokAuthor(Option<String>);
+
+impl<'de> Deserialize<'de> for LossyGrokAuthor {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokAuthor;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok author string or object")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(Some(v.to_string())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(Some(v)))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut role: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "role" | "sender" | "name" if role.is_none() => {
+                            role = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "role" | "sender" | "name" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokAuthor(role))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokAuthor(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokAuthor(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn grok_cards_tokens(value: &Value) -> u64 {
+    match value {
+        Value::Array(items) => items.iter().map(grok_cards_tokens).sum(),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+            {
+                estimate_nested_text_tokens(&parsed)
+            } else {
+                estimate_tokens(text)
+            }
+        }
+        Value::Object(_) => estimate_nested_text_tokens(value),
+        _ => 0,
+    }
+}
+
+struct LossyGrokCards(u64);
+
+impl<'de> Deserialize<'de> for LossyGrokCards {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Ok(LossyGrokCards(grok_cards_tokens(&value)))
+    }
+}
+
+struct LossyGrokResponse(GrokResponseBuilder);
+
+impl<'de> Deserialize<'de> for LossyGrokResponse {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokResponse;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok response object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut builder = GrokResponseBuilder::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "response" => {
+                            builder = map.next_value::<LossyGrokResponse>()?.0;
+                        }
+                        "_id" | "id" | "responseId" | "response_id" => {
+                            builder.id = map.next_value::<LossyIdString>()?.0;
+                        }
+                        "parent_response_id" | "parentResponseId" | "parent_id" | "parentId"
+                        | "parent" => {
+                            builder.parent = map
+                                .next_value::<LossyIdString>()?
+                                .0
+                                .filter(|value| !value.is_empty());
+                        }
+                        "sender" | "role" => {
+                            builder.sender = map.next_value::<LossyOptString>()?.0;
+                        }
+                        "author" => {
+                            if builder.sender.is_none() {
+                                builder.sender = map.next_value::<LossyGrokAuthor>()?.0;
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        "message" => {
+                            builder.message_tokens = Some(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        "text" | "content" => {
+                            if builder.fallback_text_tokens.is_none() {
+                                builder.fallback_text_tokens =
+                                    Some(map.next_value::<NestedTextTokens>()?.0);
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        "model" => {
+                            builder.model = map
+                                .next_value::<LossyOptString>()?
+                                .0
+                                .filter(|value| !value.trim().is_empty());
+                        }
+                        "create_time" | "createTime" | "created_at" | "createdAt" | "timestamp"
+                        | "inserted_at" => {
+                            if builder.day.is_none() && builder.sort_secs.is_none() {
+                                let ts = map.next_value::<LossyGrokTimestamp>()?.0;
+                                builder.day = ts.day;
+                                builder.sort_secs = ts.sort_secs;
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        "thinking_trace" | "thinking" | "reasoning" | "thoughts"
+                        | "reasoning_content" => {
+                            builder.thinking_tokens = builder
+                                .thinking_tokens
+                                .saturating_add(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        "file_attachments" | "attachments" | "files" => {
+                            let parsed = map.next_value::<LossyExportFiles>()?;
+                            builder.files_text_tokens =
+                                builder.files_text_tokens.saturating_add(parsed.text_tokens);
+                            builder.files_images.extend(parsed.images);
+                        }
+                        "card_attachments_json" | "card_attachments" | "cards" => {
+                            builder.web_tokens = builder
+                                .web_tokens
+                                .saturating_add(map.next_value::<LossyGrokCards>()?.0);
+                        }
+                        "tool_results" | "tool_result" | "web_results" | "search_results"
+                        | "results" | "web_search_results" => {
+                            builder.web_tokens = builder
+                                .web_tokens
+                                .saturating_add(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        "tool_calls" | "toolCalls" | "tool_call" | "function_call" => {
+                            builder.tool_call_tokens = builder
+                                .tool_call_tokens
+                                .saturating_add(map.next_value::<NestedTextTokens>()?.0);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokResponse(builder))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokResponse(GrokResponseBuilder::default()))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LossyGrokResponses(Vec<GrokNode>);
+
+impl<'de> Deserialize<'de> for LossyGrokResponses {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokResponses;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok responses array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut nodes = Vec::new();
+                let mut index: usize = 0;
+                while let Some(response) = seq.next_element::<LossyGrokResponse>()? {
+                    nodes.push(response.0.build(format!("__grok_{index}"), index));
+                    index += 1;
+                }
+                Ok(LossyGrokResponses(nodes))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokResponses(Vec::new()))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LossyGrokConversationMeta(Option<String>);
+
+impl<'de> Deserialize<'de> for LossyGrokConversationMeta {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokConversationMeta;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok conversation metadata object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut day: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "create_time" | "created_at" | "createTime" | "inserted_at"
+                        | "updated_at"
+                            if day.is_none() =>
+                        {
+                            day = map.next_value::<LossyGrokDay>()?.0;
+                        }
+                        "create_time" | "created_at" | "createTime" | "inserted_at"
+                        | "updated_at" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokConversationMeta(day))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationMeta(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokConversationMeta(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LossyGrokConversation(GrokConversation);
+
+impl<'de> Deserialize<'de> for LossyGrokConversation {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokConversation;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok conversation object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut conversation = GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                };
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "conversation" => {
+                            let day = map.next_value::<LossyGrokConversationMeta>()?.0;
+                            if conversation.fallback_day.is_none() {
+                                conversation.fallback_day = day;
+                            }
+                        }
+                        "responses" => {
+                            conversation.nodes = map.next_value::<LossyGrokResponses>()?.0;
+                        }
+                        "create_time" | "created_at" | "createTime" | "inserted_at"
+                            if conversation.fallback_day.is_none() =>
+                        {
+                            conversation.fallback_day = map.next_value::<LossyGrokDay>()?.0;
+                        }
+                        "create_time" | "created_at" | "createTime" | "inserted_at" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokConversation(conversation))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokConversation(GrokConversation {
+                    nodes: Vec::new(),
+                    fallback_day: None,
+                }))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LossyGrokConversationList(Vec<GrokConversation>);
+
+impl<'de> Deserialize<'de> for LossyGrokConversationList {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokConversationList;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok conversations array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut conversations = Vec::new();
+                while let Some(conversation) = seq.next_element::<LossyGrokConversation>()? {
+                    conversations.push(conversation.0);
+                }
+                Ok(LossyGrokConversationList(conversations))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokConversationList(Vec::new()))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn process_grok_conversation(
+    responses: Vec<GrokNode>,
+    conv_fallback_day: Option<String>,
+    conv_idx: usize,
+    buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
+) {
+    let mut nodes: BTreeMap<String, GrokNode> = BTreeMap::new();
+    for node in responses {
+        nodes.insert(node.id.clone(), node);
+    }
+    // Use parent pointers when at least one `parent_response_id` resolves to
+    // a response in this conversation; otherwise treat response order (by
+    // time, then file order) as a linear chain, like the Claude fallback.
+    let use_tree = nodes.values().any(|node| {
+        node.parent
+            .as_deref()
+            .is_some_and(|parent| nodes.contains_key(parent))
+    });
+    if !use_tree {
+        let mut ordered: Vec<&GrokNode> = nodes.values().collect();
+        ordered.sort_by(|a, b| {
+            a.sort_secs
+                .cmp(&b.sort_secs)
+                .then_with(|| a.file_index.cmp(&b.file_index))
+        });
+        let mut prefix_input: u64 = 0;
+        for node in ordered {
+            if node.kind == GrokNodeKind::Assistant {
+                // An explicit assistant turn with no text output still counts
+                // when it carries attached context (cards/web/tool/file
+                // text) or images.
+                let is_empty_turn =
+                    node.output_tokens == 0 && node.image_count == 0 && node.context_tokens == 0;
+                if !is_empty_turn
+                    && let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref())
+                {
+                    let model = normalize_model(non_empty_model(node.model.as_deref()));
+                    let key = (day.to_string(), "grok", model);
+                    buckets.entry(key).or_default().record(
+                        prefix_input,
+                        node.output_tokens,
+                        conv_idx,
+                    );
+                }
+            }
+            prefix_input = prefix_input.saturating_add(node.ancestor_contribution());
+        }
+        return;
+    }
+    // `BTreeMap` iteration keeps results independent of map iteration order.
+    let mut chain_total: HashMap<&str, u64> = HashMap::with_capacity(nodes.len());
+    for (node_id, node) in &nodes {
+        if node.kind != GrokNodeKind::Assistant {
+            continue;
+        }
+        if node.output_tokens == 0 && node.image_count == 0 && node.context_tokens == 0 {
+            continue;
+        }
+        let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
+            continue;
+        };
+        let mut seed: HashSet<&str> = HashSet::new();
+        seed.insert(node_id.as_str());
+        let input = node
+            .parent
+            .as_deref()
+            .map(|start| grok_chain_total(start, &seed, &nodes, &mut chain_total))
+            .unwrap_or(0);
+        let model = normalize_model(non_empty_model(node.model.as_deref()));
+        let key = (day.to_string(), "grok", model);
+        buckets
+            .entry(key)
+            .or_default()
+            .record(input, node.output_tokens, conv_idx);
+    }
+}
+
+fn grok_chain_total<'a>(
+    start: &'a str,
+    seed_visited: &HashSet<&'a str>,
+    nodes: &'a BTreeMap<String, GrokNode>,
+    memo: &mut HashMap<&'a str, u64>,
+) -> u64 {
+    if seed_visited.contains(start) {
+        return 0;
+    }
+    if let Some(&cached) = memo.get(start) {
+        return cached;
+    }
+    let mut path: Vec<&'a str> = Vec::new();
+    let mut visiting: HashSet<&'a str> = seed_visited.clone();
+    let mut cursor = Some(start);
+    let mut acc: u64 = 0;
+    let mut hit_cycle = false;
+    while let Some(id) = cursor {
+        if let Some(&cached) = memo.get(id) {
+            acc = cached;
+            break;
+        }
+        if !visiting.insert(id) {
+            hit_cycle = true;
+            break;
+        }
+        let Some(node) = nodes.get(id) else {
+            break;
+        };
+        path.push(id);
+        cursor = node.parent.as_deref();
+    }
+    for &id in path.iter().rev() {
+        let contribution = nodes.get(id).map_or(0, GrokNode::ancestor_contribution);
+        acc = acc.saturating_add(contribution);
+        if !hit_cycle {
+            memo.insert(id, acc);
+        }
+    }
+    acc
+}
+
 fn estimate_tool_input_tokens(input: &Value) -> u64 {
     match input {
         Value::Null => 0,
@@ -3933,7 +6006,7 @@ fn utc_day_from_unix_secs(secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn utc_day_from_rfc3339(input: &str) -> Option<String> {
+fn rfc3339_to_unix_secs(input: &str) -> Option<i64> {
     let bytes = input.as_bytes();
     if bytes.len() < 19 {
         return None;
@@ -4009,8 +6082,11 @@ fn utc_day_from_rfc3339(input: &str) -> Option<String> {
     let local_secs = days_from_civil(year, month, day)
         .checked_mul(86_400)?
         .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
-    let utc_secs = local_secs.checked_sub(offset_secs)?;
-    Some(utc_day_from_unix_secs(utc_secs))
+    local_secs.checked_sub(offset_secs)
+}
+
+fn utc_day_from_rfc3339(input: &str) -> Option<String> {
+    rfc3339_to_unix_secs(input).map(utc_day_from_unix_secs)
 }
 
 fn parse_ascii_u32(bytes: &[u8]) -> Option<u32> {
@@ -7597,6 +9673,613 @@ mod tests {
                     conversations: 1,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn deepseek_branching_thinking_search_images_and_utc_offset() {
+        let export = json!([
+            {
+                "id": "conv-ds-1",
+                "title": "Secret DeepSeek Title Must Not Leak",
+                "inserted_at": "2026-12-08T00:30:00+08:00",
+                "updated_at": "2026-12-08T02:00:00+08:00",
+                "mapping": {
+                    "1": {
+                        "id": "1",
+                        "parent": "root",
+                        "children": ["2", "3"],
+                        "message": {
+                            "files": [
+                                { "file_id": "img-ds-1", "file_name": "photo.png", "file_type": "image/png" },
+                                { "file_uuid": "img-ds-1", "file_name": "photo-copy.png", "file_type": "image/png" },
+                                { "file_name": "paste.png" },
+                                { "file_name": "notes.txt", "extracted_content": "hello world" },
+                                { "file_name": "opaque.pdf" }
+                            ],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T00:31:00+08:00",
+                            "fragments": [
+                                { "type": "REQUEST", "content": "hi 你好" }
+                            ]
+                        }
+                    },
+                    "2": {
+                        "id": "2",
+                        "parent": "1",
+                        "children": ["4"],
+                        "message": {
+                            "files": [],
+                            "model": "DeepSeek-Reasoner",
+                            "inserted_at": "2026-12-08T01:30:00+08:00",
+                            "fragments": [
+                                { "type": "SEARCH", "content": "abcdefgh" },
+                                { "type": "THINK", "content": "你好世界" },
+                                { "type": "RESPONSE", "content": "hello world" }
+                            ]
+                        }
+                    },
+                    "3": {
+                        "id": "3",
+                        "parent": "1",
+                        "children": [],
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T08:30:00+08:00",
+                            "fragments": [
+                                { "type": "RESPONSE", "content": "a  \n\t b" },
+                                { "type": "UNKNOWN", "content": "hello world" }
+                            ]
+                        }
+                    },
+                    "4": {
+                        "id": "4",
+                        "parent": "2",
+                        "children": ["5"],
+                        "message": {
+                            "files": [],
+                            "inserted_at": "2026-12-08T01:40:00+08:00",
+                            "fragments": [
+                                { "type": "REQUEST", "content": "abcd" }
+                            ]
+                        }
+                    },
+                    "5": {
+                        "id": "5",
+                        "parent": "4",
+                        "children": [],
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-reasoner",
+                            "inserted_at": "2026-12-08T02:00:00+08:00",
+                            "fragments": [
+                                { "type": "RESPONSE", "content": "abcd" }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // Node 1: REQUEST (3) + notes.txt (3) + 2 images (img-ds-1 deduped + paste) = 2006.
+        // Node 2 (2026-12-07 UTC): SEARCH (2, context) + THINK (4) + RESPONSE (3);
+        //   output = 7 (SEARCH excluded), 1 search step -> input = 2 * 2006 + 2 = 4014,
+        //   ancestor context = 9. THINK counts once as output, never as its own input.
+        // Node 3 (2026-12-08 UTC, sibling of 2): input = 2006, output = 1 (UNKNOWN ignored).
+        // Node 5: input = 2006 + 9 + 1 = 2016, output = 1.
+        assert_eq!(
+            rows,
+            vec![
+                ChatLedgerRow {
+                    day: "2026-12-07".to_string(),
+                    app: "deepseek".to_string(),
+                    model: "deepseek-reasoner".to_string(),
+                    input: 6_030,
+                    output: 8,
+                    messages: 2,
+                    conversations: 1,
+                },
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "deepseek".to_string(),
+                    model: "deepseek-chat".to_string(),
+                    input: 2_006,
+                    output: 1,
+                    messages: 1,
+                    conversations: 1,
+                },
+            ]
+        );
+        let payload_json = serde_json::to_string(&build_payload(rows)).unwrap();
+        assert!(!payload_json.contains("Secret DeepSeek Title"));
+        assert!(!payload_json.contains("img-ds-1"));
+    }
+
+    #[test]
+    fn deepseek_cycles_missing_parent_and_unknown_model() {
+        let export = json!([
+            {
+                "id": "conv-ds-cycle",
+                "inserted_at": "2026-12-08T10:00:00Z",
+                "mapping": {
+                    "a1": {
+                        "id": "a1",
+                        "parent": "a1",
+                        "children": [],
+                        "message": {
+                            "files": [],
+                            "inserted_at": "2026-12-08T10:00:01Z",
+                            "fragments": [{ "type": "RESPONSE", "content": "abcd" }]
+                        }
+                    },
+                    "u1": {
+                        "id": "u1",
+                        "parent": "a2",
+                        "children": ["a2"],
+                        "message": {
+                            "files": [],
+                            "inserted_at": "2026-12-08T10:00:00Z",
+                            "fragments": [{ "type": "REQUEST", "content": "hello world" }]
+                        }
+                    },
+                    "a2": {
+                        "id": "a2",
+                        "parent": "u1",
+                        "children": [],
+                        "message": {
+                            "files": [],
+                            "inserted_at": "2026-12-08T10:00:02Z",
+                            "fragments": [{ "type": "RESPONSE", "content": "你好世界" }]
+                        }
+                    },
+                    "a3": {
+                        "id": "a3",
+                        "parent": "missing-node",
+                        "children": [],
+                        "message": {
+                            "files": [],
+                            "model": "bad model/name",
+                            "inserted_at": "2026-12-08T10:00:03Z",
+                            "fragments": [
+                                { "type": "THINK", "content": "abcd" },
+                                { "type": "RESPONSE", "content": "abcd" }
+                            ]
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // a1 self-cycle: input 0, output 1. a2 cycle via u1: input 3, output 4.
+        // a3 missing parent: input 0, output 2. Missing/invalid models -> unknown.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "deepseek".to_string(),
+                model: "unknown".to_string(),
+                input: 3,
+                output: 7,
+                messages: 3,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn grok_branching_thinking_web_context_images_and_mongo_utc_day() {
+        let export = json!({
+            "conversations": [
+                {
+                    "conversation": { "id": "conv-g1", "title": "Secret Grok Title", "create_time": "2026-12-07T00:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "r1",
+                                "sender": "human",
+                                "message": "hi 你好",
+                                "model": "grok-4",
+                                "create_time": { "$date": { "$numberLong": "1796687999000" } },
+                                "file_attachments": [
+                                    { "id": "img-g1", "name": "photo.png", "mimeType": "image/png" },
+                                    { "file_id": "img-g1", "name": "duplicate.png" },
+                                    { "file_name": "paste.jpg" }
+                                ]
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r2",
+                                "parent_response_id": "r1",
+                                "sender": "assistant",
+                                "message": "hello world",
+                                "thinking_trace": "你好世界",
+                                "model": "Grok-4",
+                                "create_time": { "$date": { "$numberLong": "1796688000100" } },
+                                "card_attachments_json": [
+                                    "{\"title\":\"abcd\",\"snippet\":\"abcdefgh\"}",
+                                    "{\"text\":\"abcd\"}"
+                                ]
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r3",
+                                "parent_response_id": "r1",
+                                "sender": "ASSISTANT",
+                                "message": "a  \n\t b",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T12:00:00+02:00"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r4",
+                                "parent_response_id": "r2",
+                                "sender": "human",
+                                "message": "abcd",
+                                "create_time": "2026-12-08T13:00:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r5",
+                                "parent_response_id": "r4",
+                                "sender": "assistant",
+                                "message": "abcd",
+                                "thinking_trace": "abcd",
+                                "create_time": 1796688000
+                            }
+                        }
+                    ]
+                },
+                {
+                    "conversation": { "id": "conv-g2", "create_time": "2026-12-08T00:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "x1",
+                                "sender": "human",
+                                "message": "hello world",
+                                "create_time": { "$date": "2026-12-08T00:00:00Z" }
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "x2",
+                                "parent_response_id": "x1",
+                                "sender": "assistant",
+                                "message": "hello world",
+                                "model": "grok-4",
+                                "create_time": { "$date": "2026-12-08T00:00:01Z" }
+                            }
+                        }
+                    ]
+                }
+            ],
+            "projects": [],
+            "tasks": [],
+            "media_posts": []
+        });
+
+        let rows = parse_export_value(&export).unwrap();
+        // r1: message (3) + 2 images (img-g1 deduped + paste) = 2003 ancestor tokens.
+        // r2 (2026-12-08 via Mongo ms): output = 3 + THINK (4) = 7 (cards never output);
+        //   cards = 3 + 1 = 4 context, so ancestor context = 11; input = 2003.
+        // r3 sibling: input = 2003, output = 1. x2: input = 3, output = 3.
+        // r5 (unknown model): input = 2003 + 11 + 1 = 2015, output = 1 + 1 = 2.
+        assert_eq!(
+            rows,
+            vec![
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "grok".to_string(),
+                    model: "grok-4".to_string(),
+                    input: 4_009,
+                    output: 11,
+                    messages: 3,
+                    conversations: 2,
+                },
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "grok".to_string(),
+                    model: "unknown".to_string(),
+                    input: 2_015,
+                    output: 2,
+                    messages: 1,
+                    conversations: 1,
+                },
+            ]
+        );
+        let payload_json = serde_json::to_string(&build_payload(rows)).unwrap();
+        assert!(!payload_json.contains("Secret Grok Title"));
+        assert!(!payload_json.contains("img-g1"));
+    }
+
+    #[test]
+    fn grok_cycles_direct_responses_aliases_and_utc_offset() {
+        assert!(parse_export_json(r#"{"projects": []}"#).is_err());
+        assert!(
+            parse_export_json(r#"{"conversations": []}"#)
+                .unwrap()
+                .is_empty()
+        );
+
+        let export = json!([
+            {
+                "id": "g-cycle",
+                "responses": [
+                    {
+                        "_id": "g1",
+                        "parent_response_id": "g2",
+                        "sender": "human",
+                        "message": "hello world",
+                        "createTime": 1796688000000_i64
+                    },
+                    {
+                        "_id": "g2",
+                        "parent_response_id": "g1",
+                        "sender": "assistant",
+                        "message": "hi 你好世界",
+                        "create_time": 1796688000
+                    },
+                    {
+                        "responseId": "g3",
+                        "parentResponseId": "missing",
+                        "sender": "assistant",
+                        "message": "abcd",
+                        "model": "bad model",
+                        "createTime": "2026-12-08T23:00:00-02:00"
+                    }
+                ]
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // g2 cycle via g1: input = 3 (never its own output), output = 5.
+        // g3 missing parent, UTC day rolls to 2026-12-09: input = 0, output = 1.
+        assert_eq!(
+            rows,
+            vec![
+                ChatLedgerRow {
+                    day: "2026-12-08".to_string(),
+                    app: "grok".to_string(),
+                    model: "unknown".to_string(),
+                    input: 3,
+                    output: 5,
+                    messages: 1,
+                    conversations: 1,
+                },
+                ChatLedgerRow {
+                    day: "2026-12-09".to_string(),
+                    app: "grok".to_string(),
+                    model: "unknown".to_string(),
+                    input: 0,
+                    output: 1,
+                    messages: 1,
+                    conversations: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn grok_no_parent_chain_counts_ancestor_input_by_time_then_file_order() {
+        // No `parent_response_id` resolves, so responses form a linear chain
+        // ordered by time, then file order. File order is shuffled and the
+        // 10:01 tie is inverted alphabetically (`z-mid` before `a-human2`
+        // in the file, but not by id), so only time-then-file ordering
+        // gives the expected inputs.
+        let export = json!({
+            "conversations": [
+                {
+                    "conversation": { "id": "conv-g-noparent", "create_time": "2026-12-08T10:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "z-mid",
+                                "sender": "assistant",
+                                "message": "abcd",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:01:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "m-human1",
+                                "sender": "human",
+                                "message": "hello world",
+                                "create_time": "2026-12-08T10:00:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "a-late",
+                                "sender": "assistant",
+                                "message": "abcdefgh",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:02:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "a-human2",
+                                "sender": "human",
+                                "message": "abcd",
+                                "create_time": "2026-12-08T10:01:00Z"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let rows = parse_export_value(&export).unwrap();
+        // Time order: human1 (3) -> z-mid -> a-human2 (1) -> a-late.
+        // z-mid: input 3, output 1. a-late: input 3 + 1 + 1 = 5, output 2.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "grok".to_string(),
+                model: "grok-4".to_string(),
+                input: 8,
+                output: 3,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn deepseek_empty_fragments_image_and_context_only_turns_count() {
+        let export = json!([
+            {
+                "id": "conv-ds-empty",
+                "inserted_at": "2026-12-08T10:00:00Z",
+                "mapping": {
+                    "1": {
+                        "id": "1",
+                        "parent": "root",
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:00:00Z",
+                            "fragments": [{ "type": "REQUEST", "content": "hello world" }]
+                        }
+                    },
+                    "2": {
+                        "id": "2",
+                        "parent": "1",
+                        "message": {
+                            "files": [
+                                { "file_id": "img-ds-empty", "file_name": "photo.png", "file_type": "image/png" }
+                            ],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:01:00Z",
+                            "role": "assistant",
+                            "fragments": []
+                        }
+                    },
+                    "3": {
+                        "id": "3",
+                        "parent": "2",
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:02:00Z",
+                            "fragments": [{ "type": "REQUEST", "content": "abcd" }]
+                        }
+                    },
+                    "4": {
+                        "id": "4",
+                        "parent": "3",
+                        "message": {
+                            "files": [
+                                { "file_name": "notes.txt", "extracted_content": "hello world" }
+                            ],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:03:00Z",
+                            "role": "assistant",
+                            "fragments": [{ "type": "SEARCH", "content": "abcdefgh" }]
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // Node 2: empty fragments + image, explicit assistant -> turn with
+        //   output 0, input 3 (REQUEST), image counted for later turns.
+        // Node 4: SEARCH/file text only, explicit assistant -> turn with
+        //   output 0; ancestors = 3 + 1000 (image) + 1 = 1004, and one
+        //   SEARCH step gives input 2 * 1004 + 2 = 2010.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "deepseek".to_string(),
+                model: "deepseek-chat".to_string(),
+                input: 2_013,
+                output: 0,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn grok_card_only_reply_counts_zero_output_turn() {
+        let export = json!({
+            "conversations": [
+                {
+                    "conversation": { "id": "conv-g-card", "create_time": "2026-12-08T10:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "r1",
+                                "sender": "human",
+                                "message": "hello world",
+                                "create_time": "2026-12-08T10:00:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r2",
+                                "parent_response_id": "r1",
+                                "sender": "assistant",
+                                "message": "",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:01:00Z",
+                                "card_attachments_json": [
+                                    "{\"title\":\"abcd\",\"snippet\":\"abcdefgh\"}",
+                                    "{\"text\":\"abcd\"}"
+                                ]
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r3",
+                                "parent_response_id": "r2",
+                                "sender": "human",
+                                "message": "abcd",
+                                "create_time": "2026-12-08T10:02:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r4",
+                                "parent_response_id": "r3",
+                                "sender": "assistant",
+                                "message": "abcd",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:03:00Z"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let rows = parse_export_value(&export).unwrap();
+        // r2: card-only explicit assistant -> turn with output 0 (cards are
+        //   context, never output), input 3; its card context (4) is
+        //   ancestor context for r4.
+        // r4: input 3 + 4 + 1 = 8, output 1.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "grok".to_string(),
+                model: "grok-4".to_string(),
+                input: 11,
+                output: 1,
+                messages: 2,
+                conversations: 1,
+            }]
         );
     }
 }

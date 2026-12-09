@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `turbotokens chat import <path> [--json] [--push] [--token <t>] [--endpoint <url>]` to estimate API-equivalent token usage from ChatGPT and Claude `conversations.json` exports (provider auto-detected; unzip export archives first) and optionally push aggregated `(day, app, model)` ledger rows to commits.sh (`POST /api/usage/chat`) in 2,000-row batches spaced 61 seconds apart.
+- Extend `turbotokens chat import` to auto-detect DeepSeek `conversations.json` exports (branching `mapping`, `THINK`/`RESPONSE` output, `SEARCH` context, per-message model) and Grok `prod-grok-backend.json` exports (branching responses, thinking traces as output, web/tool cards as context, per-response model), reporting apps `deepseek` and `grok`.
 
 ## 1.2.0 · 2026-12-08
 

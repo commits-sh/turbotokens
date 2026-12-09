@@ -200,7 +200,7 @@ All product images use synthetic data. The SVG previews are direct CLI exports.
 
 ## Chat exports
 
-Estimate API-equivalent token usage from ChatGPT or Claude data exports (unzip the export and pass its `conversations.json`):
+Estimate API-equivalent token usage from ChatGPT, Claude, DeepSeek, or Grok data exports (unzip the export and pass its `conversations.json`, or Grok's `prod-grok-backend.json`):
 
 ```sh
 turbotokens chat import conversations.json                 # Human summary (≈ estimated)
