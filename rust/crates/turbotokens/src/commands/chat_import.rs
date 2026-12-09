@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fmt, fs,
-    io::{self, BufRead},
+    io,
     path::Path,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -85,6 +85,10 @@ impl RowAcc {
             self.conversations = self.conversations.saturating_add(1);
             self.last_conv_idx = Some(conv_idx);
         }
+    }
+
+    fn record_thoughts(&mut self, output: u64) {
+        self.output = self.output.saturating_add(output);
     }
 }
 
@@ -427,19 +431,65 @@ fn load_export_file(path: &Path) -> Result<Vec<ChatLedgerRow>> {
         )));
     }
     let file = fs::File::open(path).context(format!("Failed to read {}", path.display()))?;
-    let mut reader = io::BufReader::with_capacity(64 * 1024, file);
-    {
-        let buf = reader
-            .fill_buf()
-            .context(format!("Failed to read {}", path.display()))?;
-        if looks_like_zip_bytes(buf) {
-            return Err(cli_error(zip_unsupported_message(path)));
-        }
-        if buf.starts_with(b"\xef\xbb\xbf") {
-            reader.consume(3);
+    let reader = io::BufReader::with_capacity(64 * 1024, file);
+    load_export_reader(path, reader)
+}
+
+fn load_export_reader<R: io::Read>(path: &Path, mut reader: R) -> Result<Vec<ChatLedgerRow>> {
+    let mut magic = [0u8; 4];
+    let n = read_prefix(&mut reader, &mut magic)
+        .context(format!("Failed to read {}", path.display()))?;
+    if looks_like_zip_bytes(&magic[..n]) {
+        return Err(cli_error(zip_unsupported_message(path)));
+    }
+    parse_export_reader(PrefixReader::new(&magic[..n], reader))
+}
+
+fn read_prefix<R: io::Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         }
     }
-    parse_export_reader(reader)
+    Ok(filled)
+}
+
+struct PrefixReader<R> {
+    prefix: [u8; 4],
+    pos: usize,
+    len: usize,
+    inner: R,
+}
+
+impl<R> PrefixReader<R> {
+    fn new(bytes: &[u8], inner: R) -> Self {
+        let mut prefix = [0u8; 4];
+        let len = bytes.len().min(prefix.len());
+        prefix[..len].copy_from_slice(&bytes[..len]);
+        Self {
+            prefix,
+            pos: 0,
+            len,
+            inner,
+        }
+    }
+}
+
+impl<R: io::Read> io::Read for PrefixReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.len {
+            let avail = self.len - self.pos;
+            let n = avail.min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
 }
 
 fn is_zip_extension(path: &Path) -> bool {
@@ -467,9 +517,18 @@ pub(crate) fn parse_export_json(text: &str) -> Result<Vec<ChatLedgerRow>> {
     parse_export_deserializer(&mut deserializer)
 }
 
-fn parse_export_reader<R: io::Read>(reader: R) -> Result<Vec<ChatLedgerRow>> {
-    let mut deserializer = serde_json::Deserializer::from_reader(reader);
-    parse_export_deserializer(&mut deserializer)
+fn parse_export_reader<R: io::Read>(mut reader: R) -> Result<Vec<ChatLedgerRow>> {
+    let mut bom = [0u8; 3];
+    let n = read_prefix(&mut reader, &mut bom)
+        .map_err(|err| cli_error(format!("Invalid export JSON: {err}")))?;
+    if &bom[..n] == b"\xef\xbb\xbf" {
+        let mut deserializer = serde_json::Deserializer::from_reader(reader);
+        parse_export_deserializer(&mut deserializer)
+    } else {
+        let mut deserializer =
+            serde_json::Deserializer::from_reader(PrefixReader::new(&bom[..n], reader));
+        parse_export_deserializer(&mut deserializer)
+    }
 }
 
 fn parse_export_deserializer<'de, R>(
@@ -557,46 +616,72 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Clone)]
-struct ImageRef {
-    /// Explicit identifier: `file_uuid`, `file_id`, `uuid`, or `id` (non-empty).
-    id: Option<String>,
-    /// Normalized `asset_pointer` (non-empty).
+struct ImageSourceFields {
+    file_uuid: Option<String>,
+    file_id: Option<String>,
     asset_pointer: Option<String>,
-    /// Explicit content hash (`content_hash`/`sha256`/`hash`) or hash of inline base64 data.
+    uuid: Option<String>,
+    id: Option<String>,
     content_hash: Option<String>,
-    /// Non-data URL (`url` or `image_url.url`).
+    sha256: Option<String>,
+    hash: Option<String>,
+    data_hash: Option<String>,
     url: Option<String>,
+    image_url: Option<String>,
 }
 
-impl ImageRef {
-    fn has_identity(&self) -> bool {
-        self.id.is_some()
-            || self.asset_pointer.is_some()
-            || self.content_hash.is_some()
-            || self.url.is_some()
-    }
-
-    fn set_id(&mut self, value: &str) {
-        if self.id.is_none() {
-            self.id = normalize_non_empty(value);
+impl ImageSourceFields {
+    fn set_file_uuid(&mut self, value: &str) {
+        if self.file_uuid.is_none() {
+            self.file_uuid = normalize_image_identity(value);
         }
     }
 
-    fn set_id_preferred(&mut self, value: &str) {
-        if let Some(v) = normalize_non_empty(value) {
-            self.id = Some(v);
+    fn set_file_id(&mut self, value: &str) {
+        if self.file_id.is_none() {
+            self.file_id = normalize_image_identity(value);
         }
     }
 
     fn set_asset_pointer(&mut self, value: &str) {
         if self.asset_pointer.is_none() {
-            self.asset_pointer = normalize_non_empty(value);
+            self.asset_pointer = normalize_image_identity(value);
+        }
+    }
+
+    fn set_uuid(&mut self, value: &str) {
+        if self.uuid.is_none() {
+            self.uuid = normalize_image_identity(value);
+        }
+    }
+
+    fn set_id(&mut self, value: &str) {
+        if self.id.is_none() {
+            self.id = normalize_image_identity(value);
         }
     }
 
     fn set_content_hash(&mut self, value: &str) {
         if self.content_hash.is_none() {
             self.content_hash = normalize_non_empty(value);
+        }
+    }
+
+    fn set_sha256(&mut self, value: &str) {
+        if self.sha256.is_none() {
+            self.sha256 = normalize_non_empty(value);
+        }
+    }
+
+    fn set_hash(&mut self, value: &str) {
+        if self.hash.is_none() {
+            self.hash = normalize_non_empty(value);
+        }
+    }
+
+    fn set_data_hash(&mut self, value: &str) {
+        if self.data_hash.is_none() {
+            self.data_hash = normalize_non_empty(value);
         }
     }
 
@@ -609,61 +694,73 @@ impl ImageRef {
             let payload = trimmed
                 .split_once(',')
                 .map_or(trimmed, |(_, rest)| rest.trim());
-            if !payload.is_empty() && self.content_hash.is_none() {
-                self.content_hash = Some(hash_image_bytes(payload));
+            if !payload.is_empty() && self.data_hash.is_none() {
+                self.data_hash = Some(hash_image_bytes(payload));
             }
         } else if self.url.is_none() {
             self.url = Some(trimmed.to_string());
         }
     }
 
-    fn merge_from(&mut self, other: &Self) {
-        if self.id.is_none() {
-            self.id = other.id.clone();
+    fn set_image_url_or_data(&mut self, value: &str) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
         }
-        if self.asset_pointer.is_none() {
-            self.asset_pointer = other.asset_pointer.clone();
-        }
-        if self.content_hash.is_none() {
-            self.content_hash = other.content_hash.clone();
-        }
-        if self.url.is_none() {
-            self.url = other.url.clone();
+        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+            let payload = trimmed
+                .split_once(',')
+                .map_or(trimmed, |(_, rest)| rest.trim());
+            if !payload.is_empty() && self.data_hash.is_none() {
+                self.data_hash = Some(hash_image_bytes(payload));
+            }
+        } else if self.image_url.is_none() {
+            self.image_url = Some(trimmed.to_string());
         }
     }
+}
 
-    fn same_identity(&self, other: &Self) -> bool {
-        if let (Some(a), Some(b)) = (&self.asset_pointer, &other.asset_pointer)
-            && a == b
-        {
-            return true;
-        }
-        if let (Some(a), Some(b)) = (&self.id, &other.id)
-            && a == b
-        {
-            return true;
-        }
-        if let (Some(ptr), Some(id)) = (&self.asset_pointer, &other.id)
-            && asset_pointer_matches_id(ptr, id)
-        {
-            return true;
-        }
-        if let (Some(id), Some(ptr)) = (&self.id, &other.asset_pointer)
-            && asset_pointer_matches_id(ptr, id)
-        {
-            return true;
-        }
-        if let (Some(a), Some(b)) = (&self.content_hash, &other.content_hash)
-            && a == b
-        {
-            return true;
-        }
-        if let (Some(a), Some(b)) = (&self.url, &other.url)
-            && a == b
-        {
-            return true;
-        }
-        false
+#[derive(Debug, Default, Clone)]
+struct ImageRef {
+    source: ImageSourceFields,
+    outer: ImageSourceFields,
+}
+
+impl ImageRef {
+    fn set_source(&mut self, src: ImageSourceFields) {
+        self.source = src;
+    }
+
+    /// Returns the normalised canonical identity for this image, independent of JSON key order.
+    ///
+    /// Nested `source.file_uuid` / `source.file_id` always takes precedence over outer fields
+    /// and block-level `id` / `uuid`. `file-service://` and `sediment://` prefixes are stripped.
+    fn canonical_identity(&self) -> Option<String> {
+        self.source
+            .file_uuid
+            .as_deref()
+            .or(self.source.file_id.as_deref())
+            .or(self.outer.file_uuid.as_deref())
+            .or(self.outer.file_id.as_deref())
+            .or(self.source.asset_pointer.as_deref())
+            .or(self.outer.asset_pointer.as_deref())
+            .or(self.source.uuid.as_deref())
+            .or(self.source.id.as_deref())
+            .or(self.outer.uuid.as_deref())
+            .or(self.outer.id.as_deref())
+            .or(self.source.content_hash.as_deref())
+            .or(self.source.sha256.as_deref())
+            .or(self.source.hash.as_deref())
+            .or(self.outer.content_hash.as_deref())
+            .or(self.outer.sha256.as_deref())
+            .or(self.outer.hash.as_deref())
+            .or(self.source.data_hash.as_deref())
+            .or(self.outer.data_hash.as_deref())
+            .or(self.source.url.as_deref())
+            .or(self.source.image_url.as_deref())
+            .or(self.outer.url.as_deref())
+            .or(self.outer.image_url.as_deref())
+            .map(str::to_string)
     }
 }
 
@@ -676,40 +773,33 @@ fn normalize_non_empty(s: &str) -> Option<String> {
     }
 }
 
-fn canonical_asset_id(ptr: &str) -> Option<&str> {
-    let trimmed = ptr.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let after_scheme = trimmed
-        .split_once("://")
-        .map_or(trimmed, |(_, rest)| rest)
-        .trim_matches('/');
-    if after_scheme.is_empty() {
-        None
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
     } else {
-        Some(after_scheme)
+        None
     }
 }
 
-fn asset_pointer_matches_id(ptr: &str, id: &str) -> bool {
-    if id.is_empty() || ptr.is_empty() {
-        return false;
+fn normalize_image_identity(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    if ptr == id {
-        return true;
+    let stripped =
+        if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "file-service://") {
+            rest.trim_matches('/')
+        } else if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "sediment://") {
+            rest.trim_matches('/')
+        } else {
+            trimmed
+        };
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
     }
-    if let Some(after_scheme) = canonical_asset_id(ptr) {
-        if after_scheme == id {
-            return true;
-        }
-        if let Some(last_seg) = after_scheme.rsplit('/').next()
-            && last_seg == id
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn hash_image_bytes(data: &str) -> String {
@@ -725,124 +815,30 @@ fn hash_image_bytes(data: &str) -> String {
     format!("inline:{}:{h1:016x}{h2:016x}", bytes.len())
 }
 
-fn dedupe_within_source(refs: &[ImageRef]) -> Vec<ImageRef> {
-    let mut out: Vec<ImageRef> = Vec::with_capacity(refs.len());
-    for item in refs {
-        if !item.has_identity() {
-            out.push(item.clone());
-            continue;
-        }
-        if let Some(existing) = out.iter_mut().find(|e| e.same_identity(item)) {
-            existing.merge_from(item);
-        } else {
-            out.push(item.clone());
-        }
-    }
-    out
-}
+/// Count images within one message per CHAT-USAGE.md:
+/// - Collect every image's normalised identity from every source; count distinct identities.
+/// - Images with no identity count individually from ONE source only
+///   (content parts if any, else attachments, else files).
+/// - Never dedupe by file name.
+fn count_message_images(sources: &[&[ImageRef]]) -> u64 {
+    let mut distinct_ids: HashSet<String> = HashSet::new();
+    let mut unidentified_from_one_source: Option<u64> = None;
 
-/// Dedupe images across ChatGPT `content.parts[]` and `metadata.attachments[]`.
-///
-/// Within each source, duplicates sharing a stable identity (asset pointer, non-empty ID,
-/// content hash, or URL) collapse to one; across sources, matching identities merge to one,
-/// and unmatched entries fall back to `max(unmatched_parts, unmatched_attachments)` so
-/// format mismatches (e.g. `sediment://` vs attachment `id` or `type: "input_image"`) never
-/// double-count the same image.
-fn dedupe_chatgpt_images(parts: &[ImageRef], attachments: &[ImageRef]) -> u64 {
-    let p = dedupe_within_source(parts);
-    let a = dedupe_within_source(attachments);
-
-    let mut matched_a = vec![false; a.len()];
-    let mut matched: u64 = 0;
-    let mut unmatched_p: u64 = 0;
-
-    for part in &p {
-        if part.has_identity()
-            && let Some(pos) = a
-                .iter()
-                .enumerate()
-                .position(|(idx, att)| !matched_a[idx] && part.same_identity(att))
-        {
-            matched_a[pos] = true;
-            matched = matched.saturating_add(1);
-        } else {
-            unmatched_p = unmatched_p.saturating_add(1);
-        }
-    }
-
-    let unmatched_a = matched_a.iter().filter(|&&m| !m).count() as u64;
-    matched.saturating_add(unmatched_p.max(unmatched_a))
-}
-
-/// Dedupe images across Claude `content[]`, `attachments[]`, and `files[]`.
-///
-/// Never dedupes by `file_name` (so multiple clipboard-pasted `"image.png"` files stay
-/// distinct). Matching stable identities (`file_uuid`/`id`/content hash/URL) merge across
-/// sources; distinct explicit file UUIDs across sources stay distinct; unidentified or
-/// cross-namespace entries never double-count the same image across `content[]`/`attachments[]`/`files[]`.
-fn dedupe_claude_images(content: &[ImageRef], attachments: &[ImageRef], files: &[ImageRef]) -> u64 {
-    let sources = [
-        dedupe_within_source(content),
-        dedupe_within_source(attachments),
-        dedupe_within_source(files),
-    ];
-
-    // Group entries that share a stable identity across sources.
-    let mut groups: Vec<(ImageRef, [bool; 3])> = Vec::new();
-    let mut ungrouped_other: [u64; 3] = [0; 3];
-
-    for (src_idx, entries) in sources.iter().enumerate() {
-        for item in entries {
-            if !item.has_identity() {
-                ungrouped_other[src_idx] = ungrouped_other[src_idx].saturating_add(1);
-                continue;
-            }
-            if let Some((rep, seen_in)) = groups
-                .iter_mut()
-                .find(|(rep, seen_in)| !seen_in[src_idx] && rep.same_identity(item))
-            {
-                rep.merge_from(item);
-                seen_in[src_idx] = true;
+    for source in sources {
+        let mut unidentified: u64 = 0;
+        for img in *source {
+            if let Some(id) = img.canonical_identity() {
+                distinct_ids.insert(id);
             } else {
-                let mut seen_in = [false; 3];
-                seen_in[src_idx] = true;
-                groups.push((item.clone(), seen_in));
+                unidentified = unidentified.saturating_add(1);
             }
         }
-    }
-
-    let mut matched_across: u64 = 0;
-    let mut unmatched_strict_id: [u64; 3] = [0; 3];
-    let mut unmatched_non_id = ungrouped_other;
-
-    for (rep, seen_in) in groups {
-        let src_count = seen_in.iter().filter(|&&b| b).count();
-        if src_count >= 2 {
-            matched_across = matched_across.saturating_add(1);
-        } else if let Some(src_idx) = seen_in.iter().position(|&b| b) {
-            if rep.id.is_some() {
-                unmatched_strict_id[src_idx] = unmatched_strict_id[src_idx].saturating_add(1);
-            } else {
-                unmatched_non_id[src_idx] = unmatched_non_id[src_idx].saturating_add(1);
-            }
+        if unidentified_from_one_source.is_none() && unidentified > 0 {
+            unidentified_from_one_source = Some(unidentified);
         }
     }
 
-    let total_strict_ids = unmatched_strict_id[0]
-        .saturating_add(unmatched_strict_id[1])
-        .saturating_add(unmatched_strict_id[2]);
-    let mut max_extra_non_id: u64 = 0;
-    for src_idx in 0..3 {
-        let other_strict = total_strict_ids.saturating_sub(unmatched_strict_id[src_idx]);
-        let extra = unmatched_non_id[src_idx].saturating_sub(other_strict);
-        if extra > max_extra_non_id {
-            max_extra_non_id = extra;
-        }
-    }
-
-    matched_across
-        .saturating_add(total_strict_ids)
-        .saturating_add(max_extra_non_id)
+    (distinct_ids.len() as u64).saturating_add(unidentified_from_one_source.unwrap_or(0))
 }
 
 fn is_mime_image(mime: &str) -> bool {
@@ -1272,7 +1268,7 @@ impl<'de> Deserialize<'de> for LossyImageUrlField {
 }
 
 /// Extracts stable image identity from a nested `"source": { ... }` object (e.g. Claude base64/file blocks).
-struct LossyImageSource(ImageRef);
+struct LossyImageSource(ImageSourceFields);
 
 impl<'de> Deserialize<'de> for LossyImageSource {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -1289,37 +1285,62 @@ impl<'de> Deserialize<'de> for LossyImageSource {
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut img = ImageRef::default();
+                let mut src = ImageSourceFields::default();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "file_uuid" | "file_id" => {
+                        "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id_preferred(&v);
+                                src.set_file_uuid(&v);
                             }
                         }
-                        "uuid" | "id" => {
+                        "file_id" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id(&v);
+                                src.set_file_id(&v);
+                            }
+                        }
+                        "uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                src.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                src.set_id(&v);
                             }
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_asset_pointer(&v);
+                                src.set_asset_pointer(&v);
                             }
                         }
-                        "content_hash" | "sha256" | "hash" => {
+                        "content_hash" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_content_hash(&v);
+                                src.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                src.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                src.set_hash(&v);
                             }
                         }
                         "data" => {
                             if let Some(hash) = map.next_value::<HashedOptStr>()?.0 {
-                                img.set_content_hash(&hash);
+                                src.set_data_hash(&hash);
                             }
                         }
                         "url" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_url_or_data(&v);
+                                src.set_url_or_data(&v);
+                            }
+                        }
+                        "image_url" => {
+                            if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
+                                src.set_image_url_or_data(&v);
                             }
                         }
                         _ => {
@@ -1327,35 +1348,35 @@ impl<'de> Deserialize<'de> for LossyImageSource {
                         }
                     }
                 }
-                Ok(LossyImageSource(img))
+                Ok(LossyImageSource(src))
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyImageSource(ImageRef::default()))
+                Ok(LossyImageSource(ImageSourceFields::default()))
             }
         }
         deserializer.deserialize_any(V)
@@ -1608,7 +1629,8 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                         }
                     } else {
                         let tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
-                        let images = dedupe_chatgpt_images(&content.part_images, &meta.att_images);
+                        let images =
+                            count_message_images(&[&content.part_images, &meta.att_images]);
                         let kind = if matches!(role, Some("assistant")) {
                             if tokens > 0 || images > 0 {
                                 ChatGptNodeKind::AssistantReply
@@ -2037,30 +2059,59 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
                                 is_image = true;
                             }
                         }
-                        "file_uuid" | "file_id" => {
+                        "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id_preferred(&v);
+                                img.outer.set_file_uuid(&v);
                             }
                         }
-                        "uuid" | "id" => {
+                        "file_id" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id(&v);
+                                img.outer.set_file_id(&v);
+                            }
+                        }
+                        "uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_id(&v);
                             }
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_asset_pointer(&v);
+                                img.outer.set_asset_pointer(&v);
                             }
                         }
-                        "content_hash" | "sha256" | "hash" => {
+                        "content_hash" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_content_hash(&v);
+                                img.outer.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_hash(&v);
                             }
                         }
                         "url" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_url_or_data(&v);
                             }
+                        }
+                        "image_url" => {
+                            if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
+                                img.outer.set_image_url_or_data(&v);
+                            }
+                        }
+                        "source" => {
+                            let src = map.next_value::<LossyImageSource>()?.0;
+                            img.set_source(src);
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -2300,37 +2351,57 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_asset_pointer(&v);
+                                img.outer.set_asset_pointer(&v);
                             }
                         }
-                        "file_uuid" | "file_id" => {
+                        "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id_preferred(&v);
+                                img.outer.set_file_uuid(&v);
                             }
                         }
-                        "uuid" | "id" => {
+                        "file_id" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id(&v);
+                                img.outer.set_file_id(&v);
                             }
                         }
-                        "content_hash" | "sha256" | "hash" => {
+                        "uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_content_hash(&v);
+                                img.outer.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_id(&v);
+                            }
+                        }
+                        "content_hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_hash(&v);
                             }
                         }
                         "url" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_url_or_data(&v);
                             }
                         }
                         "image_url" => {
                             if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_image_url_or_data(&v);
                             }
                         }
                         "source" => {
                             let src = map.next_value::<LossyImageSource>()?.0;
-                            img.merge_from(&src);
+                            img.set_source(src);
                         }
                         "text" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
@@ -2541,60 +2612,73 @@ fn process_chatgpt_conversation(
     let mut chain_total: HashMap<&str, u64> = HashMap::with_capacity(nodes.len());
 
     for (node_id, node) in &nodes {
-        if node.kind != ChatGptNodeKind::AssistantReply {
-            continue;
-        }
-
-        // Merge immediately preceding same-turn `thoughts` nodes (passing through UI
-        // chrome / ignored nodes such as `reasoning_recap`) into this turn's output so
-        // thinking tokens count as output of the reply turn rather than extra turns or
-        // self-billed input.
-        let mut turn_output = node.text_tokens;
-        let mut turn_visited: HashSet<&str> = HashSet::new();
-        turn_visited.insert(node_id.as_str());
-
-        let mut cursor = node.parent.as_deref();
-        let turn_input_start: Option<&str> = loop {
-            let Some(pid) = cursor else {
-                break None;
-            };
-            if turn_visited.contains(pid) {
-                break None;
+        match node.kind {
+            ChatGptNodeKind::AssistantThoughts => {
+                // Count `thoughts` tokens ONCE as output on their own node (no input,
+                // no message, never a turn), so stopped replies never drop them and
+                // A/B sibling replies never double-count them.
+                if node.text_tokens == 0 {
+                    continue;
+                }
+                let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
+                    continue;
+                };
+                let model = normalize_model(node.model.as_deref().or(conv_default_model));
+                let key = (day.to_string(), "chatgpt", model);
+                buckets
+                    .entry(key)
+                    .or_default()
+                    .record_thoughts(node.text_tokens);
             }
-            let Some(pnode) = nodes.get(pid) else {
-                break None;
-            };
-            match pnode.kind {
-                ChatGptNodeKind::AssistantThoughts => {
-                    turn_visited.insert(pid);
-                    turn_output = turn_output.saturating_add(pnode.text_tokens);
-                    cursor = pnode.parent.as_deref();
+            ChatGptNodeKind::AssistantReply => {
+                // Skip immediately preceding same-turn `thoughts` and `Ignored` nodes
+                // (such as `reasoning_recap`) when walking ancestors so this reply does
+                // not self-bill its own reasoning as input.
+                let turn_output = node.text_tokens;
+                if turn_output == 0 && node.image_count == 0 {
+                    continue;
                 }
-                ChatGptNodeKind::Ignored => {
-                    turn_visited.insert(pid);
-                    cursor = pnode.parent.as_deref();
-                }
-                ChatGptNodeKind::Context | ChatGptNodeKind::AssistantReply => {
-                    break Some(pid);
-                }
-            }
-        };
+                let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
+                    continue;
+                };
 
-        if turn_output == 0 && node.image_count == 0 {
-            continue;
+                let mut turn_visited: HashSet<&str> = HashSet::new();
+                turn_visited.insert(node_id.as_str());
+
+                let mut cursor = node.parent.as_deref();
+                let turn_input_start: Option<&str> = loop {
+                    let Some(pid) = cursor else {
+                        break None;
+                    };
+                    if turn_visited.contains(pid) {
+                        break None;
+                    }
+                    let Some(pnode) = nodes.get(pid) else {
+                        break None;
+                    };
+                    match pnode.kind {
+                        ChatGptNodeKind::AssistantThoughts | ChatGptNodeKind::Ignored => {
+                            turn_visited.insert(pid);
+                            cursor = pnode.parent.as_deref();
+                        }
+                        ChatGptNodeKind::Context | ChatGptNodeKind::AssistantReply => {
+                            break Some(pid);
+                        }
+                    }
+                };
+
+                let input = turn_input_start
+                    .map(|start| chatgpt_chain_total(start, &turn_visited, &nodes, &mut chain_total))
+                    .unwrap_or(0);
+                let model = normalize_model(node.model.as_deref().or(conv_default_model));
+                let key = (day.to_string(), "chatgpt", model);
+                buckets
+                    .entry(key)
+                    .or_default()
+                    .record(input, turn_output, conv_idx);
+            }
+            ChatGptNodeKind::Context | ChatGptNodeKind::Ignored => continue,
         }
-        let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
-            continue;
-        };
-        let input = turn_input_start
-            .map(|start| chatgpt_chain_total(start, &turn_visited, &nodes, &mut chain_total))
-            .unwrap_or(0);
-        let model = normalize_model(node.model.as_deref().or(conv_default_model));
-        let key = (day.to_string(), "chatgpt", model);
-        buckets
-            .entry(key)
-            .or_default()
-            .record(input, turn_output, conv_idx);
     }
 }
 
@@ -2654,7 +2738,14 @@ struct ClaudeMessageSummary {
     parent_uuid: Option<String>,
     is_assistant: bool,
     counts_as_ancestor: bool,
-    text_tokens: u64,
+    /// Tokens written by the model (text, thinking, tool_use; never tool_result).
+    output_tokens: u64,
+    /// Total text tokens of this message as context for subsequent messages (includes tool_result).
+    context_tokens: u64,
+    /// Number of `tool_result` step boundaries within this message (`k`, giving `k + 1` inputs).
+    step_count: u64,
+    /// Sum of cumulative in-message context tokens at each `tool_result` boundary (`sum P_i`).
+    step_prefix_sum_total: u64,
     image_count: u64,
     day: Option<String>,
     model: Option<String>,
@@ -2665,7 +2756,7 @@ impl ClaudeMessageSummary {
         if !self.counts_as_ancestor {
             return 0;
         }
-        self.text_tokens
+        self.context_tokens
             .saturating_add(self.image_count.saturating_mul(IMAGE_INPUT_TOKENS))
     }
 }
@@ -2788,10 +2879,7 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                         }
                         "content" => {
                             let parsed = map.next_value::<LossyClaudeContentBlocks>()?;
-                            content_blocks.text_tokens = content_blocks
-                                .text_tokens
-                                .saturating_add(parsed.text_tokens);
-                            content_blocks.images.extend(parsed.images);
+                            content_blocks.extend_from(parsed);
                         }
                         "attachments" => {
                             let parsed = map.next_value::<LossyClaudeAttachments>()?;
@@ -2815,34 +2903,46 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                 let is_assistant = matches!(sender.as_deref(), Some("assistant"));
                 let counts_as_ancestor = !is_system && sender.is_some();
 
-                let (text_tokens, image_count) = if is_system {
-                    (0, 0)
-                } else {
-                    // Claude exports often carry both `content[]` and a flattened `text` mirror.
-                    // Use `text` only when `content[]` was absent/empty or produced no tokens/images.
-                    let body_tokens =
-                        if content_blocks.text_tokens == 0 && content_blocks.images.is_empty() {
-                            top_text_tokens
+                let (output_tokens, context_tokens, step_count, step_prefix_sum_total, image_count) =
+                    if is_system {
+                        (0, 0, 0, 0, 0)
+                    } else {
+                        // Claude exports often carry both `content[]` and a flattened `text` mirror.
+                        // Use `text` only when `content[]` was absent/empty or produced no blocks.
+                        let has_content = content_blocks.context_tokens > 0
+                            || !content_blocks.images.is_empty()
+                            || content_blocks.step_count > 0;
+                        let (body_output, body_context) = if !has_content {
+                            (top_text_tokens, top_text_tokens)
                         } else {
-                            content_blocks.text_tokens
+                            (content_blocks.output_tokens, content_blocks.context_tokens)
                         };
-                    let total_text = body_tokens
-                        .saturating_add(attachments.text_tokens)
-                        .saturating_add(files.text_tokens);
-                    let total_images = dedupe_claude_images(
-                        &content_blocks.images,
-                        &attachments.images,
-                        &files.images,
-                    );
-                    (total_text, total_images)
-                };
+                        let total_context = body_context
+                            .saturating_add(attachments.text_tokens)
+                            .saturating_add(files.text_tokens);
+                        let total_images = count_message_images(&[
+                            &content_blocks.images,
+                            &attachments.images,
+                            &files.images,
+                        ]);
+                        (
+                            body_output,
+                            total_context,
+                            content_blocks.step_count,
+                            content_blocks.step_prefix_sum_total,
+                            total_images,
+                        )
+                    };
 
                 Ok(LossyClaudeMessage(Some(ClaudeMessageSummary {
                     uuid,
                     parent_uuid,
                     is_assistant,
                     counts_as_ancestor,
-                    text_tokens,
+                    output_tokens,
+                    context_tokens,
+                    step_count,
+                    step_prefix_sum_total,
                     image_count,
                     day: created_at.or(updated_at),
                     model,
@@ -2883,8 +2983,29 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
 
 #[derive(Default)]
 struct LossyClaudeContentBlocks {
-    text_tokens: u64,
+    output_tokens: u64,
+    context_tokens: u64,
+    step_count: u64,
+    step_prefix_sum_total: u64,
+    running_step_context: u64,
     images: Vec<ImageRef>,
+}
+
+impl LossyClaudeContentBlocks {
+    fn extend_from(&mut self, other: Self) {
+        let prev_running = self.running_step_context;
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.context_tokens = self.context_tokens.saturating_add(other.context_tokens);
+        self.step_count = self.step_count.saturating_add(other.step_count);
+        self.step_prefix_sum_total = self
+            .step_prefix_sum_total
+            .saturating_add(prev_running.saturating_mul(other.step_count))
+            .saturating_add(other.step_prefix_sum_total);
+        self.running_step_context = self
+            .running_step_context
+            .saturating_add(other.running_step_context);
+        self.images.extend(other.images);
+    }
 }
 
 impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
@@ -2903,9 +3024,31 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut out = LossyClaudeContentBlocks::default();
+                let mut seen_image_ids: HashSet<String> = HashSet::new();
                 while let Some(block) = seq.next_element::<LossyClaudeContentBlock>()? {
-                    out.text_tokens = out.text_tokens.saturating_add(block.text_tokens);
-                    out.images.extend(block.images);
+                    out.output_tokens = out.output_tokens.saturating_add(block.output_tokens);
+                    out.context_tokens = out.context_tokens.saturating_add(block.context_tokens);
+                    out.running_step_context = out
+                        .running_step_context
+                        .saturating_add(block.context_tokens);
+                    for img in block.images {
+                        let is_new_image = match img.canonical_identity() {
+                            Some(id) => seen_image_ids.insert(id),
+                            None => true,
+                        };
+                        if is_new_image {
+                            out.running_step_context = out
+                                .running_step_context
+                                .saturating_add(IMAGE_INPUT_TOKENS);
+                        }
+                        out.images.push(img);
+                    }
+                    if block.is_tool_result {
+                        out.step_count = out.step_count.saturating_add(1);
+                        out.step_prefix_sum_total = out
+                            .step_prefix_sum_total
+                            .saturating_add(out.running_step_context);
+                    }
                 }
                 Ok(out)
             }
@@ -2944,7 +3087,9 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
 
 #[derive(Default)]
 struct LossyClaudeContentBlock {
-    text_tokens: u64,
+    output_tokens: u64,
+    context_tokens: u64,
+    is_tool_result: bool,
     images: Vec<ImageRef>,
 }
 
@@ -2960,8 +3105,11 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                 f.write_str("Claude content block")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let tokens = estimate_tokens(v);
                 Ok(LossyClaudeContentBlock {
-                    text_tokens: estimate_tokens(v),
+                    output_tokens: tokens,
+                    context_tokens: tokens,
+                    is_tool_result: false,
                     images: Vec::new(),
                 })
             }
@@ -3005,39 +3153,59 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                         "content" => {
                             sub_content = map.next_value::<LossyClaudeToolResultContent>()?;
                         }
-                        "file_uuid" | "file_id" => {
+                        "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id_preferred(&v);
+                                img.outer.set_file_uuid(&v);
                             }
                         }
-                        "uuid" | "id" => {
+                        "file_id" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id(&v);
+                                img.outer.set_file_id(&v);
+                            }
+                        }
+                        "uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_id(&v);
                             }
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_asset_pointer(&v);
+                                img.outer.set_asset_pointer(&v);
                             }
                         }
-                        "content_hash" | "sha256" | "hash" => {
+                        "content_hash" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_content_hash(&v);
+                                img.outer.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_hash(&v);
                             }
                         }
                         "url" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_url_or_data(&v);
                             }
                         }
                         "image_url" => {
                             if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_image_url_or_data(&v);
                             }
                         }
                         "source" => {
                             let src = map.next_value::<LossyImageSource>()?.0;
-                            img.merge_from(&src);
+                            img.set_source(src);
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -3048,26 +3216,35 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                 let mut out = LossyClaudeContentBlock::default();
                 match block_type.as_deref().unwrap_or("") {
                     "text" => {
-                        out.text_tokens = text_tok;
+                        out.output_tokens = text_tok;
+                        out.context_tokens = text_tok;
                     }
                     "thinking" => {
-                        out.text_tokens = thinking_tok.unwrap_or(text_tok);
+                        let tok = thinking_tok.unwrap_or(text_tok);
+                        out.output_tokens = tok;
+                        out.context_tokens = tok;
                     }
                     "tool_use" => {
-                        out.text_tokens = name_tok
+                        let tok = name_tok
                             .saturating_add(input_tok)
                             .saturating_add(message_tok)
                             .saturating_add(text_tok);
+                        out.output_tokens = tok;
+                        out.context_tokens = tok;
                     }
                     "tool_result" => {
-                        out.text_tokens = sub_content.text_tokens.saturating_add(text_tok);
+                        // Tool results are context read by the model, never model output.
+                        out.output_tokens = 0;
+                        out.context_tokens = sub_content.text_tokens.saturating_add(text_tok);
+                        out.is_tool_result = true;
                         out.images = sub_content.images;
                     }
                     "image" | "image_url" => {
                         out.images.push(img);
                     }
                     _ => {
-                        out.text_tokens = text_tok;
+                        out.output_tokens = text_tok;
+                        out.context_tokens = text_tok;
                     }
                 }
                 Ok(out)
@@ -3131,7 +3308,7 @@ impl<'de> Deserialize<'de> for LossyClaudeToolResultContent {
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut out = LossyClaudeToolResultContent::default();
                 while let Some(block) = seq.next_element::<LossyClaudeContentBlock>()? {
-                    out.text_tokens = out.text_tokens.saturating_add(block.text_tokens);
+                    out.text_tokens = out.text_tokens.saturating_add(block.context_tokens);
                     out.images.extend(block.images);
                 }
                 Ok(out)
@@ -3360,34 +3537,59 @@ impl<'de, const SKIP_IMAGE_IF_EXTRACTED: bool> Deserialize<'de>
                                 is_image = true;
                             }
                         }
-                        "file_uuid" | "file_id" => {
+                        "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id_preferred(&v);
+                                img.outer.set_file_uuid(&v);
                             }
                         }
-                        "uuid" | "id" => {
+                        "file_id" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_id(&v);
+                                img.outer.set_file_id(&v);
+                            }
+                        }
+                        "uuid" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_uuid(&v);
+                            }
+                        }
+                        "id" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_id(&v);
                             }
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_asset_pointer(&v);
+                                img.outer.set_asset_pointer(&v);
                             }
                         }
-                        "content_hash" | "sha256" | "hash" => {
+                        "content_hash" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_content_hash(&v);
+                                img.outer.set_content_hash(&v);
+                            }
+                        }
+                        "sha256" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_sha256(&v);
+                            }
+                        }
+                        "hash" => {
+                            if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                img.outer.set_hash(&v);
                             }
                         }
                         "url" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
-                                img.set_url_or_data(&v);
+                                img.outer.set_url_or_data(&v);
+                            }
+                        }
+                        "image_url" => {
+                            if let Some(v) = map.next_value::<LossyImageUrlField>()?.0 {
+                                img.outer.set_image_url_or_data(&v);
                             }
                         }
                         "source" => {
                             let src = map.next_value::<LossyImageSource>()?.0;
-                            img.merge_from(&src);
+                            img.set_source(src);
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -3448,13 +3650,13 @@ fn process_claude_conversation(
         }
     }
 
-    // Use parent pointers when at least one message references another message's
-    // UUID in this conversation; otherwise treat `chat_messages` as a linear chain.
-    let use_tree = messages.iter().enumerate().any(|(idx, msg)| {
+    // Use parent pointers when at least one message references any message's
+    // UUID in this conversation (including a one-node self-cycle); otherwise
+    // treat `chat_messages` as a linear chain.
+    let use_tree = messages.iter().any(|msg| {
         msg.parent_uuid
             .as_deref()
-            .and_then(|parent| uuid_to_idx.get(parent).copied())
-            .is_some_and(|parent_idx| parent_idx != idx)
+            .is_some_and(|parent| uuid_to_idx.contains_key(parent))
     });
 
     let parents: Vec<Option<usize>> = if use_tree {
@@ -3474,21 +3676,30 @@ fn process_claude_conversation(
 
     let mut memo: Vec<Option<u64>> = vec![None; messages.len()];
     for (idx, msg) in messages.iter().enumerate() {
-        if !msg.is_assistant || (msg.text_tokens == 0 && msg.image_count == 0) {
+        if !msg.is_assistant
+            || (msg.output_tokens == 0 && msg.image_count == 0 && msg.step_count == 0)
+        {
             continue;
         }
         let Some(day) = msg.day.as_deref().or(conv_fallback_day.as_deref()) else {
             continue;
         };
-        let input = parents[idx]
+        let ancestor_input = parents[idx]
             .map(|parent_idx| claude_chain_total(idx, parent_idx, &messages, &parents, &mut memo))
             .unwrap_or(0);
+        // Each `tool_result` ends a step; k tool steps contribute k+1 inputs:
+        // sum_{i=0..k} (ancestor_input + P_i) = (k + 1) * ancestor_input + sum_{i=1..k} P_i.
+        let total_input = msg
+            .step_count
+            .saturating_add(1)
+            .saturating_mul(ancestor_input)
+            .saturating_add(msg.step_prefix_sum_total);
         let model = normalize_model(msg.model.as_deref().or(conv_model));
         let key = (day.to_string(), "claude", model);
         buckets
             .entry(key)
             .or_default()
-            .record(input, msg.text_tokens, conv_idx);
+            .record(total_input, msg.output_tokens, conv_idx);
     }
 }
 
@@ -4322,15 +4533,18 @@ mod tests {
         // conv-1: 2026-12-08T22:00:05-05:00 is 2026-12-09T03:00:05Z -> day "2026-12-09"!
         // m1: content "hi 你好" (3) + attachment "hello world" (3) + 1 image (1000) + opaque.pdf (0) = 1006
         //     (top-level `text` NOT double-counted because `content` was present)
-        // m2: thinking "你好世界" (4) + tool_use name "calc" (1) + input "{\"x\":1}" (ceil(7/4)=2)
-        //     + tool_result "a  \n\t b" (1) + text "hello world" (3) = 11
-        //     m2 input = 1006, output = 11
+        // m2: thinking "你好世界" (4) + tool_use name "calc" (1) + input "{\"x\":1}" (ceil(7/4)=2) = 7
+        //     + tool_result "a  \n\t b" (1, context only -> ends step 0; running context = 8)
+        //     + text "hello world" (3)
+        //     -> output = 4 + 3 + 3 = 10 (tool_result excluded from output)
+        //     -> 1 tool step => 2 inputs: 1006 + (1006 + 8) = 2020
+        //     -> ancestor context for later messages = 4 + 3 + 1 + 3 = 11
         // m3: fallback to top-level `text` "a  \n\t b" = 1
         // m4: input = 1006 + 11 + 1 = 1018, output = 4
         // conv-2 (also 2026-12-09): c2-m2 input = 3, output = 1
         // Combined (2026-12-09, claude, unknown):
-        //   input = 1006 + 1018 + 3 = 2027
-        //   output = 11 + 4 + 1 = 16
+        //   input = 2020 + 1018 + 3 = 3041
+        //   output = 10 + 4 + 1 = 15
         //   messages = 3
         //   conversations = 2
         assert_eq!(
@@ -4339,8 +4553,8 @@ mod tests {
                 day: "2026-12-09".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
-                input: 2_027,
-                output: 16,
+                input: 3_041,
+                output: 15,
                 messages: 3,
                 conversations: 2,
             }]
@@ -5047,10 +5261,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         // c-pastes: 3 + 2000 = 2003
         // c-cross-uuid: 3 + 1000 = 1003
-        // c-cross-hash-and-unid: 0 + 1000 = 1000
+        // c-cross-hash-and-unid: duplicate base64 hash (1) + distinct file_uuid "img-uuid-2" (1) = 2000
         // c-distinct-uuids: 0 + 2000 = 2000
-        // Total input = 6006, output = 3 + 1 + 4 + 1 = 9, messages = 4, conversations = 4
-        assert_eq!(rows[0].input, 6_006);
+        // Total input = 7006, output = 3 + 1 + 4 + 1 = 9, messages = 4, conversations = 4
+        assert_eq!(rows[0].input, 7_006);
         assert_eq!(rows[0].output, 9);
         assert_eq!(rows[0].messages, 4);
         assert_eq!(rows[0].conversations, 4);
@@ -5208,8 +5422,13 @@ mod tests {
 
         let rows = parse_export_value(&export).unwrap();
         assert_eq!(rows.len(), 1);
-        // u1(1000) + u2(1000) + u3(1000) + u4(2000) + u5(2000) = 7000
-        assert_eq!(rows[0].input, 7_000);
+        // u1(1000: normalized file-DUP1)
+        // + u2(2000: conflicting url vs file-INP1)
+        // + u3(2000: conflicting opaque_999 vs file-XYZ)
+        // + u4(3000: 2 distinct ids file-A, file-B + 1 unidentified attachment)
+        // + u5(2000: file-M1, file-M2)
+        // = 10000
+        assert_eq!(rows[0].input, 10_000);
         assert_eq!(rows[0].output, 5);
         assert_eq!(rows[0].messages, 5);
     }
@@ -5435,15 +5654,17 @@ mod tests {
         let rows = parse_export_value(&export).unwrap();
         assert_eq!(rows.len(), 1);
         // u1 = 3
-        // Turn 1 (a1 merges t1, skips recap1/hidden/bio/dev/custom/model_mem):
-        //   input = 3, output = t1(1+4=5) + a1(3) = 8, messages = 1
+        // t1 (thoughts counted once on its own node): output = 1 + 4 = 5 (no input, no message)
+        // Turn 1 (a1 skips recap1/t1/hidden/bio/dev/custom/model_mem):
+        //   input = 3, output = 3, messages = 1
         // u2 = 1
         // Turn 2 (code1):
         //   input = 3 + 5 + 3 + 1 = 12, output = 1, messages = 1
         // exec1 (tool execution_output) = 3 (ancestor context, not an assistant turn)
-        // Turn 3 (a2 merges t2, skips recap2):
-        //   input = 12 + 1 + 3 = 16, output = t2(1) + a2(4) = 5, messages = 1
-        // Totals: input = 3 + 12 + 16 = 31, output = 8 + 1 + 5 = 14, messages = 3
+        // t2 (thoughts counted once on its own node): output = 1 (no input, no message)
+        // Turn 3 (a2 skips recap2/t2):
+        //   input = 12 + 1 + 3 = 16, output = 4, messages = 1
+        // Totals: input = 3 + 12 + 16 = 31, output = 5 + 3 + 1 + 1 + 4 = 14, messages = 3
         assert_eq!(rows[0].input, 31);
         assert_eq!(rows[0].output, 14);
         assert_eq!(rows[0].messages, 3);
@@ -5763,5 +5984,648 @@ mod tests {
         assert_eq!(bom_rows.len(), 1);
         assert_eq!(bom_rows[0].input, 3);
         assert_eq!(bom_rows[0].output, 1);
+    }
+
+    #[test]
+    fn image_identities_normalise_conflicting_ids_count_two_and_unidentified_use_one_source() {
+        let ts = 1_796_688_000.0_f64;
+
+        // 1) ChatGPT: matching after stripping `sediment://` and `file-service://` counts 1;
+        //    conflicting identities across parts and attachments count 2.
+        let chatgpt = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u_sed_match": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "multimodal_text",
+                                "parts": [
+                                    { "content_type": "image_asset_pointer", "asset_pointer": "sediment://file_001" }
+                                ]
+                            },
+                            "metadata": {
+                                "attachments": [
+                                    { "id": "file_001", "name": "pic.png", "mimeType": "image/png" }
+                                ]
+                            }
+                        }
+                    },
+                    "a_sed_match": {
+                        "parent": "u_sed_match",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                        }
+                    },
+                    "u_conflict": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "multimodal_text",
+                                "parts": [
+                                    { "content_type": "image_asset_pointer", "asset_pointer": "file-service://img-A" }
+                                ]
+                            },
+                            "metadata": {
+                                "attachments": [
+                                    { "id": "img-B", "name": "same.png", "mimeType": "image/png" }
+                                ]
+                            }
+                        }
+                    },
+                    "a_conflict": {
+                        "parent": "u_conflict",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                        }
+                    }
+                }
+            }
+        ]);
+        let cg_rows = parse_export_value(&chatgpt).unwrap();
+        assert_eq!(cg_rows.len(), 1);
+        // u_sed_match = 1,000 + u_conflict = 2,000 -> 3,000
+        assert_eq!(cg_rows[0].input, 3_000);
+        assert_eq!(cg_rows[0].messages, 2);
+
+        // 2) Claude: conflicting ids count 2; unidentified images count from ONE source only
+        //    (content parts if any, else attachments, else files), never deduped by file name.
+        let claude = json!([
+            {
+                "uuid": "c-conflict",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "content": [
+                            { "type": "image", "source": { "type": "file", "file_id": "id-one" } }
+                        ],
+                        "attachments": [
+                            { "file_uuid": "id-two", "file_name": "image.png", "file_type": "image/png" }
+                        ]
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "text": "a  \n\t b"
+                    }
+                ]
+            },
+            {
+                "uuid": "c-unid-content-wins",
+                "created_at": "2026-12-08T11:00:00Z",
+                "chat_messages": [
+                    {
+                        // Unidentified in all 3 sources: content (1) wins over attachments (2) and files (3)
+                        "uuid": "h2",
+                        "sender": "human",
+                        "created_at": "2026-12-08T11:00:00Z",
+                        "content": [{ "type": "image" }],
+                        "attachments": [
+                            { "file_name": "image.png", "file_type": "image/png" },
+                            { "file_name": "image.png", "file_type": "image/png" }
+                        ],
+                        "files": [
+                            { "file_name": "image.png" },
+                            { "file_name": "image.png" },
+                            { "file_name": "image.png" }
+                        ]
+                    },
+                    {
+                        "uuid": "a2",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T11:00:01Z",
+                        "text": "a  \n\t b"
+                    }
+                ]
+            },
+            {
+                "uuid": "c-unid-attachments-wins",
+                "created_at": "2026-12-08T12:00:00Z",
+                "chat_messages": [
+                    {
+                        // No content images -> attachments (2, same file name) wins over files (3)
+                        "uuid": "h3",
+                        "sender": "human",
+                        "created_at": "2026-12-08T12:00:00Z",
+                        "attachments": [
+                            { "file_name": "image.png", "file_type": "image/png" },
+                            { "file_name": "image.png", "file_type": "image/png" }
+                        ],
+                        "files": [
+                            { "file_name": "image.png" },
+                            { "file_name": "image.png" },
+                            { "file_name": "image.png" }
+                        ]
+                    },
+                    {
+                        "uuid": "a3",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T12:00:01Z",
+                        "text": "a  \n\t b"
+                    }
+                ]
+            },
+            {
+                "uuid": "c-unid-files-fallback",
+                "created_at": "2026-12-08T13:00:00Z",
+                "chat_messages": [
+                    {
+                        // Only files has unidentified images (2, same file name) -> 2
+                        "uuid": "h4",
+                        "sender": "human",
+                        "created_at": "2026-12-08T13:00:00Z",
+                        "files": [
+                            { "file_name": "image.png" },
+                            { "file_name": "image.png" }
+                        ]
+                    },
+                    {
+                        "uuid": "a4",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T13:00:01Z",
+                        "text": "a  \n\t b"
+                    }
+                ]
+            }
+        ]);
+        let cl_rows = parse_export_value(&claude).unwrap();
+        assert_eq!(cl_rows.len(), 1);
+        // 2,000 + 1,000 + 2,000 + 2,000 = 7,000
+        assert_eq!(cl_rows[0].input, 7_000);
+        assert_eq!(cl_rows[0].messages, 4);
+        assert_eq!(cl_rows[0].conversations, 4);
+    }
+
+    #[test]
+    fn nested_source_file_id_wins_over_block_id_regardless_of_json_key_order() {
+        // Raw JSON strings preserve exact key ordering (serde_json::json! sorts map keys).
+        // Case A: block `id` BEFORE nested `source.file_id`
+        let id_before_source = r#"[{
+            "uuid": "c1",
+            "created_at": "2026-12-08T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "h1",
+                    "sender": "human",
+                    "created_at": "2026-12-08T10:00:00Z",
+                    "content": [
+                        { "type": "image", "id": "block-id-1", "source": { "type": "file", "file_id": "shared-file-99" } }
+                    ],
+                    "files": [
+                        { "id": "file-wrapper-1", "file_uuid": "shared-file-99", "file_name": "a.png" }
+                    ]
+                },
+                { "uuid": "a1", "sender": "assistant", "created_at": "2026-12-08T10:00:01Z", "text": "a  \n\t b" }
+            ]
+        }]"#;
+        // Case B: nested `source.file_id` BEFORE block `id`
+        let source_before_id = r#"[{
+            "uuid": "c2",
+            "created_at": "2026-12-08T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "h1",
+                    "sender": "human",
+                    "created_at": "2026-12-08T10:00:00Z",
+                    "content": [
+                        { "source": { "file_id": "shared-file-99", "type": "file" }, "id": "block-id-1", "type": "image" }
+                    ],
+                    "files": [
+                        { "file_uuid": "shared-file-99", "id": "file-wrapper-1", "file_name": "a.png" }
+                    ]
+                },
+                { "uuid": "a1", "sender": "assistant", "created_at": "2026-12-08T10:00:01Z", "text": "a  \n\t b" }
+            ]
+        }]"#;
+        let rows_a = parse_export_json(id_before_source).unwrap();
+        let rows_b = parse_export_json(source_before_id).unwrap();
+        assert_eq!(rows_a, rows_b);
+        assert_eq!(rows_a[0].input, 1_000);
+
+        // Case C: two image blocks sharing the same block `id` but different `source.file_uuid`
+        // (one with `id` first, one with `source` first) -> must count 2, proving nested
+        // `source.file_uuid` wins over block `id` regardless of key order.
+        let two_distinct_nested = r#"[{
+            "uuid": "c3",
+            "created_at": "2026-12-08T10:00:00Z",
+            "chat_messages": [
+                {
+                    "uuid": "h1",
+                    "sender": "human",
+                    "created_at": "2026-12-08T10:00:00Z",
+                    "content": [
+                        { "type": "image", "id": "same-block-id", "source": { "file_uuid": "file-alpha" } },
+                        { "source": { "file_uuid": "file-beta" }, "id": "same-block-id", "type": "image" }
+                    ]
+                },
+                { "uuid": "a1", "sender": "assistant", "created_at": "2026-12-08T10:00:01Z", "text": "a  \n\t b" }
+            ]
+        }]"#;
+        let rows_c = parse_export_json(two_distinct_nested).unwrap();
+        assert_eq!(rows_c[0].input, 2_000);
+
+        // Case D: ChatGPT part with `id` before vs after `source.file_id` matching attachment.
+        let chatgpt_key_order = r#"[{
+            "create_time": 1796688000.0,
+            "default_model_slug": "gpt-5",
+            "mapping": {
+                "u1": {
+                    "parent": null,
+                    "message": {
+                        "author": { "role": "user" },
+                        "create_time": 1796688000.0,
+                        "content": {
+                            "content_type": "multimodal_text",
+                            "parts": [
+                                { "type": "image", "id": "part-wrapper", "source": { "file_id": "sediment://cg-img-1" } }
+                            ]
+                        },
+                        "metadata": {
+                            "attachments": [
+                                { "id": "cg-img-1", "name": "img.png", "mimeType": "image/png" }
+                            ]
+                        }
+                    }
+                },
+                "a1": {
+                    "parent": "u1",
+                    "message": {
+                        "author": { "role": "assistant" },
+                        "create_time": 1796688001.0,
+                        "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                    }
+                }
+            }
+        }]"#;
+        let rows_d = parse_export_json(chatgpt_key_order).unwrap();
+        assert_eq!(rows_d[0].input, 1_000);
+    }
+
+    #[test]
+    fn chatgpt_stopped_reply_keeps_thoughts_output_without_turn() {
+        let ts = 1_796_688_000.0_f64;
+        let export = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello world"] }
+                        }
+                    },
+                    // User stopped generation during reasoning: no AssistantReply child node.
+                    "t1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": [{ "summary": "hi", "content": "你好世界" }]
+                            }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "chatgpt".to_string(),
+                model: "gpt-5".to_string(),
+                input: 0,
+                output: 5, // "hi" (1) + "你好世界" (4), never dropped!
+                messages: 0,
+                conversations: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn chatgpt_ab_siblings_count_shared_thoughts_once() {
+        let ts = 1_796_688_000.0_f64;
+        let export = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello world"] }
+                        }
+                    },
+                    "t1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": ["你好世界"]
+                            }
+                        }
+                    },
+                    "recap1": {
+                        "parent": "t1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "reasoning_recap",
+                                "content": "Thought for 5 seconds"
+                            }
+                        }
+                    },
+                    "a1": {
+                        "parent": "recap1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hi 你好"] }
+                        }
+                    },
+                    "a2": {
+                        "parent": "recap1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // t1 counted ONCE: output = 4 (no input, no message)
+        // a1: input = u1(3), output = 3, messages += 1
+        // a2: input = u1(3), output = 1, messages += 1
+        // Totals: input = 6, output = 4 + 3 + 1 = 8 (NOT 12!), messages = 2, conversations = 1
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "chatgpt".to_string(),
+                model: "gpt-5".to_string(),
+                input: 6,
+                output: 8,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn claude_tool_steps_count_k_plus_1_inputs_and_exclude_tool_results_from_output() {
+        let export = json!([
+            {
+                "uuid": "c-tool-steps",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hi 你好" // 3 tokens
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:05Z",
+                        "content": [
+                            { "type": "text", "text": "hello world" },               // 3 (out + ctx)
+                            { "type": "tool_use", "name": "t1", "input": { "a": 1 } }, // 1 + 2 = 3 (out + ctx)
+                            { "type": "tool_result", "content": "abcd" },            // 1 (ctx ONLY; ends step 0 -> P1 = 7)
+                            { "type": "tool_use", "name": "t2", "input": { "b": 2 } }, // 1 + 2 = 3 (out + ctx)
+                            { "type": "tool_result", "content": "efgh" },            // 1 (ctx ONLY; ends step 1 -> P2 = 11)
+                            { "type": "text", "text": "你好世界" }                   // 4 (out + ctx)
+                        ]
+                    },
+                    {
+                        "uuid": "h2",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:01:00Z",
+                        "text": "a  \n\t b" // 1 token
+                    },
+                    {
+                        "uuid": "a2",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:01:05Z",
+                        "text": "abcd" // 1 token
+                    }
+                ]
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // a1 has k=2 tool_results => 3 inputs:
+        //   step 0: 3
+        //   step 1: 3 + (3 + 3 + 1) = 10
+        //   step 2: 3 + (7 + 3 + 1) = 14
+        //   a1 input = 3 + 10 + 14 = 27
+        //   a1 output = 3 + 3 + 3 + 4 = 13 (both tool_results excluded from output!)
+        //   a1 ancestor context = 3 + 3 + 1 + 3 + 1 + 4 = 15
+        // a2: input = h1(3) + a1_ctx(15) + h2(1) = 19, output = 1
+        // Totals: input = 27 + 19 = 46, output = 13 + 1 = 14, messages = 2, conversations = 1
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "claude".to_string(),
+                model: "unknown".to_string(),
+                input: 46,
+                output: 14,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn claude_two_thousand_tool_steps_runs_linearly_with_exact_prefix_sums() {
+        const STEPS: u64 = 2_000;
+        let mut blocks = Vec::with_capacity((STEPS as usize) * 2 + 1);
+        for _ in 0..STEPS {
+            // tool_use: name "abcd" (1 token), empty input {} (0 tokens) -> 1 output + 1 ctx
+            blocks.push(json!({ "type": "tool_use", "name": "abcd", "input": {} }));
+            // tool_result: "abcd" (1 token) -> 0 output + 1 ctx, ends step
+            blocks.push(json!({ "type": "tool_result", "content": "abcd" }));
+        }
+        blocks.push(json!({ "type": "text", "text": "你好世界" })); // 4 output + 4 ctx
+
+        let export = json!([
+            {
+                "uuid": "c-2000-steps",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello world" // A = 3
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:05Z",
+                        "content": blocks
+                    }
+                ]
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // After step i (1..=2000), prefix sum P_i = 2 * i.
+        // sum_{i=1..=2000} 2*i = 2000 * 2001 = 4_002_000.
+        // Total input = (2000 + 1) * 3 + 4_002_000 = 6_003 + 4_002_000 = 4_008_003.
+        // Total output = 2000 * 1 + 4 = 2_004 (all 2,000 tool_results excluded from output).
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "claude".to_string(),
+                model: "unknown".to_string(),
+                input: (STEPS + 1) * 3 + STEPS * (STEPS + 1),
+                output: STEPS + 4,
+                messages: 1,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn split_bom_reader_and_split_zip_prefix_work_byte_by_byte() {
+        // Reader that delivers strictly 1 byte per read() call and injects EINTR once.
+        struct ByteByByteReader<'a> {
+            bytes: &'a [u8],
+            pos: usize,
+            injected_eintr: bool,
+        }
+
+        impl<'a> ByteByByteReader<'a> {
+            fn new(bytes: &'a [u8]) -> Self {
+                Self {
+                    bytes,
+                    pos: 0,
+                    injected_eintr: false,
+                }
+            }
+        }
+
+        impl Read for ByteByByteReader<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if !self.injected_eintr && self.pos == 1 {
+                    self.injected_eintr = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "simulated eintr"));
+                }
+                if self.pos >= self.bytes.len() || out.is_empty() {
+                    return Ok(0);
+                }
+                out[0] = self.bytes[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+
+        // 1) Split UTF-8 BOM (3 single-byte reads + EINTR) stripped directly inside parse_export_reader.
+        let mut bom_payload = Vec::from(b"\xef\xbb\xbf".as_slice());
+        bom_payload.extend_from_slice(
+            br#"[{"uuid":"c-split-bom","created_at":"2026-12-08T10:00:00Z","chat_messages":[{"uuid":"h","sender":"human","created_at":"2026-12-08T10:00:00Z","text":"hello world"},{"uuid":"a","sender":"assistant","created_at":"2026-12-08T10:00:01Z","text":"a  \n\t b"}]}]"#,
+        );
+        let rows = parse_export_reader(ByteByByteReader::new(&bom_payload)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].input, 3);
+        assert_eq!(rows[0].output, 1);
+
+        // 2) Short 2-byte non-BOM input ("[]") delivered 1 byte at a time hits EOF cleanly.
+        let empty_rows = parse_export_reader(ByteByByteReader::new(b"[]")).unwrap();
+        assert!(empty_rows.is_empty());
+
+        // 3) Split ZIP magic ("PK\x03\x04...") delivered 1 byte at a time is still detected as ZIP.
+        let err = load_export_reader(
+            Path::new("disguised.json"),
+            ByteByByteReader::new(b"PK\x03\x04fakezip"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("conversations.json"));
+    }
+
+    #[test]
+    fn claude_one_node_self_cycle_keeps_tree_mode_enabled() {
+        // A one-node self-cycle (`a1` -> `a1`) must keep tree mode active rather than
+        // falling back to linear chain mode (which would falsely inherit `h1` as `a1`'s parent).
+        let export = json!([
+            {
+                "uuid": "c-self-cycle-with-earlier-human",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "parent_message_uuid": "00000000-0000-4000-8000-000000000000",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello world"
+                    },
+                    {
+                        "uuid": "a1",
+                        "parent_message_uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "text": "你好世界"
+                    }
+                ]
+            },
+            {
+                "uuid": "c-single-node-self-cycle",
+                "created_at": "2026-12-08T11:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "only-a",
+                        "parent_message_uuid": "only-a",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T11:00:01Z",
+                        "text": "a  \n\t b"
+                    }
+                ]
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "claude".to_string(),
+                model: "unknown".to_string(),
+                input: 0, // Neither a1 nor only-a self-counts or falls back to linear mode!
+                output: 5,
+                messages: 2,
+                conversations: 2,
+            }]
+        );
     }
 }
