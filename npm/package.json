@@ -1,10 +1,15 @@
 {
   "name": "turbotokens",
-  "version": "1.1.6",
-  "description": "Token usage and estimated cost reports for AI coding agents. Powered by a native Rust binary.",
+  "version": "1.2.1",
+  "description": "Token usage, quota limits, and estimated cost reports for 19 AI coding agents. Powered by a native Rust binary.",
   "keywords": [
     "claude-code",
     "codex",
+    "antigravity",
+    "gemini-cli",
+    "gemini",
+    "gemma",
+    "cursor",
     "token-usage",
     "cost-tracking",
     "ai-coding",
