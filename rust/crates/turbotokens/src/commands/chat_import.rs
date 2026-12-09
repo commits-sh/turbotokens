@@ -1394,6 +1394,159 @@ fn grok_day_from_epoch_number(value: f64) -> Option<String> {
     utc_day_from_unix_f64(seconds)
 }
 
+fn grok_sort_secs_from_epoch_number(value: f64) -> Option<i64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let magnitude = value.abs();
+    let seconds = if magnitude >= 1e17 {
+        value / 1e9
+    } else if magnitude >= 1e14 {
+        value / 1e6
+    } else if magnitude >= 1e11 {
+        value / 1e3
+    } else {
+        value
+    };
+    if !seconds.is_finite() {
+        return None;
+    }
+    let floored = seconds.floor();
+    if floored < i64::MIN as f64 || floored > i64::MAX as f64 {
+        return None;
+    }
+    Some(floored as i64)
+}
+
+fn grok_sort_secs_from_str(value: &str) -> Option<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(secs) = rfc3339_to_unix_secs(trimmed) {
+        return Some(secs);
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .and_then(grok_sort_secs_from_epoch_number)
+}
+
+#[derive(Default)]
+struct GrokTimestamp {
+    day: Option<String>,
+    sort_secs: Option<i64>,
+}
+
+struct LossyGrokTimestamp(GrokTimestamp);
+
+impl<'de> Deserialize<'de> for LossyGrokTimestamp {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LossyGrokTimestamp;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Grok timestamp")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    return Ok(LossyGrokTimestamp(GrokTimestamp::default()));
+                }
+                if let Some(day) = utc_day_from_rfc3339(trimmed) {
+                    return Ok(LossyGrokTimestamp(GrokTimestamp {
+                        day: Some(day),
+                        sort_secs: grok_sort_secs_from_str(trimmed),
+                    }));
+                }
+                let parsed = trimmed.parse::<f64>().ok();
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: parsed.and_then(grok_day_from_epoch_number),
+                    sort_secs: grok_sort_secs_from_str(trimmed),
+                }))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+                self.visit_str(&v)
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v as f64),
+                    sort_secs: grok_sort_secs_from_epoch_number(v as f64),
+                }))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v as f64),
+                    sort_secs: grok_sort_secs_from_epoch_number(v as f64),
+                }))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp {
+                    day: grok_day_from_epoch_number(v),
+                    sort_secs: grok_sort_secs_from_epoch_number(v),
+                }))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut out = GrokTimestamp::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "$date" => {
+                            let inner = map.next_value::<LossyGrokTimestamp>()?.0;
+                            if out.day.is_none() {
+                                out.day = inner.day;
+                            }
+                            if out.sort_secs.is_none() {
+                                out.sort_secs = inner.sort_secs;
+                            }
+                        }
+                        "$numberLong" | "$numberInt" | "$numberDouble" => {
+                            let raw = map.next_value::<Value>()?;
+                            let parsed = match &raw {
+                                Value::String(s) => s.trim().parse::<f64>().ok(),
+                                Value::Number(n) => n.as_f64(),
+                                _ => None,
+                            };
+                            if out.day.is_none() {
+                                out.day = parsed.and_then(grok_day_from_epoch_number);
+                            }
+                            if out.sort_secs.is_none() {
+                                out.sort_secs = parsed.and_then(grok_sort_secs_from_epoch_number);
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LossyGrokTimestamp(out))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LossyGrokTimestamp(GrokTimestamp::default()))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
 /// UTC day from Grok timestamps: RFC 3339 strings, epoch seconds / ms / us,
 /// numeric strings, and MongoDB `{$date: {$numberLong: "<ms>"}}` objects.
 struct LossyGrokDay(Option<String>);
@@ -2382,7 +2535,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
     let is_assistant = if explicit_assistant || explicit_user || is_system {
         explicit_assistant
     } else {
-        frag.has_think || frag.has_response
+        frag.has_think || frag.has_response || frag.has_search
     };
     let image_count = count_message_images(&[msg.files_images.as_slice()]);
     let fragment_context = frag
@@ -3833,7 +3986,13 @@ fn process_deepseek_conversation(
         if node.kind != DeepSeekNodeKind::Assistant {
             continue;
         }
-        if node.output_tokens == 0 && node.image_count == 0 {
+        // An explicit assistant turn with no text output still counts when it
+        // carries attached context (`SEARCH`/file text) or images.
+        if node.output_tokens == 0
+            && node.image_count == 0
+            && node.context_tokens == 0
+            && node.step_count == 0
+        {
             continue;
         }
         let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
@@ -5008,6 +5167,8 @@ struct GrokNode {
     image_count: u64,
     day: Option<String>,
     model: Option<String>,
+    sort_secs: Option<i64>,
+    file_index: usize,
 }
 
 impl GrokNode {
@@ -5038,11 +5199,12 @@ struct GrokResponseBuilder {
     files_text_tokens: u64,
     files_images: Vec<ImageRef>,
     day: Option<String>,
+    sort_secs: Option<i64>,
     model: Option<String>,
 }
 
 impl GrokResponseBuilder {
-    fn build(self, fallback_id: String) -> GrokNode {
+    fn build(self, fallback_id: String, file_index: usize) -> GrokNode {
         let id = self
             .id
             .filter(|value| !value.trim().is_empty())
@@ -5090,6 +5252,8 @@ impl GrokResponseBuilder {
                 image_count: 0,
                 day: self.day,
                 model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
             };
         }
         if is_assistant {
@@ -5108,6 +5272,8 @@ impl GrokResponseBuilder {
                 image_count,
                 day: self.day,
                 model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
             }
         } else {
             let context_tokens = message_tokens
@@ -5128,6 +5294,8 @@ impl GrokResponseBuilder {
                 image_count,
                 day: self.day,
                 model: self.model,
+                sort_secs: self.sort_secs,
+                file_index,
             }
         }
     }
@@ -5294,8 +5462,10 @@ impl<'de> Deserialize<'de> for LossyGrokResponse {
                         }
                         "create_time" | "createTime" | "created_at" | "createdAt" | "timestamp"
                         | "inserted_at" => {
-                            if builder.day.is_none() {
-                                builder.day = map.next_value::<LossyGrokDay>()?.0;
+                            if builder.day.is_none() && builder.sort_secs.is_none() {
+                                let ts = map.next_value::<LossyGrokTimestamp>()?.0;
+                                builder.day = ts.day;
+                                builder.sort_secs = ts.sort_secs;
                             } else {
                                 let _ = map.next_value::<IgnoredAny>()?;
                             }
@@ -5388,7 +5558,7 @@ impl<'de> Deserialize<'de> for LossyGrokResponses {
                 let mut nodes = Vec::new();
                 let mut index: usize = 0;
                 while let Some(response) = seq.next_element::<LossyGrokResponse>()? {
-                    nodes.push(response.0.build(format!("__grok_{index}")));
+                    nodes.push(response.0.build(format!("__grok_{index}"), index));
                     index += 1;
                 }
                 Ok(LossyGrokResponses(nodes))
@@ -5666,13 +5836,52 @@ fn process_grok_conversation(
     for node in responses {
         nodes.insert(node.id.clone(), node);
     }
+    // Use parent pointers when at least one `parent_response_id` resolves to
+    // a response in this conversation; otherwise treat response order (by
+    // time, then file order) as a linear chain, like the Claude fallback.
+    let use_tree = nodes.values().any(|node| {
+        node.parent
+            .as_deref()
+            .is_some_and(|parent| nodes.contains_key(parent))
+    });
+    if !use_tree {
+        let mut ordered: Vec<&GrokNode> = nodes.values().collect();
+        ordered.sort_by(|a, b| {
+            a.sort_secs
+                .cmp(&b.sort_secs)
+                .then_with(|| a.file_index.cmp(&b.file_index))
+        });
+        let mut prefix_input: u64 = 0;
+        for node in ordered {
+            if node.kind == GrokNodeKind::Assistant {
+                // An explicit assistant turn with no text output still counts
+                // when it carries attached context (cards/web/tool/file
+                // text) or images.
+                let is_empty_turn =
+                    node.output_tokens == 0 && node.image_count == 0 && node.context_tokens == 0;
+                if !is_empty_turn
+                    && let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref())
+                {
+                    let model = normalize_model(non_empty_model(node.model.as_deref()));
+                    let key = (day.to_string(), "grok", model);
+                    buckets.entry(key).or_default().record(
+                        prefix_input,
+                        node.output_tokens,
+                        conv_idx,
+                    );
+                }
+            }
+            prefix_input = prefix_input.saturating_add(node.ancestor_contribution());
+        }
+        return;
+    }
     // `BTreeMap` iteration keeps results independent of map iteration order.
     let mut chain_total: HashMap<&str, u64> = HashMap::with_capacity(nodes.len());
     for (node_id, node) in &nodes {
         if node.kind != GrokNodeKind::Assistant {
             continue;
         }
-        if node.output_tokens == 0 && node.image_count == 0 {
+        if node.output_tokens == 0 && node.image_count == 0 && node.context_tokens == 0 {
             continue;
         }
         let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
@@ -5797,7 +6006,7 @@ fn utc_day_from_unix_secs(secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn utc_day_from_rfc3339(input: &str) -> Option<String> {
+fn rfc3339_to_unix_secs(input: &str) -> Option<i64> {
     let bytes = input.as_bytes();
     if bytes.len() < 19 {
         return None;
@@ -5873,8 +6082,11 @@ fn utc_day_from_rfc3339(input: &str) -> Option<String> {
     let local_secs = days_from_civil(year, month, day)
         .checked_mul(86_400)?
         .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
-    let utc_secs = local_secs.checked_sub(offset_secs)?;
-    Some(utc_day_from_unix_secs(utc_secs))
+    local_secs.checked_sub(offset_secs)
+}
+
+fn utc_day_from_rfc3339(input: &str) -> Option<String> {
+    rfc3339_to_unix_secs(input).map(utc_day_from_unix_secs)
 }
 
 fn parse_ascii_u32(bytes: &[u8]) -> Option<u32> {
@@ -9851,6 +10063,223 @@ mod tests {
                     conversations: 1,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn grok_no_parent_chain_counts_ancestor_input_by_time_then_file_order() {
+        // No `parent_response_id` resolves, so responses form a linear chain
+        // ordered by time, then file order. File order is shuffled and the
+        // 10:01 tie is inverted alphabetically (`z-mid` before `a-human2`
+        // in the file, but not by id), so only time-then-file ordering
+        // gives the expected inputs.
+        let export = json!({
+            "conversations": [
+                {
+                    "conversation": { "id": "conv-g-noparent", "create_time": "2026-12-08T10:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "z-mid",
+                                "sender": "assistant",
+                                "message": "abcd",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:01:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "m-human1",
+                                "sender": "human",
+                                "message": "hello world",
+                                "create_time": "2026-12-08T10:00:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "a-late",
+                                "sender": "assistant",
+                                "message": "abcdefgh",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:02:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "a-human2",
+                                "sender": "human",
+                                "message": "abcd",
+                                "create_time": "2026-12-08T10:01:00Z"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let rows = parse_export_value(&export).unwrap();
+        // Time order: human1 (3) -> z-mid -> a-human2 (1) -> a-late.
+        // z-mid: input 3, output 1. a-late: input 3 + 1 + 1 = 5, output 2.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "grok".to_string(),
+                model: "grok-4".to_string(),
+                input: 8,
+                output: 3,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn deepseek_empty_fragments_image_and_context_only_turns_count() {
+        let export = json!([
+            {
+                "id": "conv-ds-empty",
+                "inserted_at": "2026-12-08T10:00:00Z",
+                "mapping": {
+                    "1": {
+                        "id": "1",
+                        "parent": "root",
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:00:00Z",
+                            "fragments": [{ "type": "REQUEST", "content": "hello world" }]
+                        }
+                    },
+                    "2": {
+                        "id": "2",
+                        "parent": "1",
+                        "message": {
+                            "files": [
+                                { "file_id": "img-ds-empty", "file_name": "photo.png", "file_type": "image/png" }
+                            ],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:01:00Z",
+                            "role": "assistant",
+                            "fragments": []
+                        }
+                    },
+                    "3": {
+                        "id": "3",
+                        "parent": "2",
+                        "message": {
+                            "files": [],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:02:00Z",
+                            "fragments": [{ "type": "REQUEST", "content": "abcd" }]
+                        }
+                    },
+                    "4": {
+                        "id": "4",
+                        "parent": "3",
+                        "message": {
+                            "files": [
+                                { "file_name": "notes.txt", "extracted_content": "hello world" }
+                            ],
+                            "model": "deepseek-chat",
+                            "inserted_at": "2026-12-08T10:03:00Z",
+                            "role": "assistant",
+                            "fragments": [{ "type": "SEARCH", "content": "abcdefgh" }]
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // Node 2: empty fragments + image, explicit assistant -> turn with
+        //   output 0, input 3 (REQUEST), image counted for later turns.
+        // Node 4: SEARCH/file text only, explicit assistant -> turn with
+        //   output 0; ancestors = 3 + 1000 (image) + 1 = 1004, and one
+        //   SEARCH step gives input 2 * 1004 + 2 = 2010.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "deepseek".to_string(),
+                model: "deepseek-chat".to_string(),
+                input: 2_013,
+                output: 0,
+                messages: 2,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn grok_card_only_reply_counts_zero_output_turn() {
+        let export = json!({
+            "conversations": [
+                {
+                    "conversation": { "id": "conv-g-card", "create_time": "2026-12-08T10:00:00Z" },
+                    "responses": [
+                        {
+                            "response": {
+                                "_id": "r1",
+                                "sender": "human",
+                                "message": "hello world",
+                                "create_time": "2026-12-08T10:00:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r2",
+                                "parent_response_id": "r1",
+                                "sender": "assistant",
+                                "message": "",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:01:00Z",
+                                "card_attachments_json": [
+                                    "{\"title\":\"abcd\",\"snippet\":\"abcdefgh\"}",
+                                    "{\"text\":\"abcd\"}"
+                                ]
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r3",
+                                "parent_response_id": "r2",
+                                "sender": "human",
+                                "message": "abcd",
+                                "create_time": "2026-12-08T10:02:00Z"
+                            }
+                        },
+                        {
+                            "response": {
+                                "_id": "r4",
+                                "parent_response_id": "r3",
+                                "sender": "assistant",
+                                "message": "abcd",
+                                "model": "grok-4",
+                                "create_time": "2026-12-08T10:03:00Z"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let rows = parse_export_value(&export).unwrap();
+        // r2: card-only explicit assistant -> turn with output 0 (cards are
+        //   context, never output), input 3; its card context (4) is
+        //   ancestor context for r4.
+        // r4: input 3 + 4 + 1 = 8, output 1.
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "grok".to_string(),
+                model: "grok-4".to_string(),
+                input: 11,
+                output: 1,
+                messages: 2,
+                conversations: 1,
+            }]
         );
     }
 }
