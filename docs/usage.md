@@ -13,7 +13,7 @@ Moving an existing app or script? See [migrating from ccusage](migrating-from-cc
 | `monthly` | Calendar month |
 | `session` | Agent session |
 | `blocks` | Claude usage in five-hour billing blocks |
-| `limits` | Available Claude and Codex subscription windows and reset times |
+| `limits` | Available Claude, Codex, Antigravity, and Gemini CLI subscription windows and reset times |
 | `doctor` | Detected data, cache health, and pricing diagnostics |
 
 ```sh
@@ -30,7 +30,7 @@ The token total can include input, output, cache creation, and cache reads, depe
 
 ## Live mode
 
-Grok live mode requires **v1.1.3 or newer**. Claude Code and Codex live mode are available in v1.1.2.
+Grok live mode and `stream` require **v1.1.3 or newer**. Antigravity (`antigravity` or `agy`) and Gemini CLI (`gemini`) live/stream support arrived in **v1.2.0** (with `gemini weekly`, `gemini limits`, `antigravity statusline`, and Antigravity capacity estimates in **v1.2.1**).
 
 Watch today's tokens and estimated spend in the terminal:
 
@@ -38,22 +38,26 @@ Watch today's tokens and estimated spend in the terminal:
 turbotokens live
 turbotokens live --agent codex
 turbotokens live --agent grok
+turbotokens live --agent antigravity
+turbotokens live --agent gemini
 turbotokens live --interval 250
 ```
 
-Live mode currently follows **Claude Code** (default), **Codex**, or **Grok Build**. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
+Live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
 
 Press Ctrl-C to stop.
 
 ### Stream token events
 
-The `stream` command and the `agent` and `totalTokens` usage-event fields require **v1.1.3 or newer**. In v1.1.2, use `live --json` for the earlier event format. See [installation](installation.md) for the currently published version.
+The `stream` command and the `agent` and `totalTokens` usage-event fields require **v1.1.3 or newer** (`v1.2.0+` for `--agent antigravity` and `--agent gemini`). See [installation](installation.md) for the currently published version.
 
 For scripts, pipes, and other tools, read a newline-delimited JSON feed:
 
 ```sh
 turbotokens stream
 turbotokens stream --agent grok
+turbotokens stream --agent antigravity
+turbotokens stream --agent gemini
 turbotokens live --json          # same feed
 ```
 
@@ -78,7 +82,7 @@ read as the files grow. Each `type: "usage"` line looks like:
 }
 ```
 
-`agent` is `claude`, `codex`, or `grok`. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
+`agent` is `claude`, `codex`, `grok`, `antigravity`, or `gemini`. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
 
 ```sh
 # Inspect usage records, excluding the startup snapshot
@@ -189,9 +193,21 @@ turbotokens completions zsh
 
 The command prints a completion script. Install it in the completion directory used by your shell.
 
-## Claude Code status line
+## Subscription limits
 
-Merge this entry into Claude Code's `settings.json`, preserving your other settings:
+Check remaining 5-hour and weekly quota pools across installed subscription tools:
+
+```sh
+turbotokens limits
+turbotokens antigravity limits --json
+turbotokens gemini limits --json
+```
+
+Active Antigravity windows include `estimatedRemainingTokens` and `estimatedRemainingCostUsd` capacity estimates alongside `utilizationPercent`, `remainingPercent`, and `resetsAt` (`v1.2.1+`).
+
+## Claude Code and Antigravity status line
+
+Merge this entry into Claude Code's `settings.json`, or set `"command": "turbotokens antigravity statusline"` (`v1.2.1+`) in `~/.gemini/antigravity-cli/settings.json`, preserving your other settings:
 
 ```json
 {
@@ -202,4 +218,4 @@ Merge this entry into Claude Code's `settings.json`, preserving your other setti
 }
 ```
 
-Claude Code sends the command a JSON description of the active session on standard input. The output includes usage and cost information. Offline pricing is the default; `--visual-burn-rate text` adds a burn-rate indicator. Run `turbotokens statusline --help` for cost-source, context-threshold, and cache options.
+Both tools send JSON describing the active session on standard input. The output includes usage and cost information. Offline pricing is the default; `--visual-burn-rate text` adds a burn-rate indicator. Run `turbotokens statusline --help` for cost-source, context-threshold, and cache options.
