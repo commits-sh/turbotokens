@@ -38,7 +38,7 @@ turbotokens wrapped --year 2026 --svg wrapped.svg
 turbotokens doctor                         # Data discovery and diagnostics
 ```
 
-Grok live mode and `stream` require **v1.1.3 or newer**; Antigravity and Gemini CLI live/limits/statusline require **v1.2.0+** (`v1.2.1+` for `gemini limits` and Antigravity capacity estimates). Check `turbotokens --version` after installing.
+Grok live mode and `stream` require **v1.1.3 or newer**; Antigravity and Gemini CLI live/limits require **v1.2.0+** (`v1.2.1+` for `gemini weekly`, `gemini limits`, `antigravity statusline`, and Antigravity capacity estimates). Check `turbotokens --version` after installing.
 
 Live mode also supports budget webhooks, JSON events, and Prometheus metrics. See the [full usage guide](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md).
 
