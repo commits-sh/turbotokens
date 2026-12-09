@@ -690,7 +690,7 @@ impl ImageSourceFields {
         if trimmed.is_empty() {
             return;
         }
-        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+        if strip_ascii_prefix_ignore_case(trimmed, "data:").is_some() {
             let payload = trimmed
                 .split_once(',')
                 .map_or(trimmed, |(_, rest)| rest.trim());
@@ -707,7 +707,7 @@ impl ImageSourceFields {
         if trimmed.is_empty() {
             return;
         }
-        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+        if strip_ascii_prefix_ignore_case(trimmed, "data:").is_some() {
             let payload = trimmed
                 .split_once(',')
                 .map_or(trimmed, |(_, rest)| rest.trim());
@@ -776,7 +776,7 @@ fn normalize_non_empty(s: &str) -> Option<String> {
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
+        s.get(prefix.len()..)
     } else {
         None
     }
@@ -842,8 +842,7 @@ fn count_message_images(sources: &[&[ImageRef]]) -> u64 {
 }
 
 fn is_mime_image(mime: &str) -> bool {
-    let trimmed = mime.trim();
-    trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("image/")
+    strip_ascii_prefix_ignore_case(mime.trim(), "image/").is_some()
 }
 
 fn has_image_extension(name: &str) -> bool {
@@ -1461,8 +1460,7 @@ fn classify_chatgpt_content_type(content_type: Option<&str>) -> ChatGptContentKi
         "text" | "multimodal_text" | "code" | "execution_output" => ChatGptContentKind::Message,
         "thoughts" => ChatGptContentKind::Thoughts,
         // UI chrome & hidden/editable context (`reasoning_recap`, `user_editable_context`,
-        // `model_editable_context`, `tether_browsing_display`, `tether_quote`,
-        // `sonic_webpage`, `system_error`, `super_widget`, etc.).
+        // `model_editable_context`, `system_error`, `super_widget`, etc.).
         _ => ChatGptContentKind::Ignored,
     }
 }
@@ -1478,7 +1476,10 @@ enum ChatGptNodeKind {
 struct ChatGptNode {
     parent: Option<String>,
     kind: ChatGptNodeKind,
-    text_tokens: u64,
+    /// Tokens written by the model (text/thoughts; never attachment text or tool content).
+    output_tokens: u64,
+    /// Text tokens contributed as context for subsequent turns on this branch.
+    context_tokens: u64,
     image_count: u64,
     day: Option<String>,
     model: Option<String>,
@@ -1489,7 +1490,7 @@ impl ChatGptNode {
         if self.kind == ChatGptNodeKind::Ignored {
             return 0;
         }
-        self.text_tokens
+        self.context_tokens
             .saturating_add(self.image_count.saturating_mul(IMAGE_INPUT_TOKENS))
     }
 }
@@ -1595,7 +1596,8 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                     return Ok(LossyChatGptNode(Some(ChatGptNode {
                         parent,
                         kind: ChatGptNodeKind::Ignored,
-                        text_tokens: 0,
+                        output_tokens: 0,
+                        context_tokens: 0,
                         image_count: 0,
                         day: None,
                         model: None,
@@ -1615,38 +1617,74 @@ impl<'de> Deserialize<'de> for LossyChatGptNode {
                     || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
                     || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
 
-                let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
-
-                let (kind, text_tokens, image_count) =
-                    if hidden || role.is_none() || content_kind == ChatGptContentKind::Ignored {
-                        (ChatGptNodeKind::Ignored, 0, 0)
+                let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none()
+                {
+                    (ChatGptNodeKind::Ignored, 0, 0, 0)
+                } else if matches!(role, Some("tool")) {
+                    // Non-hidden `role: "tool"` nodes (browsing/search/`tether_quote`/
+                    // `tether_browsing_display`/`sonic_webpage`/code execution results and any
+                    // other tool content) are always context for later assistant turns on their
+                    // branch; they are never output and never turns.
+                    let content_tokens = if content.text_tokens > 0 {
+                        content.text_tokens
+                    } else if content.snippet_tokens > 0 {
+                        content.snippet_tokens
+                    } else {
+                        content.raw_content_tokens
+                    };
+                    let context_tokens = content_tokens.saturating_add(meta.att_text_tokens);
+                    let images = count_message_images(&[&content.part_images, &meta.att_images]);
+                    (ChatGptNodeKind::Context, 0, context_tokens, images)
+                } else {
+                    let content_kind =
+                        classify_chatgpt_content_type(content.content_type.as_deref());
+                    if content_kind == ChatGptContentKind::Ignored {
+                        (ChatGptNodeKind::Ignored, 0, 0, 0)
                     } else if content_kind == ChatGptContentKind::Thoughts {
-                        let tokens = content.thoughts_tokens.saturating_add(content.text_tokens);
-                        if matches!(role, Some("assistant")) && tokens > 0 {
-                            (ChatGptNodeKind::AssistantThoughts, tokens, 0)
+                        let output_tokens =
+                            content.thoughts_tokens.saturating_add(content.text_tokens);
+                        if matches!(role, Some("assistant")) && output_tokens > 0 {
+                            let context_tokens =
+                                output_tokens.saturating_add(meta.att_text_tokens);
+                            (
+                                ChatGptNodeKind::AssistantThoughts,
+                                output_tokens,
+                                context_tokens,
+                                0,
+                            )
                         } else {
-                            (ChatGptNodeKind::Ignored, 0, 0)
+                            (ChatGptNodeKind::Ignored, 0, 0, 0)
                         }
                     } else {
-                        let tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
                         let images =
                             count_message_images(&[&content.part_images, &meta.att_images]);
-                        let kind = if matches!(role, Some("assistant")) {
-                            if tokens > 0 || images > 0 {
+                        if matches!(role, Some("assistant")) {
+                            // Attachment text on assistant nodes is ancestor context only,
+                            // never model output.
+                            let output_tokens = content.text_tokens;
+                            let context_tokens =
+                                content.text_tokens.saturating_add(meta.att_text_tokens);
+                            let kind = if output_tokens > 0 || images > 0 {
                                 ChatGptNodeKind::AssistantReply
+                            } else if context_tokens > 0 {
+                                ChatGptNodeKind::Context
                             } else {
                                 ChatGptNodeKind::Ignored
-                            }
+                            };
+                            (kind, output_tokens, context_tokens, images)
                         } else {
-                            ChatGptNodeKind::Context
-                        };
-                        (kind, tokens, images)
-                    };
+                            let context_tokens =
+                                content.text_tokens.saturating_add(meta.att_text_tokens);
+                            (ChatGptNodeKind::Context, 0, context_tokens, images)
+                        }
+                    }
+                };
 
                 Ok(LossyChatGptNode(Some(ChatGptNode {
                     parent,
                     kind,
-                    text_tokens,
+                    output_tokens,
+                    context_tokens,
                     image_count,
                     day: msg.create_time.or(msg.update_time),
                     model: meta.model_slug.or(meta.default_model_slug),
@@ -2161,6 +2199,8 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
 struct RawChatGptContent {
     content_type: Option<String>,
     text_tokens: u64,
+    snippet_tokens: u64,
+    raw_content_tokens: u64,
     thoughts_tokens: u64,
     part_images: Vec<ImageRef>,
 }
@@ -2198,13 +2238,23 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                             let tok = map.next_value::<TokenizedOptStr>()?;
                             content.text_tokens = content.text_tokens.saturating_add(tok.tokens);
                         }
+                        "snippet" => {
+                            let tok = map.next_value::<TokenizedOptStr>()?;
+                            content.snippet_tokens =
+                                content.snippet_tokens.saturating_add(tok.tokens);
+                        }
+                        // Captured only as a fallback for non-hidden `role: "tool"` nodes;
+                        // never read for `reasoning_recap` UI chrome on assistant nodes.
+                        "content" => {
+                            let tok = map.next_value::<TokenizedOptStr>()?;
+                            content.raw_content_tokens =
+                                content.raw_content_tokens.saturating_add(tok.tokens);
+                        }
                         "thoughts" => {
                             let parsed = map.next_value::<LossyChatGptThoughts>()?;
                             content.thoughts_tokens =
                                 content.thoughts_tokens.saturating_add(parsed.0);
                         }
-                        // Intentionally do NOT read top-level `content.content` (used by
-                        // `reasoning_recap` UI chrome such as "Thought for 12 seconds").
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -2617,7 +2667,7 @@ fn process_chatgpt_conversation(
                 // Count `thoughts` tokens ONCE as output on their own node (no input,
                 // no message, never a turn), so stopped replies never drop them and
                 // A/B sibling replies never double-count them.
-                if node.text_tokens == 0 {
+                if node.output_tokens == 0 {
                     continue;
                 }
                 let Some(day) = node.day.as_deref().or(conv_fallback_day.as_deref()) else {
@@ -2628,13 +2678,13 @@ fn process_chatgpt_conversation(
                 buckets
                     .entry(key)
                     .or_default()
-                    .record_thoughts(node.text_tokens);
+                    .record_thoughts(node.output_tokens);
             }
             ChatGptNodeKind::AssistantReply => {
                 // Skip immediately preceding same-turn `thoughts` and `Ignored` nodes
                 // (such as `reasoning_recap`) when walking ancestors so this reply does
                 // not self-bill its own reasoning as input.
-                let turn_output = node.text_tokens;
+                let turn_output = node.output_tokens;
                 if turn_output == 0 && node.image_count == 0 {
                     continue;
                 }
@@ -2908,11 +2958,11 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                         (0, 0, 0, 0, 0)
                     } else {
                         // Claude exports often carry both `content[]` and a flattened `text` mirror.
-                        // Use `text` only when `content[]` was absent/empty or produced no blocks.
-                        let has_content = content_blocks.context_tokens > 0
-                            || !content_blocks.images.is_empty()
-                            || content_blocks.step_count > 0;
-                        let (body_output, body_context) = if !has_content {
+                        // Fall back to top-level `text` whenever `content[]` produced no text/tool
+                        // tokens (e.g. `content[]` was absent, empty, or held only images).
+                        let has_text_content =
+                            content_blocks.context_tokens > 0 || content_blocks.output_tokens > 0;
+                        let (body_output, body_context) = if !has_text_content {
                             (top_text_tokens, top_text_tokens)
                         } else {
                             (content_blocks.output_tokens, content_blocks.context_tokens)
@@ -3119,11 +3169,13 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut block_type: Option<String> = None;
                 let mut text_tok: u64 = 0;
+                let mut snippet_tok: u64 = 0;
                 let mut thinking_tok: Option<u64> = None;
                 let mut name_tok: u64 = 0;
                 let mut message_tok: u64 = 0;
                 let mut input_tok: u64 = 0;
                 let mut sub_content = LossyClaudeToolResultContent::default();
+                let mut resource_content = LossyClaudeToolResultContent::default();
                 let mut img = ImageRef::default();
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -3133,6 +3185,9 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                         }
                         "text" => {
                             text_tok = map.next_value::<TokenizedOptStr>()?.tokens;
+                        }
+                        "snippet" => {
+                            snippet_tok = map.next_value::<TokenizedOptStr>()?.tokens;
                         }
                         "thinking" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
@@ -3152,6 +3207,9 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                         }
                         "content" => {
                             sub_content = map.next_value::<LossyClaudeToolResultContent>()?;
+                        }
+                        "resource" => {
+                            resource_content = map.next_value::<LossyClaudeToolResultContent>()?;
                         }
                         "file_uuid" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
@@ -3214,7 +3272,12 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                 }
 
                 let mut out = LossyClaudeContentBlock::default();
-                match block_type.as_deref().unwrap_or("") {
+                let ty = block_type
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                match ty.as_str() {
                     "text" => {
                         out.output_tokens = text_tok;
                         out.context_tokens = text_tok;
@@ -3224,7 +3287,7 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                         out.output_tokens = tok;
                         out.context_tokens = tok;
                     }
-                    "tool_use" => {
+                    t if t == "tool_use" || t.ends_with("_tool_use") => {
                         let tok = name_tok
                             .saturating_add(input_tok)
                             .saturating_add(message_tok)
@@ -3232,19 +3295,49 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlock {
                         out.output_tokens = tok;
                         out.context_tokens = tok;
                     }
-                    "tool_result" => {
+                    t if t == "tool_result" || t.ends_with("_tool_result") => {
                         // Tool results are context read by the model, never model output.
                         out.output_tokens = 0;
-                        out.context_tokens = sub_content.text_tokens.saturating_add(text_tok);
+                        out.context_tokens = sub_content
+                            .text_tokens
+                            .saturating_add(resource_content.text_tokens)
+                            .saturating_add(text_tok);
+                        if out.context_tokens == 0 && snippet_tok > 0 {
+                            out.context_tokens = snippet_tok;
+                        }
                         out.is_tool_result = true;
                         out.images = sub_content.images;
+                        out.images.extend(resource_content.images);
                     }
                     "image" | "image_url" => {
                         out.images.push(img);
                     }
+                    "knowledge" | "resource" => {
+                        // Retrieved knowledge/resource sub-blocks are context, never model output.
+                        out.output_tokens = 0;
+                        out.context_tokens = sub_content
+                            .text_tokens
+                            .saturating_add(resource_content.text_tokens)
+                            .saturating_add(text_tok);
+                        if out.context_tokens == 0 && snippet_tok > 0 {
+                            out.context_tokens = snippet_tok;
+                        }
+                        out.images = sub_content.images;
+                        out.images.extend(resource_content.images);
+                    }
                     _ => {
                         out.output_tokens = text_tok;
-                        out.context_tokens = text_tok;
+                        out.context_tokens = if text_tok > 0 {
+                            text_tok
+                        } else if sub_content.text_tokens > 0 || resource_content.text_tokens > 0 {
+                            sub_content
+                                .text_tokens
+                                .saturating_add(resource_content.text_tokens)
+                        } else {
+                            snippet_tok
+                        };
+                        out.images = sub_content.images;
+                        out.images.extend(resource_content.images);
                     }
                 }
                 Ok(out)
@@ -3317,18 +3410,33 @@ impl<'de> Deserialize<'de> for LossyClaudeToolResultContent {
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut tokens: u64 = 0;
+                let mut out = LossyClaudeToolResultContent::default();
+                let mut snippet_tok: u64 = 0;
                 while let Some(key) = map.next_key::<String>()? {
-                    if key == "text" {
-                        tokens = tokens.saturating_add(map.next_value::<TokenizedOptStr>()?.tokens);
-                    } else {
-                        let _ = map.next_value::<IgnoredAny>()?;
+                    match key.as_str() {
+                        "text" | "stdout" | "stderr" => {
+                            out.text_tokens = out
+                                .text_tokens
+                                .saturating_add(map.next_value::<TokenizedOptStr>()?.tokens);
+                        }
+                        "snippet" => {
+                            snippet_tok = snippet_tok
+                                .saturating_add(map.next_value::<TokenizedOptStr>()?.tokens);
+                        }
+                        "content" | "resource" => {
+                            let nested = map.next_value::<LossyClaudeToolResultContent>()?;
+                            out.text_tokens = out.text_tokens.saturating_add(nested.text_tokens);
+                            out.images.extend(nested.images);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
                     }
                 }
-                Ok(LossyClaudeToolResultContent {
-                    text_tokens: tokens,
-                    images: Vec::new(),
-                })
+                if out.text_tokens == 0 && snippet_tok > 0 {
+                    out.text_tokens = snippet_tok;
+                }
+                Ok(out)
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
                 Ok(LossyClaudeToolResultContent::default())
@@ -6625,6 +6733,698 @@ mod tests {
                 output: 5,
                 messages: 2,
                 conversations: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn chatgpt_tool_nodes_count_as_branch_context_and_preserve_pre_search_thoughts() {
+        let ts = 1_796_688_000.0_f64;
+        let export = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello world"] }
+                        }
+                    },
+                    // Pre-search thoughts before a hidden tool call
+                    "t1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": ["你好世界"]
+                            }
+                        }
+                    },
+                    "hidden_call": {
+                        "parent": "t1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "recipient": "web",
+                            "create_time": ts,
+                            "content": { "content_type": "code", "text": "search('rust')" },
+                            "metadata": { "is_visually_hidden_from_conversation": true }
+                        }
+                    },
+                    // Browsing/search/code/custom tool result nodes on this branch
+                    "web_sonic_snippet": {
+                        "parent": "hidden_call",
+                        "message": {
+                            "author": { "role": "tool", "name": "web" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "sonic_webpage",
+                                "url": "https://example.com/café",
+                                "text": "",
+                                "snippet": "abcdefgh"
+                            }
+                        }
+                    },
+                    "web_sonic_text": {
+                        "parent": "web_sonic_snippet",
+                        "message": {
+                            "author": { "role": "tool", "name": "web" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "sonic_webpage",
+                                "text": "hi 你好",
+                                "snippet": "ignored fallback"
+                            }
+                        }
+                    },
+                    "web_browse": {
+                        "parent": "web_sonic_text",
+                        "message": {
+                            "author": { "role": "tool", "name": "browser" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "tether_browsing_display",
+                                "result": "你好世界"
+                            }
+                        }
+                    },
+                    "web_quote": {
+                        "parent": "web_browse",
+                        "message": {
+                            "author": { "role": "tool", "name": "browser" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "tether_quote",
+                                "text": "abcd"
+                            }
+                        }
+                    },
+                    "web_comp": {
+                        "parent": "web_quote",
+                        "message": {
+                            "author": { "role": "tool", "name": "computer" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "computer_output",
+                                "text": "abcdefgh"
+                            }
+                        }
+                    },
+                    "web_other": {
+                        "parent": "web_comp",
+                        "message": {
+                            "author": { "role": "tool", "name": "mcp_fetch" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "custom_mcp_result",
+                                "content": "hello world"
+                            }
+                        }
+                    },
+                    "exec1": {
+                        "parent": "web_other",
+                        "message": {
+                            "author": { "role": "tool", "name": "python" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "execution_output",
+                                "text": "a  \n\t b"
+                            }
+                        }
+                    },
+                    "t2": {
+                        "parent": "exec1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": ["abcd"]
+                            }
+                        }
+                    },
+                    "recap": {
+                        "parent": "t2",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "reasoning_recap",
+                                "content": "Thought for 9 seconds"
+                            }
+                        }
+                    },
+                    "a1": {
+                        "parent": "recap",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hi 你好"] }
+                        }
+                    },
+                    "u2": {
+                        "parent": "a1",
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] }
+                        }
+                    },
+                    "a2": {
+                        "parent": "u2",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                        }
+                    },
+                    // Sibling branch off u1 must not inherit the tool branch's context
+                    "b1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] }
+                        }
+                    }
+                }
+            },
+            // Stopped conversation with thoughts before a hidden tool call and no final reply
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u3": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello world"] }
+                        }
+                    },
+                    "t3": {
+                        "parent": "u3",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "thoughts",
+                                "thoughts": ["abcdefgh"]
+                            }
+                        }
+                    },
+                    "hidden_call_2": {
+                        "parent": "t3",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["search(x)"] },
+                            "metadata": { "is_hidden": true }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // Tool context sum = 2 + 3 + 4 + 1 + 2 + 3 + 1 = 16 (never output, never turns)
+        // t1 (4) + t2 (1) + t3 (2) counted once each as output on their own nodes
+        // a1 skips recap/t2, stops at exec1 -> input = u1(3) + t1(4) + tools(16) = 23, output = 3
+        // a2 -> input = 23 + t2(1) + a1(3) + u2(1) = 28, output = 1
+        // b1 (sibling off u1) -> input = u1(3) = 3, output = 1
+        // Totals: input = 54, output = 4 + 1 + 3 + 1 + 1 + 2 = 12, messages = 3, conversations = 1
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "chatgpt".to_string(),
+                model: "gpt-5".to_string(),
+                input: 54,
+                output: 12,
+                messages: 3,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn multibyte_urls_and_mime_types_do_not_panic_in_claude_and_chatgpt() {
+        let claude = json!([
+            {
+                "uuid": "c-multibyte-urls",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello world",
+                        "attachments": [
+                            { "file_type": "text/é", "url": "/café", "extracted_content": "abcd" },
+                            { "mime_type": "a你好", "url": "图片.png" },
+                            { "mimeType": "IMAGE/é", "url": "/你好" }
+                        ],
+                        "files": [
+                            { "file_type": "éééé", "url": "/café" }
+                        ]
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:05Z",
+                        "content": [
+                            {
+                                "type": "web_search_tool_result",
+                                "content": [
+                                    { "type": "knowledge", "url": "/café", "content": "abcd" },
+                                    { "type": "knowledge", "url": "/你好", "text": "efgh" },
+                                    { "type": "knowledge", "url": "图片.png", "content": "ijkl" }
+                                ]
+                            },
+                            { "type": "text", "text": "你好世界" }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        let claude_rows = parse_export_value(&claude).unwrap();
+        assert_eq!(claude_rows.len(), 1);
+        // h1: text(3) + att(1) + 1 image ("IMAGE/é" with url "/你好") (1000) = 1004
+        // a1: 1 tool_result (ctx = 1 + 1 + 1 = 3) + text(4)
+        //   input = 2 * 1004 + 3 = 2011, output = 4
+        assert_eq!(claude_rows[0].input, 2011);
+        assert_eq!(claude_rows[0].output, 4);
+        assert_eq!(claude_rows[0].messages, 1);
+
+        let ts = 1_796_688_000.0_f64;
+        let chatgpt = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": {
+                                "content_type": "multimodal_text",
+                                "parts": [
+                                    "hello world",
+                                    { "type": "image_url", "url": "/café", "image_url": { "url": "图片.png" } },
+                                    { "type": "image_url", "image_url": "/你好" }
+                                ]
+                            },
+                            "metadata": {
+                                "attachments": [
+                                    { "mime_type": "text/é", "url": "/café" },
+                                    { "mime_type": "a你好", "url": "🔥data:x" }
+                                ]
+                            }
+                        }
+                    },
+                    "a1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] }
+                        }
+                    }
+                }
+            }
+        ]);
+        let cg_rows = parse_export_value(&chatgpt).unwrap();
+        assert_eq!(cg_rows.len(), 1);
+        // u1: 3 + 2 distinct multi-byte image URLs (2000) = 2003
+        assert_eq!(cg_rows[0].input, 2003);
+        assert_eq!(cg_rows[0].output, 1);
+    }
+
+    #[test]
+    fn fuzz_style_odd_unicode_strings_never_panic() {
+        let seeds: &[&str] = &[
+            "",
+            " ",
+            "\u{feff}",
+            "\0",
+            "é",
+            "éé",
+            "ééé",
+            "/café",
+            "/你好",
+            "图片.png",
+            "text/é",
+            "a你好",
+            "image/é",
+            "DATA:image/png;base64,é你好🔥",
+            "dAtA:é",
+            "da\u{0301}ta:,abc",
+            "im\u{0301}age/png",
+            "file-service://🔥/café",
+            "FILE-SERVICE://é",
+            "sediment://你好",
+            "sEdImEnT://",
+            "👩\u{200d}🚀\u{fe0f}a/b.png",
+            "\u{202e}gnp.tset\u{202c}",
+            "1234é",
+            "12345é",
+            "123456é",
+            "2026-12-08T10:00:00é",
+            "2026-12-08é",
+            "gpt-5-é",
+            "🔥",
+            "🔥🔥",
+            "🔥🔥🔥",
+            "a🔥b🔥c",
+            "ab🔥cd",
+            "abc🔥de",
+            "abcd🔥ef",
+            "abcde🔥fg",
+            "abcdef🔥gh",
+            "日本語テスト\u{3000}\t\r\n",
+            "한글テスト漢字\u{f900}\u{3400}",
+        ];
+
+        // Generate additional boundary-straddling combinations across lengths 0..=16.
+        let mut corpus: Vec<String> = seeds.iter().map(|s| (*s).to_string()).collect();
+        let multibyte_atoms = ["é", "你", "🔥", "\u{0301}", "\u{200d}", "\u{feff}"];
+        for pad in 0..=8 {
+            let prefix = "a".repeat(pad);
+            for atom in multibyte_atoms {
+                corpus.push(format!("{prefix}{atom}"));
+                corpus.push(format!("{prefix}{atom},tail"));
+                corpus.push(format!("  {prefix}{atom}  "));
+            }
+        }
+
+        for s in &corpus {
+            let mut fields = ImageSourceFields::default();
+            fields.set_url_or_data(s);
+            fields.set_image_url_or_data(s);
+            fields.set_file_uuid(s);
+            fields.set_file_id(s);
+            fields.set_asset_pointer(s);
+            let _ = is_mime_image(s);
+            let _ = has_image_extension(s);
+            let _ = normalize_image_identity(s);
+            let _ = strip_ascii_prefix_ignore_case(s, "data:");
+            let _ = strip_ascii_prefix_ignore_case(s, "image/");
+            let _ = strip_ascii_prefix_ignore_case(s, "file-service://");
+            let _ = strip_ascii_prefix_ignore_case(s, "sediment://");
+            let _ = estimate_tokens(s);
+            let _ = normalize_model(Some(s));
+            let _ = utc_day_from_rfc3339(s);
+            let _ = parse_iso_day(s);
+            let _ = sanitize_error_text(s, "secret-token");
+        }
+
+        // Feed the entire corpus through both Claude and ChatGPT full JSON parsers.
+        let claude_blocks: Vec<Value> = corpus
+            .iter()
+            .map(|s| {
+                json!({
+                    "type": "knowledge",
+                    "url": s,
+                    "image_url": { "url": s },
+                    "content": s,
+                    "text": s
+                })
+            })
+            .collect();
+        let claude_attachments: Vec<Value> = corpus
+            .iter()
+            .map(|s| {
+                json!({
+                    "file_type": s,
+                    "mime_type": s,
+                    "file_name": s,
+                    "url": s,
+                    "extracted_content": s
+                })
+            })
+            .collect();
+        let claude_export = json!([
+            {
+                "uuid": "c-fuzz-unicode",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello world",
+                        "attachments": claude_attachments
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:01Z",
+                        "content": [
+                            { "type": "web_search_tool_result", "content": claude_blocks },
+                            { "type": "text", "text": "ok" }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        let claude_rows = parse_export_value(&claude_export).unwrap();
+        assert_eq!(claude_rows.len(), 1);
+
+        let chatgpt_parts: Vec<Value> = corpus
+            .iter()
+            .map(|s| {
+                json!({
+                    "type": "image_url",
+                    "url": s,
+                    "image_url": s,
+                    "asset_pointer": s
+                })
+            })
+            .collect();
+        let chatgpt_export = json!([
+            {
+                "create_time": 1_796_688_000.0_f64,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": 1_796_688_000.0_f64,
+                            "content": { "content_type": "multimodal_text", "parts": chatgpt_parts }
+                        }
+                    },
+                    "a1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": 1_796_688_000.0_f64,
+                            "content": { "content_type": "text", "parts": ["ok"] }
+                        }
+                    }
+                }
+            }
+        ]);
+        let chatgpt_rows = parse_export_value(&chatgpt_export).unwrap();
+        assert_eq!(chatgpt_rows.len(), 1);
+    }
+
+    #[test]
+    fn claude_server_mcp_tools_nested_subblocks_and_image_only_content_text_fallback() {
+        let export = json!([
+            {
+                "uuid": "c-server-mcp-image-fallback",
+                "created_at": "2026-12-08T10:00:00Z",
+                "chat_messages": [
+                    {
+                        // Human message with top-level text AND image-only content[]:
+                        // top-level text must NOT be lost!
+                        "uuid": "h1",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:00:00Z",
+                        "text": "hello world",
+                        "content": [
+                            { "type": "image", "source": { "file_uuid": "img-h1" } }
+                        ]
+                    },
+                    {
+                        "uuid": "a1",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:00:05Z",
+                        "content": [
+                            // server_tool_use: name "abcd" (1) + input {"q":"a"} (9 chars -> 3) = 4 out & ctx
+                            { "type": "server_tool_use", "name": "abcd", "input": { "q": "a" } },
+                            // web_search_tool_result with nested knowledge sub-block using "content": 4 ctx, 0 out (P1 = 8)
+                            {
+                                "type": "web_search_tool_result",
+                                "content": [
+                                    { "type": "knowledge", "url": "/café", "content": "你好世界" }
+                                ]
+                            },
+                            // mcp_tool_use: name "efgh" (1) + input "abcdefgh" (2) = 3 out & ctx
+                            { "type": "mcp_tool_use", "name": "efgh", "input": "abcdefgh" },
+                            // mcp_tool_result with nested resource sub-blocks (both "resource.text" and "content"): 3 + 1 = 4 ctx, 0 out (P2 = 15)
+                            {
+                                "type": "mcp_tool_result",
+                                "content": [
+                                    { "type": "resource", "resource": { "uri": "file:///你好.txt", "text": "hello world" } },
+                                    { "type": "resource", "content": "abcd" }
+                                ]
+                            },
+                            // code_execution_tool_result with object content stdout: 2 ctx, 0 out (P3 = 17)
+                            {
+                                "type": "code_execution_tool_result",
+                                "content": { "type": "code_execution_result", "stdout": "abcdefgh" }
+                            },
+                            // Final reply text: 3 out & ctx
+                            { "type": "text", "text": "hi 你好" }
+                        ]
+                    },
+                    {
+                        // Human message with BOTH content text AND image: top-level text mirror is NOT double-counted
+                        "uuid": "h2",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:01:00Z",
+                        "text": "abcd",
+                        "content": [
+                            { "type": "text", "text": "abcd" },
+                            { "type": "image", "source": { "file_uuid": "img-h2" } }
+                        ]
+                    },
+                    {
+                        // Assistant message with top-level text AND image-only content[]:
+                        // top-level text must NOT be lost!
+                        "uuid": "a2",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:01:05Z",
+                        "text": "你好世界",
+                        "content": [
+                            { "type": "image", "source": { "file_uuid": "img-a2" } }
+                        ]
+                    },
+                    {
+                        "uuid": "h3",
+                        "sender": "human",
+                        "created_at": "2026-12-08T10:02:00Z",
+                        "text": "a  \n\t b"
+                    },
+                    {
+                        "uuid": "a3",
+                        "sender": "assistant",
+                        "created_at": "2026-12-08T10:02:05Z",
+                        "text": "abcd"
+                    }
+                ]
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // h1 ctx = 3 + 1000 = 1003
+        // a1 (k=3 steps): input = 4 * 1003 + (8 + 15 + 17) = 4052, output = 4 + 3 + 3 = 10, ctx = 20
+        // h2 ctx = 1 + 1000 = 1001
+        // a2: input = 1003 + 20 + 1001 = 2024, output = 4, ctx = 4 + 1000 = 1004
+        // h3 ctx = 1
+        // a3: input = 2024 + 1004 + 1 = 3029, output = 1
+        // Totals: input = 9105, output = 15, messages = 3, conversations = 1
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "claude".to_string(),
+                model: "unknown".to_string(),
+                input: 9_105,
+                output: 15,
+                messages: 3,
+                conversations: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn chatgpt_assistant_attachment_text_is_context_not_output() {
+        let ts = 1_796_688_000.0_f64;
+        let export = json!([
+            {
+                "create_time": ts,
+                "default_model_slug": "gpt-5",
+                "mapping": {
+                    "u1": {
+                        "parent": null,
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hello world"] }
+                        }
+                    },
+                    // Assistant reply with attachment text: attachment text is context only, never output
+                    "a1": {
+                        "parent": "u1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["hi 你好"] },
+                            "metadata": {
+                                "attachments": [
+                                    { "name": "notes.txt", "extracted_content": "你好世界" }
+                                ]
+                            }
+                        }
+                    },
+                    // Assistant node with ONLY attachment text (no reply text, no images):
+                    // not a turn and 0 output, but contributes attachment text to later turns' input
+                    "a1_att_only": {
+                        "parent": "a1",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": [""] },
+                            "metadata": {
+                                "attachments": [
+                                    { "name": "extra.txt", "text": "abcdefgh" }
+                                ]
+                            }
+                        }
+                    },
+                    "u2": {
+                        "parent": "a1_att_only",
+                        "message": {
+                            "author": { "role": "user" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["a  \n\t b"] }
+                        }
+                    },
+                    "a2": {
+                        "parent": "u2",
+                        "message": {
+                            "author": { "role": "assistant" },
+                            "create_time": ts,
+                            "content": { "content_type": "text", "parts": ["abcd"] }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        let rows = parse_export_value(&export).unwrap();
+        // a1: input = u1(3), output = 3 (NOT 3 + 4!), ancestor ctx = 3 + 4 = 7
+        // a1_att_only: not a turn (0 output, 0 messages), ancestor ctx = 2
+        // a2: input = u1(3) + a1(7) + a1_att_only(2) + u2(1) = 13, output = 1
+        // Totals: input = 16, output = 4, messages = 2, conversations = 1
+        assert_eq!(
+            rows,
+            vec![ChatLedgerRow {
+                day: "2026-12-08".to_string(),
+                app: "chatgpt".to_string(),
+                model: "gpt-5".to_string(),
+                input: 16,
+                output: 4,
+                messages: 2,
+                conversations: 1,
             }]
         );
     }
