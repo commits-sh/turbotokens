@@ -25,7 +25,8 @@ January 1, 2027 at 00:00:00 UTC. Antigravity SQLite data is owned by the standal
 `turbotokens-adapter-antigravity` source.
 
 With Turbo Tokens 1.2.1+, `turbotokens gemini` also supports `weekly` (Monday week start)
-and `limits` (`retrieveUserQuota` with OAuth refresh and `Antigravity` window fallback),
+and `limits` (queries Cloud Code `retrieveUserQuota` using `GEMINI_OAUTH_ACCESS_TOKEN`
+or `~/.gemini/oauth_creds.json`; run `gemini` once when the token is expired),
 alongside live `turbotokens live --agent gemini` / `turbotokens stream --agent gemini`.
 
 ## Public surface
