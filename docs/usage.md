@@ -24,7 +24,9 @@ turbotokens claude daily --breakdown
 turbotokens daily --sections daily,weekly,monthly --json
 ```
 
-`--since` and `--until` accept dates; `--until` is inclusive. Unified reports also accept hyphenated dates. Flags vary by command and agent. Use the relevant `--help` to check availability.
+`--since` and `--until` include both dates. Unified reports also accept hyphenated dates. Flags vary by command and agent. Use the relevant `--help` to check availability.
+
+`--last 7` on a daily report starts six calendar days before today in the selected time zone. Through v1.3.0, `--last` sets only the start date, so a machine with a fast clock can contribute future dates. To check an exact week on those versions, use both dates instead, for example `turbotokens daily --since 20261201 --until 20261207 --timezone UTC`.
 
 The token total can include input, output, cache creation, and cache reads, depending on the source. Costs use recorded costs or model rates according to the adapter and calculation mode. Missing usage or unknown model pricing can make a report incomplete. Inspect `doctor` and the source agent's output when totals look unexpected.
 
