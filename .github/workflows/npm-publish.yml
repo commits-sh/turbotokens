@@ -1,0 +1,50 @@
+name: Publish Turbo Tokens to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Reviewed package version without a leading v
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the reviewed npm pack tarball
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'commits-sh/turbotokens' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Match the native release and reviewed tarball
+        env:
+          VERSION: ${{ inputs.version }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          node packaging/verify-npm.mjs "$VERSION" "$RUNNER_TEMP" "$EXPECTED_SHA256"
+      - name: Publish the verified bytes with GitHub provenance
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm publish "$RUNNER_TEMP/turbotokens-$VERSION.tgz" --ignore-scripts \
+            --registry=https://registry.npmjs.org --access public --provenance
