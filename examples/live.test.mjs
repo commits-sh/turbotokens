@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { accept, invocation, parseSources, snapshot } from "./live.mjs";
+
+const now = Date.parse("2026-12-01T21:00:00.000Z");
+function sample(agent, output, ms = now) {
+  const observedAt = new Date(ms).toISOString();
+  return {
+    agent, type:"totals", date:observedAt.slice(0,10), observedAt, inputTokens:10, outputTokens:output,
+    cacheCreationTokens:5, cacheReadTokens:100, totalTokens:115+output, cost:0.1, tokensPerMinute:7
+  };
+}
+
+test("snapshots replace, allow corrections and ignore delayed older messages", () => {
+  const sources = parseSources(["claude","lab:codex"]);
+  const [a,b] = sources;
+  const first = sample("claude",7);
+  assert.equal(snapshot(sources,now).totalTokens,null);
+  accept(a,first);
+  accept(a,first);
+  assert.equal(snapshot(sources,now).totalTokens,122);
+  assert.equal(snapshot(sources,now).complete,false);
+  accept(b,sample("codex",20));
+  let report = snapshot(sources,now);
+  assert.equal(report.complete,true);
+  assert.equal(report.totalTokens,257);
+  assert.equal(report.tokensPerMinute,14);
+  assert.equal(report.cost,.2);
+  accept(a,sample("claude",3,now+50));
+  assert.equal(accept(a,first),false);
+  report = snapshot(sources,now+100);
+  assert.equal(report.totalTokens,253);
+  assert.equal(report.inputTokens + report.outputTokens + report.cacheReadTokens + report.cacheCreationTokens,253);
+});
+
+test("disconnects, stale observations, idle heartbeats and midnight do not invent fresh usage", () => {
+  const sources = parseSources(["gemini","desk:grok"]);
+  const [a,b] = sources;
+  accept(a,sample("gemini",1));
+  accept(b,sample("grok",2));
+  b.closed = true;
+  let report = snapshot(sources,now+10);
+  assert.deepEqual(report.sources.map(row=>row.status),["live","offline"]);
+  assert.equal(report.tokensPerMinute,7);
+  assert.equal(report.totalTokens,233);
+  report = snapshot(sources,now+90_000);
+  assert.equal(report.tokensPerMinute,null);
+  assert.equal(report.sources[0].status,"stale");
+  const heartbeat = sample("gemini",1,now+95_000);
+  delete heartbeat.cost;
+  accept(a,heartbeat);
+  report = snapshot(sources,now+96_000);
+  assert.equal(report.cost,undefined);
+  assert.equal(report.totalTokens,233);
+  const tomorrow = now + 86400000;
+  assert.equal(snapshot(sources,tomorrow).totalTokens,null);
+  accept(a,sample("gemini",6,tomorrow));
+  assert.equal(snapshot(sources,tomorrow).totalTokens,121);
+  assert.equal(snapshot(sources,tomorrow).complete,false);
+});
+
+test("only known agent and SSH names can reach the launcher", () => {
+  for (const key of ["bad host:claude","--control:codex","local:codex","user@host:codex","foo;bar:gemini","unknown"])
+    assert.throws(()=>parseSources([key]));
+  assert.throws(()=>parseSources(["dev:claude","DEV:claude"]));
+  const [source] = parseSources(["build:claude"]);
+  const cmd = invocation(source,true,"/private/path");
+  assert.ok(cmd.includes("BatchMode=yes") && cmd.includes("StrictHostKeyChecking=yes"));
+  assert.ok(!cmd.includes("/private/path"));
+  assert.deepEqual(cmd.slice(-8),["stream","--totals","--offline","--agent","claude","--timezone","UTC","--no-cost"]);
+  for (const value of [sample("codex",1),sample("claude",-1),{...sample("claude",5),totalTokens:1},null])
+    assert.throws(()=>accept(source,value));
+});
+
+const executable = process.env.TURBOTOKENS_BIN && resolve(process.env.TURBOTOKENS_BIN);
+const cli = fileURLToPath(new URL("./live.mjs", import.meta.url));
+const native = { skip: !executable, timeout: 20_000 };
+
+function setup(t) {
+  const home = mkdtempSync(join(tmpdir(),"tt-live-"));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const env = {HOME:home,USERPROFILE:home,PATH:home,TZ:"UTC",TURBOTOKENS_BIN:executable};
+  const write = (folder, output) => {
+    const dir = join(folder,".claude","projects","demo");
+    mkdirSync(dir,{recursive:true});
+    appendFileSync(join(dir,"a.jsonl"),JSON.stringify({
+      timestamp:new Date().toISOString(), sessionId:"private-session", requestId:"private-request",version:"2.0.0",
+      message:{id:"private-message",model:"claude-opus-5-5",usage:{
+        input_tokens:10,output_tokens:output,cache_creation_input_tokens:5,cache_read_input_tokens:100
+      }}
+    })+"\n");
+  };
+  return {home,env,write};
+}
+
+test("the native producer emits one initial total and only the net growth of an updated response", native, async t => {
+  const {home,env,write} = setup(t);
+  write(home,7);
+  const child = spawn(executable,["stream","--totals","--offline","--agent","claude","--timezone","UTC"],{env,cwd:home});
+  const lines = createInterface({input:child.stdout});
+  t.after(()=>{lines.close();child.kill()});
+  const next = async () => JSON.parse((await once(lines,"line"))[0]);
+  const seed = await next();
+  assert.equal(seed.totalTokens,122);
+  assert.equal(seed.tokensPerMinute,0);
+  assert.equal(seed.type,"totals");
+  assert.ok(!JSON.stringify(seed).includes("private-"));
+  const update = next();
+  write(home,17);
+  const result = await update;
+  assert.equal(result.totalTokens,132);
+  assert.equal(result.tokensPerMinute,10);
+  assert.ok(result.cost > seed.cost);
+  const distinct = next();
+  write(home,17);
+  write(home,23);
+  assert.equal((await distinct).totalTokens,138);
+});
+
+test("all five agents support a cost-free initial snapshot", native, t => {
+  const {home,env} = setup(t);
+  const child = spawnSync(process.execPath, [cli,"--no-cost","--once","claude","codex","gemini","grok","antigravity"],
+    {env,cwd:home,encoding:"utf8",timeout:15000});
+  assert.equal(child.status,0,child.stderr);
+  const report = JSON.parse(child.stdout);
+  assert.equal(report.sources.length,5);
+  assert.equal(report.complete,true);
+  assert.equal(report.totalTokens,0);
+  assert.ok(!child.stdout.includes('"cost"'));
+});
+
+test("two isolated native readers combine through an SSH stand-in without a network", {
+  ...native,skip:!executable || process.platform==="win32"
+}, t => {
+  const {home,env,write} = setup(t);
+  write(home,7);
+  write(join(home,"other"),21);
+  // PATH contains only this temporary directory. No real SSH executable
+  // or login is available to this test.
+  writeFileSync(join(home,"ssh"),`#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != "test-device" ]; do shift; done
+[ "$1" = "test-device" ] && [ "$2" = "turbotokens" ] || exit 42
+shift 2
+export HOME="$HOME/other" USERPROFILE="$HOME/other"
+exec "$TURBOTOKENS_BIN" "$@"
+`,{mode:0o700});
+  const child = spawnSync(process.execPath,[cli,"--once","--json","claude","test-device:claude"],
+    {env,cwd:home,encoding:"utf8",timeout:15000});
+  assert.equal(child.status,0,child.stderr);
+  const report = JSON.parse(child.stdout);
+  assert.equal(report.complete,true);
+  assert.equal(report.totalTokens,258);
+  assert.equal(report.sources.length,2);
+  assert.ok(!child.stdout.includes("private-"));
+});

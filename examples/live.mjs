@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+// One current UTC snapshot per machine and agent. Requires stream --totals.
+// Uses only Node built-ins. Pass named SSH hosts you already trust and use.
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const USAGE = `Usage: node examples/live.mjs [--json] [--once] [--no-cost] AGENT [HOST:AGENT ...]
+
+Examples:
+  node examples/live.mjs claude codex
+  node examples/live.mjs --once --json claude buildbox:codex
+
+Agents: claude, codex, gemini, grok, antigravity
+Hosts must be SSH aliases with known host keys and non-interactive authentication.
+All clocks must agree. Use a single name per machine and separate histories.`;
+const FRESH_MS = 90_000;
+const FIELDS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"];
+const dateAt = ms => new Date(ms).toISOString().slice(0, 10);
+const validNumber = n => Number.isFinite(n) && n >= 0;
+const validCount = n => Number.isSafeInteger(n) && n >= 0;
+
+export function parseSources(args) {
+  if (!args.length) throw Error(USAGE);
+  const seen = new Set();
+  return args.map(arg => {
+    const match = /^(?:([A-Za-z0-9][A-Za-z0-9._-]*):)?(claude|codex|gemini|grok|antigravity)$/.exec(arg);
+    if (!match) throw Error("Expected AGENT or HOST:AGENT. Use --help to see supported names.");
+    const [,host,agent] = match;
+    if (host && /^(local|localhost|127\.0\.0\.1)$/i.test(host))
+      throw Error("For this machine, specify the agent without a host.");
+    const id = (host || "local") + ":" + agent;
+    if (seen.has(id.toLowerCase())) throw Error("Duplicate source " + id);
+    seen.add(id.toLowerCase());
+    return {id, host, agent};
+  });
+}
+
+export function invocation(source, noCost, executable = "turbotokens") {
+  const args = ["stream","--totals","--offline","--agent",source.agent,"--timezone","UTC"];
+  if (noCost) args.push("--no-cost");
+  // The remote command contains only fixed options and a validated agent ID.
+  // Never pass local paths, secrets, or arbitrary strings to the remote shell.
+  return source.host
+    ? ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+      "-o", "ConnectTimeout=10", source.host, "turbotokens", ...args]
+    : [executable, ...args];
+}
+
+export function accept(source, sample) {
+  const at = Date.parse(sample?.observedAt);
+  if (sample?.type !== "totals" || sample.agent !== source.agent || !Number.isFinite(at)
+    || sample.date !== dateAt(at) || !FIELDS.every(k=>validCount(sample[k]))
+    || !validCount(sample.totalTokens) || sample.totalTokens !== FIELDS.reduce((v,k)=>v+sample[k],0)
+    || !validNumber(sample.tokensPerMinute) || (sample.cost != null && !validNumber(sample.cost)))
+    throw Error("Invalid totals. Use a Turbo Tokens build that supports stream --totals.");
+  if (source.at > at) return false;
+  // A replayed line or a heartbeat must never increment a counter.
+  source.at = at;
+  source.last = sample;
+  return true;
+}
+
+export function snapshot(sources, now = Date.now()) {
+  const date = dateAt(now);
+  const rows = sources.map(({id,at,last,closed}) => {
+    const today = last?.date === date;
+    const fresh = today && Math.abs(now - at) < FRESH_MS;
+    const status = closed ? "offline" : !last ? "waiting" : fresh ? "live" : "stale";
+    const row = {id,status,observedAt:last?.observedAt ?? null};
+    if (today) {
+      for (const key of [...FIELDS,"totalTokens"]) row[key] = last[key];
+      if (last.cost != null) row.cost = last.cost;
+      if (status === "live") row.tokensPerMinute = last.tokensPerMinute;
+    }
+    return row;
+  });
+  const known = rows.filter(row => row.totalTokens != null);
+  const live = rows.filter(row => row.status === "live");
+  const sum = (list,key) => list.reduce((n,row)=>n+row[key],0);
+  const report = { date, complete:live.length === rows.length, sources:rows };
+  for (const key of [...FIELDS,"totalTokens"]) {
+    report[key] = known.length ? sum(known,key) : null;
+    if (known.length && !validCount(report[key])) throw Error("Counter exceeds the safe integer range.");
+  }
+  if (known.length && known.every(row => row.cost != null)) report.cost = sum(known,"cost");
+  report.tokensPerMinute = live.length ? sum(live,"tokensPerMinute") : null;
+  return report;
+}
+
+function line(report) {
+  const fmt = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
+  const rate = item => fmt(item.tokensPerMinute) + " tok/min";
+  const price = item => item.cost == null ? "" : "  ~$" + item.cost.toFixed(2);
+  const title = report.date + " UTC  " + (report.complete ? "live" : "partial") + "  "
+    + fmt(report.totalTokens) + " tokens  " + rate(report) + price(report);
+  const details = report.sources.map(row =>
+    [row.id.padEnd(24),row.status.padEnd(8),fmt(row.totalTokens).padStart(14),rate(row).padStart(19),price(row)].join(" "));
+  return [title,...details].join("\n");
+}
+
+function run(argv) {
+  if (argv.includes("--help")) return console.log(USAGE);
+  const flags = new Set(["--once","--no-cost","--json"]);
+  const sources = parseSources(argv.filter(arg=>!flags.has(arg)));
+  const once = argv.includes("--once");
+  const json = argv.includes("--json") || !process.stdout.isTTY;
+  let timer, stopped = false;
+  const stop = code => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    clearTimeout(startup);
+    for (const item of sources) item.child?.kill();
+    process.exitCode = code;
+  };
+  function publish() {
+    if (stopped) return;
+    const now = Date.now();
+    const report = snapshot(sources,now);
+    if (once && sources.some(source=>!source.last && !source.closed)) return;
+    if (json) console.log(JSON.stringify(report));
+    else console.log((once ? "" : "\x1b[2J\x1b[H") + line(report));
+    if (once || sources.every(source=>source.closed)) return stop(report.complete ? 0 : 1);
+    // Only schedule the next freshness boundary or UTC day change. No polling.
+    clearTimeout(timer);
+    const midnight = Date.parse(report.date + "T00:00:00Z") + 86400000;
+    const expiry = sources.filter(item=>!item.closed && item.at + FRESH_MS > now).map(item=>item.at + FRESH_MS);
+    timer = setTimeout(publish, Math.min(midnight, ...expiry) - now + 1);
+  }
+  const startup = setTimeout(() => {
+    for (const item of sources) {
+      if (!item.last && !item.closed) console.error(item.id + " is still waiting for its first snapshot");
+    }
+    if (once) {
+      for (const item of sources) if (!item.last) item.closed = true;
+      publish();
+    }
+  }, 30000);
+  process.once("SIGINT", ()=>stop(130));
+  process.once("SIGTERM", ()=>stop(143));
+  process.stdout.on("error", error => stop(error.code === "EPIPE" ? 0 : 1));
+  for (const source of sources) {
+    const [bin,...args] = invocation(source,argv.includes("--no-cost"),process.env.TURBOTOKENS_BIN);
+    const child = source.child = spawn(bin,args,{stdio:["ignore","pipe","inherit"]});
+    const end = reason => {
+      if (source.closed || stopped) return;
+      source.closed = true;
+      console.error(source.id + " offline. " + reason);
+      publish();
+    };
+    child.on("error", e=>end(e.message));
+    child.on("close", code=>end("Stream exited with " + code));
+    const reader = createInterface({input:child.stdout,crlfDelay:Infinity});
+    reader.on("line", raw => {
+      if (source.closed || stopped) return;
+      try {
+        const sample = JSON.parse(raw);
+        if (argv.includes("--no-cost")) delete sample.cost;
+        if (accept(source,sample)) publish();
+      } catch (error) {
+        child.kill();
+        end(error instanceof SyntaxError ? "Expected NDJSON." : error.message);
+      }
+    });
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { run(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}
