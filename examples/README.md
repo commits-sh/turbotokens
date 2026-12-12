@@ -94,17 +94,16 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 
 ## Watch more than one machine
 
-Run from the repository root with the source binary on `PATH`. If the binary is only in the build directory, set `TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"` in the local environment.
+Run from the repository root with [Turbo Tokens v1.3.0 or later](../docs/installation.md) on `PATH`. For a local source build, you can point `TURBOTOKENS_BIN` at the executable instead.
 
 ```sh
-export TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"
 node examples/live.mjs --once --json claude codex
 node examples/live.mjs --web claude codex
 node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
 
-The first command after `export` prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
+The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
 Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. Relaunch the example to retry a disconnected host.
 
@@ -130,8 +129,8 @@ The screenshot uses synthetic histories for two machines and a local SSH stand-i
 ## Test your integration
 
 ```sh
-TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens" node --test examples/*.test.mjs
-python3 rust/bench/live-replay.py --turbotokens rust/target/release/turbotokens \
+TURBOTOKENS_BIN="$(command -v turbotokens)" node --test examples/*.test.mjs
+python3 rust/bench/live-replay.py --turbotokens "$(command -v turbotokens)" \
   --samples 20 --output replay.json
 ```
 
