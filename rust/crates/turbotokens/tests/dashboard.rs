@@ -39,6 +39,20 @@ fn dashboard_only_embeds_aggregates_and_never_overwrites_files() {
             .output()
             .unwrap()
     };
+    for (args, flag) in [
+        (vec!["--since", "20260230"], "--since"),
+        (vec!["--until", "2026-13-01"], "--until"),
+        (
+            vec!["--since", "20260201", "--until", "20260131"],
+            "--since",
+        ),
+        (vec!["--timezone", "UNDEFINED/ZONE"], "--timezone"),
+    ] {
+        let invalid = run(&args);
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains(flag));
+        assert!(!fixture.path("turbotokens.html").exists());
+    }
     let result = run(&[
         "--since",
         "20260201",

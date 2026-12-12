@@ -292,6 +292,9 @@ fn parse_command(
                         .to_string(),
                 );
             }
+            if args.totals && (args.shared.since.is_some() || args.shared.until.is_some()) {
+                return Err("--totals covers today. Use daily --json with --since or --until to select a date range.".into());
+            }
             Ok(Command::Live(args))
         }
         "daemon" => {

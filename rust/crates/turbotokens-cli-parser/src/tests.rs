@@ -353,6 +353,12 @@ fn totals_is_opt_in_and_always_machine_readable() {
         };
         assert!(args.totals && args.shared.json && args.shared.no_cost);
         assert_eq!(args.agent, LiveAgent::Codex);
+        for flag in ["--since", "--until"] {
+            assert!(
+                parse_error(&["turbotokens", command, "--totals", flag, "20260419"])
+                    .contains("today")
+            );
+        }
     }
 }
 

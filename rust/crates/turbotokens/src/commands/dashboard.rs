@@ -12,6 +12,7 @@ const EMPTY_DATA: &str = r#"<script type="application/json" id="report-data">nul
 const SAMPLE: &str = r#"<script type="application/json" id="sample-data">"#;
 
 pub(crate) fn run(args: &DashboardArgs) -> Result<()> {
+    super::validate_report_window(&args.shared)?;
     let html = if args.demo {
         TEMPLATE.to_owned()
     } else {

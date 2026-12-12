@@ -328,7 +328,44 @@ fn render_blocks_once(args: &BlocksArgs) -> Result<()> {
     Ok(())
 }
 
+/// The dashboard and totals feed include the selected day in their data.
+/// Refuse a bad window before reading logs or writing a mislabeled export.
+fn validate_report_window(shared: &SharedArgs) -> Result<()> {
+    let tz = crate::parse_tz(shared.timezone.as_deref());
+    if let Some(name) = &shared.timezone
+        && tz.is_none()
+    {
+        return Err(crate::cli_error(format!(
+            "Unknown --timezone '{name}'. Use UTC or an IANA time zone such as America/Chicago."
+        )));
+    }
+    let (start, end) = crate::date_range_bounds_ms(
+        shared.since.as_deref(),
+        shared.until.as_deref(),
+        tz.as_ref(),
+    );
+    for (flag, value, parsed) in [
+        ("--since", &shared.since, start),
+        ("--until", &shared.until, end),
+    ] {
+        if let Some(date) = value
+            && parsed.is_none()
+        {
+            return Err(crate::cli_error(format!(
+                "Invalid {flag} date '{date}'. Use a calendar date in YYYYMMDD or YYYY-MM-DD format."
+            )));
+        }
+    }
+    if matches!((start, end), (Some(a), Some(b)) if a >= b) {
+        return Err(crate::cli_error("--since must be on or before --until."));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_live(args: LiveArgs) -> Result<()> {
+    if args.totals {
+        validate_report_window(&args.shared)?;
+    }
     match args.agent {
         LiveAgent::Claude => crate::adapter::claude::run_live(&args),
         LiveAgent::Codex => crate::adapter::codex::run_live(&args),
