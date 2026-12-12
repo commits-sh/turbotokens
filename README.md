@@ -26,7 +26,7 @@
 npx turbotokens --last 7
 ```
 
-Requires Node.js and npm install scripts. You can also [install the native Rust CLI](#install). Add `--offline` to skip price updates. Older builds can miss prices for newer models.
+Requires Node.js and npm install scripts. **npm currently covers 18 agents.** [Install the native CLI](#install) for all 19 and the latest released prices. Add `--offline` to skip price updates. Older builds can miss prices for newer models.
 
 > **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic counting in the menu bar. It includes Turbo Tokens and handles updates. Pair with GitHub to [send usage totals to your profile](https://commits.sh/docs/mac-app). Requires Apple silicon and macOS 14+.
 
@@ -61,7 +61,9 @@ Compare devices, switch the table to **Efficiency** for cost per 1,000 output to
 | Linux | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-x64.tar.gz) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-arm64.tar.gz) · [Install script](docs/installation.md#linux) |
 | Windows | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip) · [PowerShell and WSL](docs/installation.md#windows) |
 
-**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.2.1**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5**. The standalone HTML works today with v1.2.1 exports. The `dashboard` command, `stream --totals`, updated offline prices and stream fixes below require a [source build](#build-from-source).
+**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.2.1**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5** and lacks Muse reports, Gemini CLI streaming and Antigravity streaming.
+
+The standalone HTML works with v1.2.1 exports. The `dashboard` command, `stream --totals`, updated offline prices and stream fixes below require a [source build](#build-from-source).
 
 <a id="eighteen-agents-one-daily-report"></a>
 
@@ -110,7 +112,7 @@ Agent formats differ. Available model, project, cache, and session details depen
 turbotokens live --agent codex --offline
 ```
 
-Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Choose `claude` (default), `codex`, `gemini`, `antigravity` or `grok`. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
+Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Choose `claude` (default), `codex` or `grok`. Native v1.2.0 and later also support `gemini` and `antigravity`. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
