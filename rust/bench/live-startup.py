@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compare native Claude stream startup on a temporary synthetic history (Linux/macOS)."""
+"""Compare native stream startup on a temporary synthetic history (Linux/macOS)."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -18,7 +18,42 @@ from compare import fixture_counters
 
 MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"]
 COUNTERS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"]
-COMMAND = ["stream", "--agent", "claude", "--timezone", "UTC", "--offline"]
+CODEX_MODEL = "gpt-6.3-astra"
+
+
+def codex_history(root, billions, day):
+    """One long session, with a response between usage records to stress buffering."""
+    turns = max(1, round(billions * 50_000))
+    if turns > 86_400_000:
+        raise ValueError("Too many distinct millisecond timestamps for one UTC day")
+    start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+    sessions = root / "sessions"
+    sessions.mkdir(parents=True)
+    with (sessions / "synthetic.jsonl").open("w") as out:
+        def write(kind, payload, offset=0):
+            stamp = (start + timedelta(milliseconds=offset)).isoformat(timespec="milliseconds")
+            line = {"type": kind, "timestamp": stamp.replace("+00:00", "Z"), "payload": payload}
+            out.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+        write("session_meta", {"id": "synthetic"})
+        write("turn_context", {"model": CODEX_MODEL})
+        usage = {"input_tokens": 19_000, "cached_input_tokens": 17_000,
+                 "output_tokens": 1_000, "total_tokens": 20_000}
+        for i in range(turns):
+            write("response_item", {"type": "message", "content": [{"text": "x" * 2000}]}, i)
+            write("event_msg", {"type": "token_count", "info": {"last_token_usage": usage}}, i)
+    return [2_000 * turns, 1_000 * turns, 0, 17_000 * turns]
+
+
+def compare_daily(variants, agent, env, expected):
+    """Outside the timer, compare stable JSON with the pricing fields removed."""
+    args = [agent, "daily", "--offline", "--timezone", "UTC", "--json", "--no-cost"]
+    outputs = [subprocess.check_output([variants[name][0], *args], cwd=env["HOME"], env=env)
+               for name in ("release", "source")]
+    totals = json.loads(outputs[0])["totals"]
+    if outputs[0] != outputs[1] or [totals[key] for key in COUNTERS] != expected:
+        raise RuntimeError("Daily JSON disagrees between builds or with the fixture")
+    return hashlib.sha256(outputs[0]).hexdigest()
 
 
 def sample(binary, args, env, expected, day):
@@ -49,6 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True, type=Path, help="Native released binary")
     parser.add_argument("--candidate", required=True, type=Path, help="Native build with stream --totals")
+    parser.add_argument("--agent", choices=["claude", "codex"], default="claude")
     parser.add_argument("--billions", type=float, default=1)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--output", required=True, type=Path)
@@ -59,18 +95,24 @@ def main():
     day = started.date().isoformat()
     with tempfile.TemporaryDirectory(prefix="tt-startup-") as temp:
         folder = Path(temp)
-        data = folder / ".claude"
+        data = folder / ("." + args.agent)
         env = {"HOME": temp, "USERPROFILE": temp, "PATH": os.environ["PATH"], "TZ": "UTC",
-               "CLAUDE_CONFIG_DIR": str(data), "TURBOTOKENS_CACHE_DIR": str(folder / "cache")}
-        subprocess.run([sys.executable, Path(__file__).with_name("gen_scaling_data.py").resolve(),
-                        data, str(args.billions), "--day", day, "--models", *MODELS],
-                       check=True, env=env, cwd=temp)
+               "TURBOTOKENS_CACHE_DIR": str(folder / "cache")}
+        if args.agent == "codex":
+            expected = codex_history(data, args.billions, day)
+        else:
+            env["CLAUDE_CONFIG_DIR"] = str(data)
+            subprocess.run([sys.executable, Path(__file__).with_name("gen_scaling_data.py").resolve(),
+                            data, str(args.billions), "--day", day, "--models", *MODELS],
+                           check=True, env=env, cwd=temp)
+            expected = fixture_counters(data)
         files = list(data.rglob("*.jsonl"))
-        expected = fixture_counters(data)
 
-        variants = {"release": (args.baseline.resolve(), COMMAND),
-                    "source": (args.candidate.resolve(), COMMAND),
-                    "source_totals": (args.candidate.resolve(), COMMAND + ["--totals"])}
+        command = ["stream", "--agent", args.agent, "--timezone", "UTC", "--offline"]
+        variants = {"release": (args.baseline.resolve(), command),
+                    "source": (args.candidate.resolve(), command),
+                    "source_totals": (args.candidate.resolve(), command + ["--totals"])}
+        daily_hash = compare_daily(variants, args.agent, env, expected)
         results = {}
         for name, (binary, command) in variants.items():
             results[name] = {
@@ -90,7 +132,9 @@ def main():
             print(name, round(item["median_seconds"] * 1000, 1), "ms",
                   round(item["median_peak_rss_bytes"] / 2**20, 1), "MiB")
         metadata = {
-            "measured_at": started.isoformat(), "platform": platform.platform(), "models": MODELS,
+            "measured_at": started.isoformat(), "platform": platform.platform(), "agent": args.agent,
+            "models": MODELS if args.agent == "claude" else [CODEX_MODEL],
+            "runs": args.runs, "daily_no_cost_json_sha256": daily_hash,
             "method": "Warm OS reads. One warm-up each, rotating order. Start to first complete stdout line. "
                       "Peak process RSS up to termination after that line. All records on the same UTC day.",
             "files": len(files), "bytes": sum(path.stat().st_size for path in files),

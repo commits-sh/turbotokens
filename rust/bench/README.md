@@ -1,20 +1,25 @@
 # Benchmarks and accounting checks
 
-The December 12, 2026 UTC measurements distinguish the [published v1.2.1 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.2.1) from the [source build at 9b538ee](https://github.com/commits-sh/turbotokens/tree/9b538ee316a3eeb74dbb5c8b08caba4f1eed5eae). Both report the workspace version `1.2.1`. The executable SHA-256 values in [the raw data](results/2026-12-12) identify them unambiguously.
+The December 12, 2026 UTC measurements distinguish the [published v1.2.1 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.2.1) from the [source build at e3ec843](https://github.com/commits-sh/turbotokens/tree/e3ec84351cfcb12fc6633b5f3a1ce387d34b04f9). Both report the workspace version `1.2.1`. The executable SHA-256 values in [the raw data](results/2026-12-12) identify them unambiguously.
 
 ## Live accounting
 
 Starting an agent monitor and noticing a new record are separate measurements.
 
-| Claude startup | Median time to first line | Median peak memory |
-| --- | ---: | ---: |
-| v1.2.1 `stream` | 941 ms | 1,200 MiB |
-| Source `stream` | 407 ms | 482 MiB |
-| Source `stream --totals` | 354 ms | 322 MiB |
+| Session data | Command | Median time to first line | Median peak memory |
+| --- | --- | ---: | ---: |
+| [Claude Code](results/2026-12-12/live-startup.json) | v1.2.1 `stream` | 752 ms | 1,200 MiB |
+| Claude Code | Source `stream` | 336 ms | 485 MiB |
+| Claude Code | Source `stream --totals` | 309 ms | 317 MiB |
+| [Codex](results/2026-12-12/codex-startup.json) | v1.2.1 `stream` | 390 ms | 541 MiB |
+| Codex | Source `stream` | 227 ms | 104 MiB |
+| Codex | Source `stream --totals` | 216 ms | 81 MiB |
 
-[Startup samples](results/2026-12-12/live-startup.json) cover 317,010 records in six files, all on the same UTC day, with warm OS reads. The timer runs from launching a native process until the first complete line of stdout. Peak RSS is measured through termination immediately after that line. Twelve rotated runs per mode follow one warm-up. Each process must return the same four token categories as the generated records. The regular stream can replay events after that first line. The totals stream skips this replay.
+The Claude run covers 317,010 synthetic records in six files (725 MB). The Codex run uses one 233 MB session with 100,000 turns, each with a response and a usage record. All records fall on one UTC day. Each reader must return the same four token categories as the generated records. For both agents, `daily --json --no-cost` also matched byte for byte across the two builds outside the timer.
 
-In a separate [accounting replay](live-replay.md), the [release](results/2026-12-12/release-live.json) failed 3 of 114 checks on growing Claude responses. The [source build](results/2026-12-12/source-live.json) passed all 114. With a running stream, 20 small synthetic Claude writes took **14 ms median, 100 ms p95** from append to matching event at the default 100 ms check interval. Model generation, agent buffering, SSH, UI rendering and external services are outside that timer.
+The timer runs from launching a native process until the first complete line of stdout. Peak RSS is measured through termination immediately after that line. Twelve rotated runs per mode follow one warm-up. The regular stream can replay events after that first line. The totals stream skips this replay.
+
+In a separate [accounting replay](live-replay.md), the [release](results/2026-12-12/release-live.json) failed 3 of 114 checks on growing Claude responses. The [source build](results/2026-12-12/source-live.json) passed all 114. With a running stream, 20 small synthetic Claude writes took **18 ms median, 103 ms p95** from append to matching event at the default 100 ms check interval. Model generation, agent buffering, SSH, UI rendering and external services are outside that timer.
 
 ## Repeated reports
 
@@ -22,13 +27,13 @@ All numbers below are milliseconds, lower is faster. The release (`baseline` in 
 
 | Data | Report and samples | v1.2.1 | Source | ccusage 20.1.3 | Tokscale 4.25.0 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 72 MB, 6 files | [Daily](results/2026-12-12/daily.json) | 9.1 | 9.4 | 28.7 | — |
-| 72 MB, 1,000 files | [Daily](results/2026-12-12/many.json) | 14.0 | 11.2 | 43.0 | — |
-| 725 MB, 6 files | [Daily](results/2026-12-12/daily.json) | 7.7 | 8.0 | 164.6 | — |
-| 72 MB, 6 files | [Monthly](results/2026-12-12/monthly.json) | 42.7 | 10.4 | 38.9 | 131.0 |
-| 725 MB, 6 files | [Monthly](results/2026-12-12/monthly.json) | 291.3 | 9.4 | 246.1 | 848.3 |
+| 72 MB, 6 files | [Daily](results/2026-12-12/daily.json) | 18.3 | 13.9 | 48.4 | — |
+| 72 MB, 1,000 files | [Daily](results/2026-12-12/many.json) | 15.3 | 14.3 | 47.7 | — |
+| 725 MB, 6 files | [Daily](results/2026-12-12/daily.json) | 16.5 | 13.2 | 245.3 | — |
+| 72 MB, 6 files | [Monthly](results/2026-12-12/monthly.json) | 45.7 | 14.5 | 40.0 | 127.8 |
+| 725 MB, 6 files | [Monthly](results/2026-12-12/monthly.json) | 310.2 | 9.6 | 261.4 | 867.3 |
 
-The released monthly command took longer than ccusage at both sizes. The source build reuses daily Claude cache entries for unfiltered monthly and weekly reports. A separate [cache experiment](results/2026-12-12/cache.json) on 725 MB took **272.38 ms** with the parse cache disabled and **8.43 ms** with it enabled. Every cached and uncached daily JSON result matched byte for byte. Both modes used warm OS reads. A cold disk or a history being modified can give different results.
+The released monthly command took longer than ccusage at both sizes. The source build reuses daily Claude cache entries for unfiltered monthly and weekly reports. A separate [cache experiment](results/2026-12-12/cache.json) on 725 MB took **303.80 ms** with the parse cache disabled and **11.61 ms** with it enabled. Every cached and uncached daily JSON result matched byte for byte. Both modes used warm OS reads. A cold disk or a history being modified can give different results.
 
 ### What we measured
 
@@ -76,6 +81,8 @@ CLAUDE_CONFIG_DIR="$results/tok-10B" TURBOTOKENS_BIN="$source_bin" \
   bash rust/bench/warm-bench.sh 12 "$results/cache.json"
 python3 rust/bench/live-startup.py --baseline "$release_bin" --candidate "$source_bin" \
   --billions 10 --runs 12 --output "$results/live-startup.json"
+python3 rust/bench/live-startup.py --baseline "$release_bin" --candidate "$source_bin" \
+  --agent codex --billions 2 --runs 12 --output "$results/codex-startup.json"
 python3 rust/bench/live-replay.py --turbotokens "$source_bin" \
   --samples 20 --output "$results/source-live.json"
 ```
