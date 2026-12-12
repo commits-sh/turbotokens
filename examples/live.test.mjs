@@ -183,6 +183,18 @@ test("daily, cached and live totals agree on microsecond records, including unkn
   assert.equal(live.zeroCostTokens,515000);
 });
 
+test("Claude discovers the first session directory after a zero snapshot", native, async t => {
+  const {home,env,write} = setup(t);
+  const child = spawn(executable,["stream","--totals","--offline","--agent","claude","--timezone","UTC"],{env,cwd:home});
+  const lines = createInterface({input:child.stdout});
+  t.after(()=>{lines.close();child.kill()});
+  const next = async () => JSON.parse((await once(lines,"line"))[0]);
+  assert.equal((await next()).totalTokens,0);
+  const update = next();
+  write(home,7);
+  assert.equal((await update).totalTokens,122);
+});
+
 test("the native producer emits one initial total and only the net growth of an updated response", native, async t => {
   const {home,env,write} = setup(t);
   write(home,7);

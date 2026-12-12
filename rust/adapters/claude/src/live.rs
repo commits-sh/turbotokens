@@ -31,7 +31,7 @@ const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
 /// endpoint (`--serve`).
 pub fn run_live(args: &LiveArgs) -> Result<()> {
     let shared = &args.shared;
-    let paths = crate::paths::claude_paths()?;
+    let paths = crate::paths::claude_watch_paths()?;
     let mut state = LiveState::new(
         shared,
         AlertThresholds {

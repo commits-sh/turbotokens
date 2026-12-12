@@ -10,6 +10,16 @@ use crate::{TimestampMs, parse_ts_timestamp};
 use turbotokens_adapter_common::collect_usage_files;
 
 pub fn claude_paths() -> Result<Vec<PathBuf>> {
+    resolve_claude_paths(false)
+}
+
+/// Keep default roots on the watch list even before the first session exists.
+/// A configured directory still gets the usual typo and existence checks.
+pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
+    resolve_claude_paths(true)
+}
+
+fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut seen = FxHashSet::default();
     if let Ok(env_paths) = env::var("CLAUDE_CONFIG_DIR") {
@@ -36,7 +46,7 @@ pub fn claude_paths() -> Result<Vec<PathBuf>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join(".config"));
     for path in [xdg.join("claude"), home.join(".claude")] {
-        if path.join("projects").is_dir() && seen.insert(path.clone()) {
+        if (watch || path.join("projects").is_dir()) && seen.insert(path.clone()) {
             paths.push(path);
         }
     }

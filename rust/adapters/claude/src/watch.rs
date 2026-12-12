@@ -134,6 +134,9 @@ pub(crate) struct WatchIndex {
     single_thread: bool,
     pub(crate) cursors: FxHashMap<PathBuf, FileCursor>,
     known_paths: FxHashSet<PathBuf>,
+    /// Files present before live accounting began but unavailable on the
+    /// initial read. Their first successful scan must not spike the burn rate.
+    pending_seeds: FxHashSet<PathBuf>,
     deduped_indexes: FxHashMap<u64, SmallIndexVec>,
     pub(crate) deduped: Vec<DailyLoadedEntry>,
     deduped_sessions: Vec<Arc<str>>,
@@ -163,6 +166,7 @@ impl WatchIndex {
             single_thread: shared.single_thread,
             cursors: FxHashMap::default(),
             known_paths: FxHashSet::default(),
+            pending_seeds: FxHashSet::default(),
             deduped_indexes: FxHashMap::default(),
             deduped: Vec::new(),
             deduped_sessions: Vec::new(),
@@ -199,6 +203,8 @@ impl WatchIndex {
         for (file, snapshot) in files.iter().zip(contents) {
             if let Some(snapshot) = snapshot {
                 self.apply_snapshot(file, snapshot, sink);
+            } else {
+                self.pending_seeds.insert(file.clone());
             }
         }
     }
@@ -288,6 +294,7 @@ impl WatchIndex {
         sink: &mut impl FnMut(WatchOutcome),
     ) {
         let FileSnapshot { cursor, raw } = snapshot;
+        let recovered_seed = self.pending_seeds.remove(path);
         let project = Arc::clone(&cursor.project);
         let session_id = Arc::clone(&cursor.session_id);
         self.known_paths.insert(path.to_path_buf());
@@ -312,7 +319,7 @@ impl WatchIndex {
                         let current = self.current_occurrences.entry(identity).or_default();
                         *current += 1;
                         let known = self.known_usage.entry(identity).or_default();
-                        let historical = *current <= known.occurrences;
+                        let historical = recovered_seed || *current <= known.occurrences;
                         known.occurrences = known.occurrences.max(*current);
                         known.peak_tokens = known
                             .peak_tokens
@@ -329,7 +336,8 @@ impl WatchIndex {
                         self.current_occurrences.entry(identity).or_insert(1);
                         let known = self.known_usage.entry(identity).or_default();
                         known.occurrences = known.occurrences.max(1);
-                        let historical = total_tokens(previous.usage) < known.peak_tokens;
+                        let historical =
+                            recovered_seed || total_tokens(previous.usage) < known.peak_tokens;
                         known.peak_tokens = known
                             .peak_tokens
                             .max(total_tokens(self.deduped[index].usage));
@@ -396,7 +404,20 @@ struct FileSnapshot {
 }
 
 fn read_snapshot(path: &Path) -> Option<FileSnapshot> {
-    read_change(path, None).ok().flatten()
+    // A rewrite may briefly cross the opening read. Do not retry permanent
+    // errors or wait indefinitely for an active agent to stop writing.
+    for _ in 0..3 {
+        match read_change(path, None) {
+            Ok(snapshot) => return snapshot,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::UnexpectedEof
+                ) => {}
+            Err(_) => break,
+        }
+    }
+    None
 }
 
 // FxHasher writes are sensitive to chunk boundaries. Always start at byte
@@ -407,8 +428,17 @@ const BLOCK_BYTES: usize = 256 * 1024;
 /// A different prefix requires a global dedup rebuild (Ok(None)). A failed
 /// read must leave the cursor and counts untouched so it can be retried.
 fn read_change(path: &Path, old: Option<&FileCursor>) -> io::Result<Option<FileSnapshot>> {
-    let mut file = fs::File::open(path)?;
+    let file = fs::File::open(path)?;
     let before = FileStamp::new(path, &file.metadata()?);
+    read_open_prefix(path, old, file, before)
+}
+
+fn read_open_prefix(
+    path: &Path,
+    old: Option<&FileCursor>,
+    mut file: fs::File,
+    before: FileStamp,
+) -> io::Result<Option<FileSnapshot>> {
     let position = old.map_or(0, FileCursor::position);
     if position > before.size
         || old.is_some_and(|cursor| {
@@ -451,11 +481,32 @@ fn read_change(path: &Path, old: Option<&FileCursor>) -> io::Result<Option<FileS
         }
         start = end;
     }
-    let after = FileStamp::new(path, &file.metadata()?);
+    let after = FileStamp::new(path, &fs::metadata(path)?);
     if before != after {
-        return Err(io::ErrorKind::Interrupted.into());
+        // A growing file is common at startup. Verify the entire opening
+        // prefix a second time. Keep the old byte limit so the next tick
+        // consumes exactly the pending suffix, including a partial line.
+        if after.size <= before.size || !before.same_file(&after) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let mut verify = fs::File::open(path)?;
+        let mut remaining = before.size;
+        let mut check = FxHasher::default();
+        while remaining > 0 {
+            let len = remaining.min(BLOCK_BYTES as u64) as usize;
+            verify.read_exact(&mut buffer[..len])?;
+            check.write(&buffer[..len]);
+            remaining -= len as u64;
+        }
+        let latest = FileStamp::new(path, &fs::metadata(path)?);
+        if check.finish() != hash.finish()
+            || !before.same_file(&latest)
+            || latest.size < before.size
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
     }
-    cursor.stamp = Some(after);
+    cursor.stamp = Some(before);
     cursor.prefix_hash = Some(hash.finish());
     Ok(Some(FileSnapshot { cursor, raw }))
 }
@@ -503,6 +554,64 @@ mod tests {
         })
         .to_string()
             + "\n"
+    }
+
+    #[test]
+    fn growth_during_seed_keeps_history_and_consumes_the_suffix_once() {
+        use std::io::Write;
+        let first = line("one", 7);
+        let next = line("two", 14);
+        let split = next.len() / 2;
+        let prefix = format!("{}\n{first}{}", " ".repeat(BLOCK_BYTES), &next[..split]);
+        let fixture = fs_fixture!({"projects/p/history.jsonl": &prefix});
+        let path = fixture.path("projects/p/history.jsonl");
+        let file = fs::File::open(&path).unwrap();
+        let before = FileStamp::new(&path, &file.metadata().unwrap());
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&next.as_bytes()[split..])
+            .unwrap();
+        let seed = read_open_prefix(&path, None, file, before)
+            .unwrap()
+            .unwrap();
+        assert_eq!(seed.raw.len(), 1);
+        assert_eq!(seed.raw[0].usage.output_tokens, 7);
+        assert_eq!(seed.cursor.position(), prefix.len() as u64);
+        let appended = read_change(&path, Some(&seed.cursor)).unwrap().unwrap();
+        assert_eq!(appended.raw.len(), 1);
+        assert_eq!(appended.raw[0].usage.output_tokens, 14);
+        assert!(
+            read_change(&path, Some(&appended.cursor))
+                .unwrap()
+                .unwrap()
+                .raw
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn failed_seed_is_historical_but_later_growth_is_live() {
+        let fixture = fs_fixture!({"projects/p/other": ""});
+        let path = fixture.path("projects/p/history.jsonl");
+        let mut index = WatchIndex::new(&shared());
+        index.seed_files(std::slice::from_ref(&path), true, &mut |_| {
+            panic!("no data")
+        });
+        fs::write(&path, line("one", 7)).unwrap();
+        let mut historical = Vec::new();
+        let mut accept = |outcome| match outcome {
+            WatchOutcome::Added {
+                historical: old, ..
+            } => historical.push(old),
+            _ => panic!("unexpected replay"),
+        };
+        index.poll_file(&path, &mut accept);
+        fs::write(&path, line("one", 7) + &line("two", 14)).unwrap();
+        index.poll_file(&path, &mut accept);
+        assert_eq!(historical, [true, false]);
+        assert_eq!(index.deduped.len(), 2);
     }
 
     #[test]
