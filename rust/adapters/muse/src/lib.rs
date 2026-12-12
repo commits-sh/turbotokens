@@ -7,7 +7,7 @@ mod paths;
 mod report;
 
 use crate::{
-    PricingMap, Result, UsageTableOptions, cli::AgentCommandArgs, print_json_or_jq,
+    PricingMap, Result, UsageTableOptions, cli::AgentCommandArgs, print_usage_json,
     print_usage_table_with_options, sort_summaries, wants_json,
 };
 
@@ -30,11 +30,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         turbotokens_core::summary_period(row)
     });
     if wants_json(&shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &shared);
     }
     // Muse has not recorded a cache write so far; the column appears once it does.
     let table_options = UsageTableOptions {

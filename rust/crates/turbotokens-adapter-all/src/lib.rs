@@ -172,6 +172,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         let sections = requested_sections(kind, sections);
         let result = loader::load_sections(&sections, &shared)?;
         if wants_json(&shared) {
+            report::check_pricing(result.sections.iter().flat_map(|(_, rows)| rows), &shared)?;
             return report::print_sections_report_json(
                 &result.sections,
                 kind,
@@ -192,6 +193,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     }
     let result = loader::load_rows(kind, &shared)?;
     if wants_json(&shared) {
+        report::check_pricing(&result.rows, &shared)?;
         let output = report::report_json_with_agents(&result.rows, kind, include_agents);
         return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
     }

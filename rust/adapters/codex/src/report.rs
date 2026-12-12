@@ -4,11 +4,10 @@ use serde_json::{Value, json};
 
 use crate::{
     Align, CodexGroup, CodexModelUsage, CodexServiceTier, CodexUsageBucket, Color, PricingMap,
-    Result, SimpleTable,
+    Result, SimpleTable, check_report_pricing,
     cli::{AgentReportKind, SharedArgs},
     color, format_currency, format_models_multiline, format_number, json_float,
     missing_pricing_model_for_token_total, print_box_title,
-    print_missing_pricing_warnings_for_models,
 };
 
 use super::speed::CodexSpeedPolicy;
@@ -363,10 +362,17 @@ pub(super) fn print_table_from_groups(
     }
     table.push(total_row);
     table.print()?;
+    check_pricing(groups, pricing, shared)
+}
+
+pub(super) fn check_pricing(
+    groups: &BTreeMap<String, CodexGroup>,
+    pricing: &PricingMap,
+    shared: &SharedArgs,
+) -> Result<()> {
+    if shared.no_cost {
+        return Ok(());
+    }
     let missing_models = codex_missing_pricing_models(groups, pricing);
-    print_missing_pricing_warnings_for_models(
-        missing_models.iter().map(String::as_str),
-        shared.offline,
-    );
-    Ok(())
+    check_report_pricing(missing_models.iter().map(String::as_str), shared)
 }

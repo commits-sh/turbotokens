@@ -30,6 +30,20 @@ turbotokens daily --sections daily,weekly,monthly --json
 
 The token total can include input, output, cache creation, and cache reads, depending on the source. Costs use recorded costs or model rates according to the adapter and calculation mode. Missing usage or unknown model pricing can make a report incomplete. Inspect `doctor` and the source agent's output when totals look unexpected.
 
+### Checking estimates before publication
+
+In builds after v1.3.0, daily, weekly, monthly and session reports warn on stderr when a reader flags a model with missing pricing. Those tokens still count. Only the usage with a known cost contributes to the estimate. Keep stderr separate from JSON.
+
+For a script that publishes costs, set `TURBOTOKENS_REQUIRE_PRICING=1` and check the exit status before replacing the last good report.
+
+```sh
+TURBOTOKENS_REQUIRE_PRICING=1 turbotokens daily --json --offline
+```
+
+If the selected rows contain flagged usage, this setting makes `--json` and `--jq` exit unsuccessfully with empty stdout. Try a pricing refresh by omitting `--offline`, or supply the model's known rates in `defaults.pricingOverrides`. A recorded zero in Claude's auto mode and an explicit free rate are valid. Use `--no-cost` for a token-only report.
+
+This check covers missing model rates that the reader detects. It cannot detect missing files or validate the price a provider charged. An updated price table can change estimates for past usage even when the token counts stay the same.
+
 ## Offline dashboard
 
 Open the [self-contained example](../examples/dashboard.html) in a browser and select **Import JSON**. The native v1.2.1 CLI can already export the required format. Use the same timezone and a unique filename on each device.

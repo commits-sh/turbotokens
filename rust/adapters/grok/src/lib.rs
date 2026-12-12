@@ -12,7 +12,7 @@ mod report;
 pub use live::run_live;
 
 use crate::{
-    PricingMap, Result, cli::AgentCommandArgs, print_json_or_jq, print_usage_table, sort_summaries,
+    PricingMap, Result, cli::AgentCommandArgs, print_usage_json, print_usage_table, sort_summaries,
     wants_json,
 };
 
@@ -32,11 +32,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     let mut rows = summarize_entries(&entries, args.kind)?;
     sort_summaries(&mut rows, &shared.order, turbotokens_core::summary_period);
     if wants_json(&shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &shared);
     }
     print_usage_table(
         "Grok Build Token Usage Report",

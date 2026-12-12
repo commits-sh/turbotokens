@@ -10,7 +10,7 @@ use serde::{
 use serde_json::{Value, json};
 
 use crate::{
-    Align, Color, ModelBreakdown, Result, SimpleTable, UsageSummary,
+    Align, Color, ModelBreakdown, Result, SimpleTable,
     cli::{AgentReportKind, SharedArgs, SortOrder},
     cli_error, color, format_currency, format_models_multiline, format_number, json_float,
     output::strip_cost_json,
@@ -338,7 +338,7 @@ pub(super) fn print_table(
         table.push(total_row);
     }
     table.print()?;
-    crate::print_missing_pricing_warnings(&all_rows_as_usage_summaries(rows), shared.offline);
+    check_pricing(rows, shared)?;
     if compact {
         eprintln!("\nRunning in Compact Mode");
         eprintln!("Expand terminal width to see cache metrics and total tokens");
@@ -346,30 +346,16 @@ pub(super) fn print_table(
     Ok(())
 }
 
-fn all_rows_as_usage_summaries(rows: &[AllRow]) -> Vec<UsageSummary> {
-    rows.iter()
-        .map(|row| UsageSummary {
-            date: None,
-            month: None,
-            week: None,
-            session_id: None,
-            project_path: None,
-            last_activity: None,
-            first_activity: None,
-            input_tokens: row.input_tokens,
-            output_tokens: row.output_tokens,
-            cache_creation_tokens: row.cache_creation_tokens,
-            cache_read_tokens: row.cache_read_tokens,
-            extra_total_tokens: row.total_tokens.saturating_sub(table_total_tokens(row)),
-            total_cost: row.total_cost,
-            credits: None,
-            message_count: None,
-            models_used: row.models_used.clone(),
-            model_breakdowns: row.model_breakdowns.clone(),
-            project: None,
-            versions: None,
-        })
-        .collect()
+pub(super) fn check_pricing<'a>(
+    rows: impl IntoIterator<Item = &'a AllRow>,
+    shared: &SharedArgs,
+) -> Result<()> {
+    let models = rows
+        .into_iter()
+        .flat_map(|row| &row.model_breakdowns)
+        .filter(|model| model.missing_pricing)
+        .map(|model| model.model_name.as_str());
+    crate::check_report_pricing(models, shared)
 }
 
 pub(super) fn all_report_title(

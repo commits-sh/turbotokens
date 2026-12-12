@@ -184,6 +184,15 @@ fn handle_connection(
         "daily" => {
             let rows = index.daily_rows(request.project.as_deref(), request.group_by_project);
             let mut response = empty_response(started_with, started, index);
+            let mut unpriced = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                for (j, model) in row.model_breakdowns.iter().enumerate() {
+                    if model.missing_pricing {
+                        unpriced.push((i, j));
+                    }
+                }
+            }
+            response.unpriced = Some(unpriced);
             response.rows = Some(rows);
             write_response(reader.get_mut(), &response)?;
             Ok(false)
@@ -222,6 +231,7 @@ fn empty_response(
         entries: Some(index.entries_indexed()),
         started_with: Some(started_with.clone()),
         rows: None,
+        unpriced: None,
         error: None,
     }
 }
@@ -382,6 +392,43 @@ mod tests {
             offline: true,
             timezone: Some("UTC".to_string()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn daily_socket_preserves_unpriced_usage_separately_from_recorded_costs() {
+        let unpriced = usage_line("b", 42)
+            .replace("claude-sonnet-4-20250514", "unpricedfixture987654")
+            .replace(r#","costUSD":0.01"#, "");
+        let fixture = fs_fixture!({
+            "projects/demo/test.jsonl": format!("{}\n{unpriced}\n", usage_line("a", 42)),
+        });
+        let shared = crate::cli::SharedArgs {
+            mode: CostMode::Auto,
+            ..shared()
+        };
+        let paths = vec![fixture.root().to_path_buf()];
+        let mut index = ResidentIndex::with_paths(&shared, paths.clone());
+        index.seed();
+        let socket = fixture.path("daemon.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let started_with = StartedWith::from_shared(&shared, &paths);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_connection(stream, &mut index, &started_with, Instant::now()).unwrap();
+        });
+        let rows = super::super::daemon_client::try_daily_from_socket_with_paths(
+            &socket, &shared, None, false, &paths,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let models = &rows[0].model_breakdowns;
+        assert_eq!(models.len(), 2);
+        for model in models {
+            assert_eq!(
+                model.missing_pricing,
+                model.model_name == "unpricedfixture987654"
+            );
         }
     }
 
