@@ -711,21 +711,6 @@ pub(super) fn scan_daily_line(
     });
 }
 
-pub(super) fn finish_daily_raw_entry(
-    raw: &DailyRawEntry,
-    project: &Arc<str>,
-    tz: Option<&JiffTimeZone>,
-    mode: CostMode,
-    pricing: Option<&PricingMap>,
-    out: &mut Vec<DailyLoadedEntry>,
-) {
-    // Watch/live paths handle a handful of entries per poll, so the clone is
-    // irrelevant there; the bulk report path consumes the raw entries and
-    // moves their strings into the loaded entries instead.
-    let mut interner = DateInterner::new();
-    finish_daily_raw_entry_owned(raw.clone(), project, tz, mode, pricing, &mut interner, out);
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_daily_raw_entry_owned(
     raw: DailyRawEntry,

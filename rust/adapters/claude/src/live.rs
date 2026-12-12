@@ -48,7 +48,15 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     // Seed from the existing logs: parallel reads feed the same per-chunk
     // handler the poller uses for appended bytes.
     let mut events = Vec::new();
-    let files = state.seed(&paths, shared.single_thread, &mut events);
+    let files = if args.totals {
+        // A gauge only needs the final winners, not a second full list
+        // of historical events and replacements waiting to be printed.
+        let files = state.index.seed(&paths, shared.single_thread, &mut |_| {});
+        state.accept_outcome(WatchOutcome::Reset, &mut events);
+        files
+    } else {
+        state.seed(&paths, shared.single_thread, &mut events)
+    };
     state.live = true;
 
     let stdout = io::stdout();
@@ -558,8 +566,8 @@ mod tests {
 
         // The cursor sits on the newline boundary with nothing carried over.
         let cursor = state.index.cursors.get(path).unwrap();
-        assert_eq!(cursor.offset as usize, line.len() + 1);
-        assert!(cursor.tail.is_empty());
+        assert_eq!(cursor.bytes.offset as usize, line.len() + 1);
+        assert!(cursor.bytes.tail.is_empty());
     }
 
     #[test]
@@ -581,7 +589,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].total_tokens(), 135);
         assert_eq!(state.book.today_totals.total(), 135);
-        assert!(state.index.cursors.get(path).unwrap().tail.is_empty());
+        assert!(state.index.cursors.get(path).unwrap().bytes.tail.is_empty());
     }
 
     #[test]

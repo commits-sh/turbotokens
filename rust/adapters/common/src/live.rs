@@ -300,7 +300,7 @@ pub fn format_rate(rate: f64) -> String {
 
 /// Read position of one watched file: `offset` bytes were consumed as complete
 /// lines, `tail` holds the bytes after the last newline seen so far.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ByteCursor {
     pub offset: u64,
     pub tail: Vec<u8>,
@@ -314,14 +314,27 @@ impl ByteCursor {
     /// Appends `bytes` and calls `line` for each newline-terminated line; the
     /// unterminated tail is carried into the next feed.
     pub fn feed(&mut self, bytes: &[u8], mut line: impl FnMut(&[u8])) {
-        self.tail.extend_from_slice(bytes);
-        let mut consumed = 0;
-        while let Some(newline) = memchr::memchr(b'\n', &self.tail[consumed..]) {
-            line(&self.tail[consumed..consumed + newline]);
-            consumed += newline + 1;
+        // Borrow complete lines directly. Copying the full seed into each
+        // cursor would leave every file's capacity resident after startup.
+        let end = self.position() + bytes.len() as u64;
+        let mut start = 0;
+        for newline in memchr::memchr_iter(b'\n', bytes) {
+            let part = &bytes[start..newline];
+            if self.tail.is_empty() {
+                line(part);
+            } else {
+                self.tail.extend_from_slice(part);
+                line(&self.tail);
+                self.tail.clear();
+                // A single large unfinished response must not pin its buffer.
+                if self.tail.capacity() > 16 * 1024 {
+                    self.tail = Vec::new();
+                }
+            }
+            start = newline + 1;
         }
-        self.tail.drain(..consumed);
-        self.offset += consumed as u64;
+        self.tail.extend_from_slice(&bytes[start..]);
+        self.offset = end - self.tail.len() as u64;
     }
 }
 
@@ -1226,6 +1239,22 @@ mod tests {
         });
 
         assert_eq!(book.sessions_active(), 1);
+    }
+
+    #[test]
+    fn byte_cursor_retains_only_unfinished_input() {
+        let mut cursor = ByteCursor::default();
+        let mut file = vec![b'x'; 256 * 1024];
+        file.push(b'\n');
+        cursor.feed(&file, |line| assert_eq!(line.len(), 256 * 1024));
+        assert_eq!(cursor.tail.capacity(), 0);
+        let mut result = Vec::new();
+        cursor.feed(&file[..file.len() - 1], |_| panic!("partial line"));
+        cursor.feed(b"!\n\nab\np", |line| result.push(line.len()));
+        assert_eq!(result, [256 * 1024 + 1, 0, 2]);
+        assert_eq!(&cursor.tail, b"p");
+        assert!(cursor.tail.capacity() < 1024);
+        assert_eq!(cursor.position(), (file.len() * 2 + 6) as u64);
     }
 
     #[test]
