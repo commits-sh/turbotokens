@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native monthly JSON reports on identical synthetic Claude logs.
+"""Compare native daily or monthly JSON reports on identical synthetic Claude logs.
 
 All tools get a warm-up before interleaved measurements. No package manager
 or network pricing warm-up is included. Checks all four token categories on
@@ -29,8 +29,11 @@ def counters(tool, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for tool in ('turbotokens', 'ccusage', 'tokscale'):
+    for tool in ('turbotokens', 'ccusage'):
         parser.add_argument('--' + tool, type=Path, required=True)
+    parser.add_argument('--tokscale', type=Path, help='Required for the monthly comparison')
+    parser.add_argument('--tokscale-offline', action='store_true',
+                        help='Pass --offline to recent Tokscale releases')
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--sizes', nargs='+', type=int, default=[1, 5, 10, 25, 50])
@@ -39,6 +42,8 @@ def main():
     args = parser.parse_args()
     if args.runs < 3:
         parser.error('Use at least three runs')
+    if args.report == 'monthly' and not args.tokscale:
+        parser.error('--tokscale is required for monthly reports')
     names = ('turbotokens', 'ccusage', 'tokscale') if args.report == 'monthly' else ('turbotokens', 'ccusage')
     binaries = {name: getattr(args, name).resolve() for name in names}
     tools = {name: {
@@ -54,7 +59,9 @@ def main():
             home = root / str(size)
             home.mkdir()
             (home / '.claude').symlink_to(data, target_is_directory=True)
-            env = dict(os.environ, CLAUDE_CONFIG_DIR=str(data),
+            env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                       XDG_CACHE_HOME=str(home / '.cache'), XDG_CONFIG_HOME=str(home / '.config'),
+                       DO_NOT_TRACK='1', CLAUDE_CONFIG_DIR=str(data),
                        TURBOTOKENS_CACHE_DIR=str(home / 'tt-cache'),
                        TURBOTOKENS_CACHE='on',
                        TOKSCALE_CONFIG_DIR=str(root / 'tokscale-config'),
@@ -66,6 +73,8 @@ def main():
             if 'tokscale' in names:
                 commands['tokscale'] = [str(binaries['tokscale']), 'monthly', '--client',
                                         'claude', '--home', str(home), '--json', '--no-spinner']
+                if args.tokscale_offline:
+                    commands['tokscale'].append('--offline')
             expected = None
 
             def run(name):
@@ -107,7 +116,8 @@ def main():
               'tools': tools, 'runs': args.runs,
               'report': args.report,
               'method': 'Native JSON reports, warm application and OS caches, rotating tool order, subprocess wall time including output. Pricing is primed before timing. Four token categories match on every run. Identical synthetic source files per tool; file count is recorded per dataset. No daemon.',
-              'commands': {name: command[1:] for name, command in commands.items()},
+              'commands': {name: ['<isolated-home>' if arg == str(home) else arg
+                                  for arg in command[1:]] for name, command in commands.items()},
               'datasets': rows}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')

@@ -1,0 +1,154 @@
+{
+  "measured_at": "2026-12-12T03:25:04.921706+00:00",
+  "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
+  "models": [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-2"
+  ],
+  "method": "Warm OS reads. One warm-up each, rotating order. Start to first complete stdout line. Peak process RSS up to termination after that line. All records on the same UTC day.",
+  "files": 6,
+  "bytes": 725209533,
+  "counters": {
+    "inputTokens": 126753231,
+    "outputTokens": 47515625,
+    "cacheCreationTokens": 316687177,
+    "cacheReadTokens": 9509071695
+  },
+  "token_parity": true,
+  "tools": {
+    "release": {
+      "version": "turbotokens 1.2.1",
+      "sha256": "c14f1f7d776ef3d1e97909f287e170abead2496b43012d25d79f51f087c98649",
+      "args": [
+        "stream",
+        "--agent",
+        "claude",
+        "--timezone",
+        "UTC",
+        "--offline"
+      ],
+      "samples": [
+        {
+          "seconds": 0.7615503749984782,
+          "peak_rss_bytes": 1258635264
+        },
+        {
+          "seconds": 0.7954285409941804,
+          "peak_rss_bytes": 1258864640
+        },
+        {
+          "seconds": 0.7463067079952452,
+          "peak_rss_bytes": 1258881024
+        },
+        {
+          "seconds": 0.7678695420036092,
+          "peak_rss_bytes": 1258848256
+        },
+        {
+          "seconds": 0.7850377080030739,
+          "peak_rss_bytes": 1258848256
+        },
+        {
+          "seconds": 0.7262170829926617,
+          "peak_rss_bytes": 1258831872
+        },
+        {
+          "seconds": 0.7583272919873707,
+          "peak_rss_bytes": 1258766336
+        }
+      ],
+      "median_seconds": 0.7615503749984782,
+      "median_peak_rss_bytes": 1258848256
+    },
+    "source": {
+      "version": "turbotokens 1.2.1",
+      "sha256": "5ec742012c447b09219b8ea24661e932dac8adc9f777b44f4fc52b70646d750f",
+      "args": [
+        "stream",
+        "--agent",
+        "claude",
+        "--timezone",
+        "UTC",
+        "--offline"
+      ],
+      "samples": [
+        {
+          "seconds": 0.35805541698937304,
+          "peak_rss_bytes": 505774080
+        },
+        {
+          "seconds": 0.3078597499988973,
+          "peak_rss_bytes": 475070464
+        },
+        {
+          "seconds": 0.3099399170023389,
+          "peak_rss_bytes": 501170176
+        },
+        {
+          "seconds": 0.31982670800061896,
+          "peak_rss_bytes": 507691008
+        },
+        {
+          "seconds": 0.3447061670012772,
+          "peak_rss_bytes": 505004032
+        },
+        {
+          "seconds": 0.31957337498897687,
+          "peak_rss_bytes": 505118720
+        },
+        {
+          "seconds": 0.32277845800854266,
+          "peak_rss_bytes": 509607936
+        }
+      ],
+      "median_seconds": 0.31982670800061896,
+      "median_peak_rss_bytes": 505118720
+    },
+    "source_totals": {
+      "version": "turbotokens 1.2.1",
+      "sha256": "5ec742012c447b09219b8ea24661e932dac8adc9f777b44f4fc52b70646d750f",
+      "args": [
+        "stream",
+        "--agent",
+        "claude",
+        "--timezone",
+        "UTC",
+        "--offline",
+        "--totals"
+      ],
+      "samples": [
+        {
+          "seconds": 0.31096545900800265,
+          "peak_rss_bytes": 322289664
+        },
+        {
+          "seconds": 0.2668773750192486,
+          "peak_rss_bytes": 352468992
+        },
+        {
+          "seconds": 0.2931967079930473,
+          "peak_rss_bytes": 345145344
+        },
+        {
+          "seconds": 0.3020895420049783,
+          "peak_rss_bytes": 342228992
+        },
+        {
+          "seconds": 0.2781504160084296,
+          "peak_rss_bytes": 346718208
+        },
+        {
+          "seconds": 0.27042958297533914,
+          "peak_rss_bytes": 343851008
+        },
+        {
+          "seconds": 0.3350571670162026,
+          "peak_rss_bytes": 344621056
+        }
+      ],
+      "median_seconds": 0.2931967079930473,
+      "median_peak_rss_bytes": 344621056
+    }
+  }
+}

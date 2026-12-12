@@ -1,48 +1,59 @@
 #!/usr/bin/env bash
-# Warm-vs-uncached benchmark for the turbotokens parse cache.
-# Usage: rust/bench/warm-bench.sh [runs]
-# Uses /usr/bin/time so the measurement covers only the benchmarked process,
-# not shell scheduling noise. Prints medians and the speedup ratio; writes
-# /tmp/bench-{uncached,warm}.json for parity diffing.
+# Run cached and uncached Claude daily JSON on the same input. Optional second
+# argument saves timing metadata only. No report, log names or paths are saved.
 set -euo pipefail
+binary="${TURBOTOKENS_BIN:-$(dirname "$0")/../target/release/turbotokens}"
+exec python3 - "$binary" "${1:-10}" "${2:-}" <<'PY'
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
 
-RUNS="${1:-10}"
-BIN="$(dirname "$0")/../target/release/turbotokens"
-export LOG_LEVEL=0 COLUMNS=200 NO_COLOR=1 TZ=UTC
-export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+command = [Path(sys.argv[1]).resolve(), "claude", "daily", "--offline", "--json"]
+runs = int(sys.argv[2])
+if runs < 1:
+    raise SystemExit("Specify a positive run count.")
+history = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")).resolve()
+if not history.is_dir():
+    raise SystemExit("Set CLAUDE_CONFIG_DIR to a real or generated Claude configuration directory.")
 
-median() {  # reads times from stdin (one per line)
-  sort -n | awk '{a[NR]=$1} END {print (NR%2 ? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2)}'
-}
+with tempfile.TemporaryDirectory(prefix="tt-warm-") as folder:
+    env = dict(PATH=os.environ["PATH"], HOME=folder, USERPROFILE=folder, TZ="UTC",
+               TURBOTOKENS_CACHE_DIR=str(Path(folder) / "cache"), CLAUDE_CONFIG_DIR=str(history))
+    def run(mode):
+        start = time.perf_counter()
+        data = subprocess.check_output(command, env=dict(env, TURBOTOKENS_CACHE=mode), cwd=folder)
+        return data, (time.perf_counter() - start) * 1000
 
-run_timed() { # $1 = extra env ("off" or ""), $2 = out file
-  if [ "$1" = off ]; then
-    /usr/bin/time -p env TURBOTOKENS_CACHE=off "$BIN" claude daily --offline --json > "$2" 2>/tmp/bench-time.txt
-  else
-    /usr/bin/time -p "$BIN" claude daily --offline --json > "$2" 2>/tmp/bench-time.txt
-  fi
-  awk '/^real / {printf "%d", $2 * 1000}' /tmp/bench-time.txt
-}
-
-# Warm up OS page cache and populate the parse/report caches.
-"$BIN" claude daily --offline --json > /dev/null
-TURBOTOKENS_CACHE=off "$BIN" claude daily --offline --json > /dev/null
-
-uncached=()
-for _ in $(seq "$RUNS"); do uncached+=("$(run_timed off /tmp/bench-uncached.json)"); done
-warm=()
-for _ in $(seq "$RUNS"); do warm+=("$(run_timed on /tmp/bench-warm.json)"); done
-
-u_med=$(printf '%s\n' "${uncached[@]}" | median)
-w_med=$(printf '%s\n' "${warm[@]}" | median)
-ratio=$(python3 -c "print(f'{$u_med / max($w_med, 1):.2f}')")
-
-echo "uncached median: ${u_med} ms  (runs: ${uncached[*]})"
-echo "warm median:     ${w_med} ms  (runs: ${warm[*]})"
-echo "speedup:         ${ratio}x"
-if cmp -s /tmp/bench-uncached.json /tmp/bench-warm.json; then
-  echo "parity:          OK (byte-identical)"
-else
-  echo "parity:          FAILED"
-  exit 1
-fi
+    expected, _ = run("off")
+    if run("on")[0] != expected:
+        raise SystemExit("Warm-up JSON differs from the uncached report.")
+    timings = {"off": [], "on": []}
+    for i in range(runs):
+        for mode in (("off", "on") if i % 2 == 0 else ("on", "off")):
+            output, ms = run(mode)
+            if output != expected:
+                raise SystemExit(f"JSON changed on run {i+1}, cache {mode}. Check for active writers.")
+            timings[mode].append(ms)
+    for mode, times in timings.items():
+        print(f"cache {mode}: {statistics.median(times):.2f} ms median, {runs} runs")
+    print("Every report was byte-identical.")
+    if sys.argv[3]:
+        evidence = {
+            "measured_at": datetime.now(timezone.utc).isoformat(),
+            "host": platform.platform(),
+            "binary_sha256": hashlib.sha256(command[0].read_bytes()).hexdigest(),
+            "args": command[1:],
+            "method": "One warm-up per mode. Alternating order, milliseconds including JSON output.",
+            "runs": runs, "byte_parity": True, "samples_ms": timings,
+            "median_ms": {mode: statistics.median(times) for mode, times in timings.items()},
+        }
+        Path(sys.argv[3]).write_text(json.dumps(evidence, indent=2) + "\n")
+PY

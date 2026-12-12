@@ -72,9 +72,11 @@ python3 rust/bench/verify-ccusage.py \
 
 The check uses offline pricing, recorded costs (`--mode display`), explicit
 timezones, and temporary data/config/cache directories. It reads no personal
-histories. [Recorded results](../rust/bench/results/compatibility-claude.json)
-identify the versions and binary hashes tested. This evidence covers those
-cases; test additional agents, flags, and schemas used by your application.
+histories. On December 12, 2026 UTC, both the [v1.2.1 release](../rust/bench/results/2026-12-12/release-compat.json)
+and the [source build](../rust/bench/results/2026-12-12/source-compat.json)
+passed all 17 checks against native ccusage 20.1.3. These fixed historical
+fixtures check the output contract. Test additional agents, flags and current
+prices used by your application.
 
 Estimated costs can differ between builds with different pricing snapshots.
 Compare every token category separately, then verify the cost mode your app

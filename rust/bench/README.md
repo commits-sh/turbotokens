@@ -1,6 +1,91 @@
-# Report benchmarks
+# Benchmarks and accounting checks
 
-The README uses two cross-tool comparisons and a separate cache experiment. Measurements use released binaries, deterministic synthetic Claude-format logs, and process wall time. Scripts fail on command errors or mismatched token counts.
+The December 12, 2026 UTC measurements distinguish the [published v1.2.1 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.2.1) from the [source build at 2e08bfd](https://github.com/commits-sh/turbotokens/tree/2e08bfd529a77edc11595126cf8ca91dcade03a8). Both report the workspace version `1.2.1`. The executable SHA-256 values in [the raw data](results/2026-12-12) identify them unambiguously.
+
+## Live accounting
+
+Starting an agent monitor and noticing a new record are separate measurements.
+
+| Claude startup | Median time to first line | Median peak memory |
+| --- | ---: | ---: |
+| v1.2.1 `stream` | 762 ms | 1,201 MiB |
+| Source `stream` | 320 ms | 482 MiB |
+| Source `stream --totals` | 293 ms | 329 MiB |
+
+[Startup samples](results/2026-12-12/live-startup.json) cover 317,010 records in six files, all on the same UTC day, with warm OS reads. The timer runs from launching a native process until the first complete line of stdout. Peak RSS is measured through termination immediately after that line. Seven rotated runs per mode follow one warm-up. Each process must return the same four token categories as the generated records. The regular stream can replay events after that first line. The totals stream skips this replay.
+
+In a separate [accounting replay](live-replay.md), the [release](results/2026-12-12/release-live.json) failed 3 of 114 checks on growing Claude responses. The [source build](results/2026-12-12/source-live.json) passed all 114. With a running stream, 20 small synthetic Claude writes took **33 ms median, 61 ms p95** from append to matching event at the default 100 ms check interval. Model generation, agent buffering, SSH, UI rendering and external services are outside that timer.
+
+## Repeated reports
+
+All numbers below are milliseconds, lower is faster. The release and source each had their own set of runs. Each row reports the competitors from the **same** set.
+
+| Data | Report | Turbo Tokens build | Turbo Tokens | ccusage 20.1.3 | Tokscale 4.25.0 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 72 MB, 6 files | Daily | [Release](results/2026-12-12/release-daily.json) | 6.8 | 18.8 | — |
+| 72 MB, 6 files | Daily | [Source](results/2026-12-12/source-daily.json) | 6.5 | 18.0 | — |
+| 72 MB, 1,000 files | Daily | [Release](results/2026-12-12/release-many.json) | 8.2 | 27.1 | — |
+| 72 MB, 1,000 files | Daily | [Source](results/2026-12-12/source-many.json) | 7.9 | 24.5 | — |
+| 725 MB, 6 files | Daily | [Release](results/2026-12-12/release-daily.json) | 6.8 | 127.3 | — |
+| 725 MB, 6 files | Daily | [Source](results/2026-12-12/source-daily.json) | 6.9 | 133.3 | — |
+| 72 MB, 6 files | Monthly | [Release](results/2026-12-12/release-monthly.json) | 33.9 | 23.9 | 80.6 |
+| 72 MB, 6 files | Monthly | [Source](results/2026-12-12/source-monthly.json) | 6.8 | 23.1 | 82.6 |
+| 725 MB, 6 files | Monthly | [Release](results/2026-12-12/release-monthly.json) | 263.6 | 180.4 | 719.3 |
+| 725 MB, 6 files | Monthly | [Source](results/2026-12-12/source-monthly.json) | 6.8 | 172.0 | 691.8 |
+
+The released monthly command took longer than ccusage at both sizes. The source build reuses daily Claude cache entries for unfiltered monthly and weekly reports. A separate [cache experiment](results/2026-12-12/cache.json) on 725 MB took **252.04 ms** with the parse cache disabled and **7.03 ms** with it enabled. Every cached and uncached daily JSON result matched byte for byte. Both modes used warm OS reads. A cold disk or a history being modified can give different results.
+
+### What we measured
+
+- Apple M1 Max, macOS 26.6. Native ARM64 executables, one warm-up per tool, then seven runs rotating tool order. Median process wall time includes startup and JSON output. All tools used offline pricing. No daemon, network downloads or package manager in the timed command.
+- Identical synthetic Claude logs, seed 42, heavy on cache reads. 31,701 or 317,010 records, each containing roughly 2 KB of simulated content. The 1B and 10B names describe recorded counters. These tools read counts from logs. They do no text tokenization here.
+- Every trial must match the generated token total and agree on input, output, cache writes and cache reads. Cost estimates depend on pricing sources and were excluded from timed comparisons. The separate [release](results/2026-12-12/release-compat.json) and [source](results/2026-12-12/source-compat.json) compatibility suites compare 17 historical Claude cases with ccusage using fixed recorded costs.
+- Tokscale's daily views and graph export serve a different purpose. The three-way comparison uses the matching monthly JSON commands. File count, OS cache residency, background work, changes to the logs and choice of agent affect the result. These timings do not describe every adapter.
+
+### Reproduce the December run
+
+Run from the repository root with Python 3.9+, `file` and the four native binaries on the same architecture. On this Mac the competitors came from `@ccusage/ccusage-darwin-arm64@20.1.3` and `@tokscale/cli-darwin-arm64@4.25.0` via `npm pack`. The source was built in [release mode](../../README.md#build-from-source) with a [LiteLLM snapshot](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) whose SHA-256 was `f4277e6bb6d4f0295ee6824db69e615fb7eac9a6cff9582ab1041b396fbd7736`.
+
+```sh
+source_bin="$PWD/rust/target/release/turbotokens"
+release_bin=/path/to/v1.2.1/turbotokens
+ccusage_bin=/path/to/native/ccusage
+tokscale_bin=/path/to/native/tokscale
+results=$(mktemp -d)
+echo "$results"
+
+for size in 1 10; do
+  python3 rust/bench/gen_scaling_data.py "$results/tok-${size}B" "$size" \
+    --models claude-opus-5-5 claude-sonnet-5-5 claude-fable-5-2
+done
+python3 rust/bench/shard_data.py "$results/tok-1B" "$results/many/tok-1B" 1000
+
+for build in release source; do
+  binary="$source_bin"
+  if [ "$build" = release ]; then binary="$release_bin"; fi
+  for report in daily monthly; do
+    python3 rust/bench/compare.py --turbotokens "$binary" --ccusage "$ccusage_bin" \
+      --tokscale "$tokscale_bin" --tokscale-offline --data "$results" \
+      --sizes 1 10 --report "$report" --runs 7 --output "$results/$build-$report.json"
+  done
+  python3 rust/bench/compare.py --turbotokens "$binary" --ccusage "$ccusage_bin" \
+    --data "$results/many" --sizes 1 --report daily --runs 7 --output "$results/$build-many.json"
+  python3 rust/bench/verify-ccusage.py --turbotokens "$binary" --ccusage "$ccusage_bin" \
+    --output "$results/$build-compat.json"
+done
+
+CLAUDE_CONFIG_DIR="$results/tok-10B" TURBOTOKENS_BIN="$source_bin" \
+  bash rust/bench/warm-bench.sh 7 "$results/cache.json"
+python3 rust/bench/live-startup.py --baseline "$release_bin" --candidate "$source_bin" \
+  --billions 10 --runs 7 --output "$results/live-startup.json"
+python3 rust/bench/live-replay.py --turbotokens "$source_bin" \
+  --samples 20 --output "$results/source-live.json"
+```
+
+The startup script creates a separate temporary history and is supported on Linux and macOS. For the published replay failures, run the last command with `"$release_bin"` and a new output name. It exits nonzero and retains an evidence directory next to the JSON. Only the temporary directory path is removed from the recorded failure report.
+
+<details>
+<summary>September 6, 2026 archive · v1.1.0 and older competitor builds</summary>
 
 ## Recorded comparisons
 
@@ -122,6 +207,8 @@ Tokscale provides daily views inside its TUI and graph export, but no matching s
 
 The feature table describes documented strengths; it is not an exhaustive absence-of-feature audit. All three versions tested use native Rust. A comparison against an old JavaScript ccusage release would tell a different story and is not the basis for these claims.
 
+</details>
+
 ## Other checks
 
 ### Live accounting across Turbo Tokens and Commits
@@ -135,6 +222,8 @@ See the guide for commands and the distinction between reader latency and
 visible application latency.
 
 ### Randomized Claude cache stress
+
+The [December run](results/2026-12-12/source-stress.json) used seed 42 and 600 mutations. All 752 checkpoints passed. The local binary path was removed from the evidence.
 
 `stress-claude.py` uses Python 3.9+ and the standard library to mutate an isolated
 synthetic history. Each checkpoint compares the four token categories and recorded

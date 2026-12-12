@@ -7,15 +7,28 @@ contract Commits needs. It compares independently specified token totals with:
 2. The sum of **new** usage events from its NDJSON stream.
 3. Commits' actual `LiveUsageOracle`, when a Commits checkout is supplied.
 
-The desired stream contract is intentionally stronger than the published v1
-contract. v1 documents silent Claude replacements and historical startup
-events. A failed stream check means **the feed cannot supply these accounting
-increments**, not that v1 promised an interface it does not implement.
+## December 12, 2026 UTC
+
+| Native CLI | Public replay | Observed result |
+| --- | --- | --- |
+| [v1.2.1](results/2026-12-12/release-live.json) | 111 of 114 passed | The daily report incorporated a growing Claude response, but the stream missed the increment. The discrepancy persisted on duplicate delivery and also occurred when the response began before startup. |
+| [Source build](results/2026-12-12/source-live.json) | 114 of 114 passed | Matching increments across Claude response growth, duplicates, restarts and Codex rotations. |
+
+Today's fixture labels are `claude-opus-5-5` and `gpt-6.3-astra`. The checks
+compare tokens, independently of model prices. Both raw files use the same
+public harness without a Commits checkout. The source run measured a 61 ms
+p95 from append to matching Claude event over 20 samples. For startup time and
+memory, see the [separate stream startup test](README.md#live-accounting).
+
+An event consumer must still reconcile corrections against a full report.
+For a gauge, the [totals feed](../../examples/README.md#read-the-live-feed)
+replaces the previous value. It has its own tests. This harness exercises
+the original snapshot and usage feed.
 
 ## Run
 
 Python 3.9+ is required. The Swift reader additionally requires macOS and Swift.
-Use the binary actually shipped to users; its version and SHA-256 are recorded.
+Each run records the supplied binary's version and SHA-256.
 No runtime packages are installed by the harness.
 
 ```sh
@@ -34,9 +47,10 @@ overwritten.
 
 Use `--agent codex` for the Codex release gate. It executes all four Codex
 scenarios, records `agent_scope: "codex"`, and makes no Claude or latency claim.
-The default still runs both agents and fails on the documented Claude correction
-gaps. The release workflow runs the Codex gate against each of its six native
-binaries before packaging and retains each result as a workflow artifact.
+The default runs both agents. Pull request CI uses that default on Linux with
+five latency samples and a 1 s budget to allow for runner load. The release
+workflow runs the Codex gate against each of its six native binaries before
+packaging and retains each result as a workflow artifact.
 
 ## Fixtures and expected counts
 
