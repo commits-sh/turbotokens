@@ -7,7 +7,7 @@ The Rust version in `rust/Cargo.toml` is the binary's source of truth. The npm w
 1. Run the workspace tests, Clippy, and formatting checks under `rust/`.
 2. Push the version tag to build all six release assets in `.github/workflows/release.yml`.
 3. Download the release assets and verify their SHA-256 digests against GitHub's release metadata.
-4. Update all four checksums in `packaging/turbotokens.rb` and all six in `npm/checksums.json`. Set the formula and npm package versions to the release version.
+4. Update all four checksums in `Formula/turbotokens.rb` and all six in `npm/checksums.json`. Set the formula and npm package versions to the release version.
 5. Run the packaging tests from the repository root:
 
 ```sh
@@ -19,14 +19,15 @@ The npm smoke test packs the package, installs it in a temporary directory, exer
 
 ## Homebrew
 
-The public formula lives in [maxmoneycash/homebrew-tap](https://github.com/maxmoneycash/homebrew-tap) at `Formula/turbotokens.rb`. Copy the verified repo formula there, test it, commit, and push.
+This repository is the Commits tap. Update [the formula](../Formula/turbotokens.rb) alongside the npm checksums. Test in a clean Homebrew prefix.
 
 ```sh
-brew install maxmoneycash/tap/turbotokens
-brew test maxmoneycash/tap/turbotokens
+brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
+brew install commits-sh/tap/turbotokens
+brew test commits-sh/tap/turbotokens
 ```
 
-The formula includes macOS and Linux builds for arm64 and x64. Existing users can run `brew update && brew upgrade turbotokens`.
+The formula includes macOS and Linux builds for arm64 and x64. Mirror the verified formula to the [original tap](https://github.com/maxmoneycash/homebrew-tap) for existing users. They can run `brew update && brew upgrade turbotokens`.
 
 ## npm
 
