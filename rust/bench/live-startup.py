@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+from compare import fixture_counters
+
 MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"]
 COUNTERS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"]
 COMMAND = ["stream", "--agent", "claude", "--timezone", "UTC", "--offline"]
@@ -64,16 +66,7 @@ def main():
                         data, str(args.billions), "--day", day, "--models", *MODELS],
                        check=True, env=env, cwd=temp)
         files = list(data.rglob("*.jsonl"))
-        expected = [0] * 4
-        for file in files:
-            with file.open() as rows:
-                for raw in rows:
-                    counts = json.loads(raw)["message"]["usage"]
-                    for i, key in enumerate(("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                                             "cache_read_input_tokens")):
-                        expected[i] += counts[key]
-        if sum(expected) != int((data / "TOTAL_TOKENS").read_text()):
-            raise RuntimeError("Generator total disagrees with JSONL counters")
+        expected = fixture_counters(data)
 
         variants = {"release": (args.baseline.resolve(), COMMAND),
                     "source": (args.candidate.resolve(), COMMAND),

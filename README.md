@@ -170,16 +170,16 @@ Use an explicit agent for a single-source integration. The combined report has a
 
 ## Benchmarks
 
-**How long until the first live number?** With 317,010 synthetic Claude records, the published stream took **762 ms** to print its first line. The source build took **320 ms**, or **293 ms** with `--totals`. Median peak memory through startup fell from **1,201 MiB** to **482 MiB** and **329 MiB**, respectively.
+**How long until the first live number?** With 317,010 synthetic Claude records, the published stream took **941 ms** to print its first line. The source build took **407 ms**, or **354 ms** with `--totals`. Median peak memory through startup fell from **1,200 MiB** to **482 MiB** and **322 MiB**, respectively.
 
 **How fast is a repeat report?** These are median end-to-end times for native JSON commands on 725 MB of synthetic Claude logs.
 
 | Report | Turbo Tokens v1.2.1 | Source build | ccusage 20.1.3 | Tokscale 4.25.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Daily | 6.8 ms | 6.9 ms | 133 ms | — |
-| Monthly | 264 ms | 6.8 ms | 172 ms | 692 ms |
+| Daily | 7.7 ms | 8.0 ms | 164.6 ms | — |
+| Monthly | 291.3 ms | 9.4 ms | 246.1 ms | 848.3 ms |
 
-Seven runs per command, warm caches, Apple M1 Max, December 12, 2026 UTC. Competitor medians come from the source comparison. All four token categories matched in every timed report. The published monthly command was slower than ccusage here. The source build reuses cached Claude days. First scans, other agents and different file layouts can behave differently.
+Twelve runs per command, warm caches, rotating order, Apple M1 Max, December 12, 2026 UTC. All four token categories matched the original records in every run. The published monthly command was slower than ccusage here. The source build reuses cached Claude days. First scans, other agents and different file layouts can behave differently.
 
 [Raw timings, binary hashes, cache-disabled runs and reproduction steps →](rust/bench/README.md)
 

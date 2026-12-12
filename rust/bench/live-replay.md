@@ -16,7 +16,7 @@ contract Commits needs. It compares independently specified token totals with:
 
 Today's fixture labels are `claude-opus-5-5` and `gpt-6.3-astra`. The checks
 compare tokens, independently of model prices. Both raw files use the same
-public harness without a Commits checkout. The source run measured a 61 ms
+public harness without a Commits checkout. The source run measured a 100 ms
 p95 from append to matching Claude event over 20 samples. For startup time and
 memory, see the [separate stream startup test](README.md#live-accounting).
 

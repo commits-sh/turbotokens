@@ -7,13 +7,13 @@
   "current_step": 600,
   "checkpoints_passed": 752,
   "child_processes": 2257,
-  "elapsed_seconds": 16.923676749982405,
-  "measured_at": "2026-12-12T03:38:04.295099+00:00",
+  "elapsed_seconds": 17.870534916990437,
+  "measured_at": "2026-12-12T04:04:51.753815+00:00",
   "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
   "python": "3.14.7",
   "harness_sha256": "36cbc6f3075f9081bafc07a852b282d3483eed335cd8444bd783557cdb8aa5c1",
   "binary": {
-    "sha256": "5ec742012c447b09219b8ea24661e932dac8adc9f777b44f4fc52b70646d750f",
+    "sha256": "7b6b37ce81468f676853da72e7773abd3b464a62b0621a17a1864037703f7403",
     "version": "turbotokens 1.2.1"
   },
   "arguments": [
@@ -31,9 +31,9 @@
   "scope": "Synthetic Claude daily reports only; independent current-record oracle for all four token categories and recorded cost; cached/warm/uncached byte parity. No live, daemon, or performance claims.",
   "max_records_per_file": 64,
   "report_cache": {
-    "files": 243,
-    "bytes": 284548,
-    "peak_sampled_files": 243
+    "files": 244,
+    "bytes": 285110,
+    "peak_sampled_files": 244
   },
   "max_report_cache_files": null,
   "operations": {

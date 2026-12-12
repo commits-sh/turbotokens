@@ -1,0 +1,108 @@
+{
+  "measured_at": "2026-12-12T04:06:04.386185+00:00",
+  "host": "macOS-26.6-arm64-arm-64bit-Mach-O",
+  "processor": "Apple M1 Max",
+  "tools": {
+    "baseline": {
+      "version": "turbotokens 1.2.1",
+      "sha256": "c14f1f7d776ef3d1e97909f287e170abead2496b43012d25d79f51f087c98649",
+      "file": "Mach-O 64-bit executable arm64"
+    },
+    "turbotokens": {
+      "version": "turbotokens 1.2.1",
+      "sha256": "7b6b37ce81468f676853da72e7773abd3b464a62b0621a17a1864037703f7403",
+      "file": "Mach-O 64-bit executable arm64"
+    },
+    "ccusage": {
+      "version": "ccusage 20.1.3",
+      "sha256": "a9a2a44b1e4296cbfa47e01f3f002ce8df5c1f26674be35f6fe3ddd425d7cccb",
+      "file": "Mach-O 64-bit executable arm64"
+    }
+  },
+  "runs": 12,
+  "report": "daily",
+  "method": "Native JSON reports with separate warm application caches, warm OS reads and rotating tool order. Subprocess wall time includes output. Each trial checks all four token categories against the identical synthetic files. No daemon.",
+  "commands": {
+    "baseline": [
+      "claude",
+      "daily",
+      "--offline",
+      "--json"
+    ],
+    "turbotokens": [
+      "claude",
+      "daily",
+      "--offline",
+      "--json"
+    ],
+    "ccusage": [
+      "claude",
+      "daily",
+      "--offline",
+      "--json"
+    ]
+  },
+  "datasets": [
+    {
+      "recorded_tokens": 1000032623,
+      "bytes": 72457517,
+      "files": 1000,
+      "token_categories": {
+        "input": 12651917,
+        "output": 4747258,
+        "cache_creation": 31608730,
+        "cache_read": 951024718
+      },
+      "token_parity": true,
+      "seconds": {
+        "baseline": [
+          0.01402816697373055,
+          0.009091666986932978,
+          0.013924917002441362,
+          0.02639883299707435,
+          0.010947167000267655,
+          0.01316312502603978,
+          0.01885204200516455,
+          0.01326050001080148,
+          0.014543750003213063,
+          0.018737457983661443,
+          0.00966745798359625,
+          0.01915474998531863
+        ],
+        "turbotokens": [
+          0.011180917004821822,
+          0.009186875016894192,
+          0.012958915991475806,
+          0.009555958007695153,
+          0.009455000021262094,
+          0.011255291989073157,
+          0.010517791990423575,
+          0.011356749979313463,
+          0.011572458985028788,
+          0.013727167010074481,
+          0.015962292003678158,
+          0.010429667017888278
+        ],
+        "ccusage": [
+          0.04758112502167933,
+          0.03175695802201517,
+          0.04306670799269341,
+          0.03920187501353212,
+          0.04542141701676883,
+          0.04493491700850427,
+          0.04678354199859314,
+          0.045480750006390736,
+          0.04283345799194649,
+          0.041241583006922156,
+          0.02974512500804849,
+          0.04008258300018497
+        ]
+      },
+      "median_seconds": {
+        "baseline": 0.013976541988085955,
+        "turbotokens": 0.01121810449694749,
+        "ccusage": 0.04295008299231995
+      }
+    }
+  ]
+}

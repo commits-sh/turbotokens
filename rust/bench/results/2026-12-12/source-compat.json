@@ -1,10 +1,10 @@
 {
-  "measured_at": "2026-12-12T03:27:29.017363+00:00",
+  "measured_at": "2026-12-12T04:04:33.788643+00:00",
   "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
   "tools": {
     "turbotokens": {
       "version": "turbotokens 1.2.1",
-      "sha256": "5ec742012c447b09219b8ea24661e932dac8adc9f777b44f4fc52b70646d750f"
+      "sha256": "7b6b37ce81468f676853da72e7773abd3b464a62b0621a17a1864037703f7403"
     },
     "ccusage": {
       "version": "ccusage 20.1.3",

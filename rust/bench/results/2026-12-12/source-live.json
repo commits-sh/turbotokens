@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "started_at": "2026-12-12T03:35:40.066Z",
+  "started_at": "2026-12-12T04:04:51.954Z",
   "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
   "machine": "arm64",
   "harness_sha256": "7e707a0539aa08552ba7eb6b36a18f17a6604dca7c9519d27d5f7b7ec4c6f66a",
@@ -9,7 +9,7 @@
   "agent_scope": "all",
   "samples_requested": 20,
   "commits": null,
-  "binary_sha256": "5ec742012c447b09219b8ea24661e932dac8adc9f777b44f4fc52b70646d750f",
+  "binary_sha256": "7b6b37ce81468f676853da72e7773abd3b464a62b0621a17a1864037703f7403",
   "binary_version": "turbotokens 1.2.1",
   "scenarios": [
     {
@@ -36,7 +36,7 @@
               "outputTokens": 20,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:40.365Z",
+              "timestamp": "2026-12-12T04:04:52.315Z",
               "totalTokens": 100,
               "type": "usage"
             }
@@ -88,7 +88,7 @@
               "totalTokens": 100
             }
           },
-          "report_ms": 9.480457985773683,
+          "report_ms": 14.255374990170822,
           "report_matches": true
         },
         {
@@ -148,7 +148,7 @@
               "totalTokens": 100
             }
           },
-          "report_ms": 11.143542011268437,
+          "report_ms": 10.726541018811986,
           "report_matches": true
         },
         {
@@ -208,7 +208,7 @@
               "totalTokens": 100
             }
           },
-          "report_ms": 9.596832998795435,
+          "report_ms": 11.201875022379681,
           "report_matches": true
         },
         {
@@ -231,7 +231,7 @@
               "outputTokens": 7,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:40.365Z",
+              "timestamp": "2026-12-12T04:04:52.315Z",
               "totalTokens": 34,
               "type": "usage"
             }
@@ -283,7 +283,7 @@
               "totalTokens": 134
             }
           },
-          "report_ms": 9.216208010911942,
+          "report_ms": 9.07883298350498,
           "report_matches": true
         },
         {
@@ -343,7 +343,7 @@
               "totalTokens": 134
             }
           },
-          "report_ms": 9.180292021483183,
+          "report_ms": 13.172541017411277,
           "report_matches": true
         },
         {
@@ -366,7 +366,7 @@
               "outputTokens": 5,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:40.365Z",
+              "timestamp": "2026-12-12T04:04:52.315Z",
               "totalTokens": 23,
               "type": "usage"
             }
@@ -418,7 +418,7 @@
               "totalTokens": 157
             }
           },
-          "report_ms": 9.943666984327137,
+          "report_ms": 14.383000001544133,
           "report_matches": true
         },
         {
@@ -478,7 +478,7 @@
               "totalTokens": 157
             }
           },
-          "report_ms": 7.13191699469462,
+          "report_ms": 10.995082993758842,
           "report_matches": true
         },
         {
@@ -501,7 +501,7 @@
               "outputTokens": 7,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:40.365Z",
+              "timestamp": "2026-12-12T04:04:52.315Z",
               "totalTokens": 34,
               "type": "usage"
             }
@@ -553,14 +553,14 @@
               "totalTokens": 191
             }
           },
-          "report_ms": 10.593874991172925,
+          "report_ms": 11.638458992820233,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 8,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:40.365Z",
+      "fixture_timestamp": "2026-12-12T04:04:52.315Z",
       "startup": {
         "snapshot": {
           "agent": "claude",
@@ -602,7 +602,7 @@
               "outputTokens": 20,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:45.000Z",
+              "timestamp": "2026-12-12T04:04:57.039Z",
               "totalTokens": 100,
               "type": "usage"
             }
@@ -654,7 +654,7 @@
               "totalTokens": 100
             }
           },
-          "report_ms": 9.432541992282495,
+          "report_ms": 13.602958992123604,
           "report_matches": true
         },
         {
@@ -677,7 +677,7 @@
               "outputTokens": 100,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:45.000Z",
+              "timestamp": "2026-12-12T04:04:57.039Z",
               "totalTokens": 100,
               "type": "usage"
             }
@@ -729,7 +729,7 @@
               "totalTokens": 200
             }
           },
-          "report_ms": 12.064417009241879,
+          "report_ms": 17.489165998995304,
           "report_matches": true
         },
         {
@@ -789,14 +789,14 @@
               "totalTokens": 200
             }
           },
-          "report_ms": 9.097458998439834,
+          "report_ms": 61.308582982746884,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 3,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:45.000Z",
+      "fixture_timestamp": "2026-12-12T04:04:57.039Z",
       "startup": {
         "snapshot": {
           "agent": "claude",
@@ -838,7 +838,7 @@
               "outputTokens": 100,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:47.059Z",
+              "timestamp": "2026-12-12T04:04:59.162Z",
               "totalTokens": 100,
               "type": "usage"
             }
@@ -890,14 +890,14 @@
               "totalTokens": 200
             }
           },
-          "report_ms": 9.559083002386615,
+          "report_ms": 14.250165986595675,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 1,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:47.059Z",
+      "fixture_timestamp": "2026-12-12T04:04:59.162Z",
       "startup": {
         "snapshot": {
           "agent": "claude",
@@ -913,7 +913,7 @@
         },
         "replayed": [
           {
-            "receivedAt": 139739.628770625,
+            "receivedAt": 141491.752266041,
             "value": {
               "agent": "claude",
               "cacheCreationTokens": 30,
@@ -924,7 +924,7 @@
               "outputTokens": 20,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:35:47.059Z",
+              "timestamp": "2026-12-12T04:04:59.162Z",
               "totalTokens": 100,
               "type": "usage"
             }
@@ -957,7 +957,7 @@
               "outputTokens": 20,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:48.088Z",
+              "timestamp": "2026-12-12T04:05:00.200Z",
               "totalTokens": 120,
               "type": "usage"
             }
@@ -1009,7 +1009,7 @@
               "totalTokens": 120
             }
           },
-          "report_ms": 8.50075000198558,
+          "report_ms": 12.677916005486622,
           "report_matches": true
         },
         {
@@ -1069,7 +1069,7 @@
               "totalTokens": 120
             }
           },
-          "report_ms": 8.997458993690088,
+          "report_ms": 13.84324999526143,
           "report_matches": true
         },
         {
@@ -1092,7 +1092,7 @@
               "outputTokens": 15,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:48.088Z",
+              "timestamp": "2026-12-12T04:05:00.200Z",
               "totalTokens": 115,
               "type": "usage"
             }
@@ -1144,7 +1144,7 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 11.691874999087304,
+          "report_ms": 15.408250008476898,
           "report_matches": true
         },
         {
@@ -1167,7 +1167,7 @@
               "outputTokens": 5,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:48.088Z",
+              "timestamp": "2026-12-12T04:05:00.200Z",
               "totalTokens": 35,
               "type": "usage"
             }
@@ -1219,7 +1219,7 @@
               "totalTokens": 270
             }
           },
-          "report_ms": 9.089250001125038,
+          "report_ms": 14.969750016462058,
           "report_matches": true
         },
         {
@@ -1279,7 +1279,7 @@
               "totalTokens": 270
             }
           },
-          "report_ms": 9.050749999005347,
+          "report_ms": 14.847874990664423,
           "report_matches": true
         },
         {
@@ -1302,7 +1302,7 @@
               "outputTokens": 3,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:48.088Z",
+              "timestamp": "2026-12-12T04:05:00.200Z",
               "totalTokens": 13,
               "type": "usage"
             }
@@ -1354,7 +1354,7 @@
               "totalTokens": 283
             }
           },
-          "report_ms": 9.431625017896295,
+          "report_ms": 12.821125012123957,
           "report_matches": true
         },
         {
@@ -1414,7 +1414,7 @@
               "totalTokens": 283
             }
           },
-          "report_ms": 9.3205840094015,
+          "report_ms": 9.209042007569224,
           "report_matches": true
         },
         {
@@ -1437,7 +1437,7 @@
               "outputTokens": 2,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:48.088Z",
+              "timestamp": "2026-12-12T04:05:00.200Z",
               "totalTokens": 5,
               "type": "usage"
             }
@@ -1489,14 +1489,14 @@
               "totalTokens": 288
             }
           },
-          "report_ms": 15.903916006209329,
+          "report_ms": 12.943208013894036,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 8,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:48.088Z",
+      "fixture_timestamp": "2026-12-12T04:05:00.200Z",
       "startup": {
         "snapshot": {
           "agent": "codex",
@@ -1538,7 +1538,7 @@
               "outputTokens": 20,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:52.740Z",
+              "timestamp": "2026-12-12T04:05:04.883Z",
               "totalTokens": 120,
               "type": "usage"
             }
@@ -1590,7 +1590,7 @@
               "totalTokens": 120
             }
           },
-          "report_ms": 12.950500007718801,
+          "report_ms": 13.139416987542063,
           "report_matches": true
         },
         {
@@ -1613,7 +1613,7 @@
               "outputTokens": 15,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:52.740Z",
+              "timestamp": "2026-12-12T04:05:04.883Z",
               "totalTokens": 115,
               "type": "usage"
             }
@@ -1665,7 +1665,7 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 16.85079198796302,
+          "report_ms": 10.030250006821007,
           "report_matches": true
         },
         {
@@ -1725,7 +1725,7 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 11.553832999197766,
+          "report_ms": 21.07729099225253,
           "report_matches": true
         },
         {
@@ -1748,7 +1748,7 @@
               "outputTokens": 5,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:52.740Z",
+              "timestamp": "2026-12-12T04:05:04.883Z",
               "totalTokens": 35,
               "type": "usage"
             }
@@ -1800,7 +1800,7 @@
               "totalTokens": 270
             }
           },
-          "report_ms": 13.327791006304324,
+          "report_ms": 10.644541995134205,
           "report_matches": true
         },
         {
@@ -1823,7 +1823,7 @@
               "outputTokens": 3,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:52.740Z",
+              "timestamp": "2026-12-12T04:05:04.883Z",
               "totalTokens": 13,
               "type": "usage"
             }
@@ -1875,14 +1875,14 @@
               "totalTokens": 283
             }
           },
-          "report_ms": 11.821749998489395,
+          "report_ms": 10.6425000121817,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 5,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:52.740Z",
+      "fixture_timestamp": "2026-12-12T04:05:04.883Z",
       "startup": {
         "snapshot": {
           "agent": "codex",
@@ -1924,7 +1924,7 @@
               "outputTokens": 20,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:55.864Z",
+              "timestamp": "2026-12-12T04:05:07.994Z",
               "totalTokens": 120,
               "type": "usage"
             }
@@ -1976,7 +1976,7 @@
               "totalTokens": 120
             }
           },
-          "report_ms": 43.54445799253881,
+          "report_ms": 15.016999997897074,
           "report_matches": true
         },
         {
@@ -1999,7 +1999,7 @@
               "outputTokens": 15,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:55.864Z",
+              "timestamp": "2026-12-12T04:05:07.994Z",
               "totalTokens": 115,
               "type": "usage"
             }
@@ -2051,7 +2051,7 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 9.332790999906138,
+          "report_ms": 10.83704101620242,
           "report_matches": true
         },
         {
@@ -2111,7 +2111,7 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 12.772374990163371,
+          "report_ms": 19.655915995826945,
           "report_matches": true
         },
         {
@@ -2134,7 +2134,7 @@
               "outputTokens": 5,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:55.864Z",
+              "timestamp": "2026-12-12T04:05:07.994Z",
               "totalTokens": 35,
               "type": "usage"
             }
@@ -2186,7 +2186,7 @@
               "totalTokens": 270
             }
           },
-          "report_ms": 15.605416992912069,
+          "report_ms": 28.68716701050289,
           "report_matches": true
         },
         {
@@ -2209,7 +2209,7 @@
               "outputTokens": 3,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:55.864Z",
+              "timestamp": "2026-12-12T04:05:07.994Z",
               "totalTokens": 13,
               "type": "usage"
             }
@@ -2261,7 +2261,7 @@
               "totalTokens": 283
             }
           },
-          "report_ms": 20.403417001944035,
+          "report_ms": 20.59312499477528,
           "report_matches": true
         },
         {
@@ -2321,7 +2321,7 @@
               "totalTokens": 283
             }
           },
-          "report_ms": 14.057541004149243,
+          "report_ms": 14.804125006776303,
           "report_matches": true
         },
         {
@@ -2344,7 +2344,7 @@
               "outputTokens": 2,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:35:55.864Z",
+              "timestamp": "2026-12-12T04:05:07.994Z",
               "totalTokens": 5,
               "type": "usage"
             }
@@ -2396,14 +2396,14 @@
               "totalTokens": 288
             }
           },
-          "report_ms": 12.779375014360994,
+          "report_ms": 10.60475001577288,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 7,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:35:55.864Z",
+      "fixture_timestamp": "2026-12-12T04:05:07.994Z",
       "startup": {
         "snapshot": {
           "agent": "codex",
@@ -2445,7 +2445,7 @@
               "outputTokens": 15,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:36:00.158Z",
+              "timestamp": "2026-12-12T04:05:12.197Z",
               "totalTokens": 115,
               "type": "usage"
             }
@@ -2497,14 +2497,14 @@
               "totalTokens": 235
             }
           },
-          "report_ms": 14.511250017676502,
+          "report_ms": 31.760834011947736,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 1,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:36:00.158Z",
+      "fixture_timestamp": "2026-12-12T04:05:12.197Z",
       "startup": {
         "snapshot": {
           "agent": "codex",
@@ -2520,7 +2520,7 @@
         },
         "replayed": [
           {
-            "receivedAt": 139752.731405875,
+            "receivedAt": 141504.78471775,
             "value": {
               "agent": "codex",
               "cacheCreationTokens": 0,
@@ -2531,7 +2531,7 @@
               "outputTokens": 20,
               "project": "2026/10/19",
               "sessionId": "2026/10/19/replay",
-              "timestamp": "2026-12-12T03:36:00.158Z",
+              "timestamp": "2026-12-12T04:05:12.197Z",
               "totalTokens": 120,
               "type": "usage"
             }
@@ -2564,12 +2564,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 11,
               "type": "usage"
             }
           ],
-          "latency_ms": 11.71933300793171,
+          "latency_ms": 12.794166017556563,
           "expected_since_start": [
             1,
             3,
@@ -2617,7 +2617,7 @@
               "totalTokens": 11
             }
           },
-          "report_ms": 10.15725001343526,
+          "report_ms": 13.351500005228445,
           "report_matches": true
         },
         {
@@ -2640,12 +2640,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 12,
               "type": "usage"
             }
           ],
-          "latency_ms": 23.503500007791445,
+          "latency_ms": 14.902291004545987,
           "expected_since_start": [
             3,
             6,
@@ -2693,7 +2693,7 @@
               "totalTokens": 23
             }
           },
-          "report_ms": 14.205500017851591,
+          "report_ms": 10.058666986878961,
           "report_matches": true
         },
         {
@@ -2716,12 +2716,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 13,
               "type": "usage"
             }
           ],
-          "latency_ms": 26.44333301577717,
+          "latency_ms": 22.53037499031052,
           "expected_since_start": [
             6,
             9,
@@ -2769,7 +2769,7 @@
               "totalTokens": 36
             }
           },
-          "report_ms": 16.72354098991491,
+          "report_ms": 10.68229100201279,
           "report_matches": true
         },
         {
@@ -2792,12 +2792,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 14,
               "type": "usage"
             }
           ],
-          "latency_ms": 24.641166994115338,
+          "latency_ms": 28.97833299357444,
           "expected_since_start": [
             10,
             12,
@@ -2845,7 +2845,7 @@
               "totalTokens": 50
             }
           },
-          "report_ms": 12.771917012287304,
+          "report_ms": 18.17437499994412,
           "report_matches": true
         },
         {
@@ -2868,12 +2868,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 15,
               "type": "usage"
             }
           ],
-          "latency_ms": 29.186416999436915,
+          "latency_ms": 24.1924169822596,
           "expected_since_start": [
             15,
             15,
@@ -2921,7 +2921,7 @@
               "totalTokens": 65
             }
           },
-          "report_ms": 9.24412498716265,
+          "report_ms": 21.096540993312374,
           "report_matches": true
         },
         {
@@ -2944,12 +2944,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 16,
               "type": "usage"
             }
           ],
-          "latency_ms": 33.374916994944215,
+          "latency_ms": 12.92929201736115,
           "expected_since_start": [
             21,
             18,
@@ -2997,7 +2997,7 @@
               "totalTokens": 81
             }
           },
-          "report_ms": 13.797624997096136,
+          "report_ms": 21.646915993187577,
           "report_matches": true
         },
         {
@@ -3020,12 +3020,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 17,
               "type": "usage"
             }
           ],
-          "latency_ms": 31.130333023611456,
+          "latency_ms": 12.75108300615102,
           "expected_since_start": [
             28,
             21,
@@ -3073,7 +3073,7 @@
               "totalTokens": 98
             }
           },
-          "report_ms": 13.577832985902205,
+          "report_ms": 14.663292007753626,
           "report_matches": true
         },
         {
@@ -3096,12 +3096,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 18,
               "type": "usage"
             }
           ],
-          "latency_ms": 23.408791981637478,
+          "latency_ms": 12.945208000019193,
           "expected_since_start": [
             36,
             24,
@@ -3149,7 +3149,7 @@
               "totalTokens": 116
             }
           },
-          "report_ms": 10.408500005723909,
+          "report_ms": 20.391666010254994,
           "report_matches": true
         },
         {
@@ -3172,12 +3172,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 19,
               "type": "usage"
             }
           ],
-          "latency_ms": 26.420833019074053,
+          "latency_ms": 5.367792007746175,
           "expected_since_start": [
             45,
             27,
@@ -3225,7 +3225,7 @@
               "totalTokens": 135
             }
           },
-          "report_ms": 8.852208004100248,
+          "report_ms": 9.9097499914933,
           "report_matches": true
         },
         {
@@ -3248,12 +3248,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 20,
               "type": "usage"
             }
           ],
-          "latency_ms": 30.604500003391877,
+          "latency_ms": 17.437375005101785,
           "expected_since_start": [
             55,
             30,
@@ -3301,7 +3301,7 @@
               "totalTokens": 155
             }
           },
-          "report_ms": 8.304916002089158,
+          "report_ms": 13.038750010309741,
           "report_matches": true
         },
         {
@@ -3324,12 +3324,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 21,
               "type": "usage"
             }
           ],
-          "latency_ms": 41.16179098491557,
+          "latency_ms": 14.981666987296194,
           "expected_since_start": [
             66,
             33,
@@ -3377,7 +3377,7 @@
               "totalTokens": 176
             }
           },
-          "report_ms": 9.061833028681576,
+          "report_ms": 20.002333010779694,
           "report_matches": true
         },
         {
@@ -3400,12 +3400,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 22,
               "type": "usage"
             }
           ],
-          "latency_ms": 49.14137499872595,
+          "latency_ms": 11.60604099277407,
           "expected_since_start": [
             78,
             36,
@@ -3453,7 +3453,7 @@
               "totalTokens": 198
             }
           },
-          "report_ms": 9.072375018149614,
+          "report_ms": 8.938833023421466,
           "report_matches": true
         },
         {
@@ -3476,12 +3476,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 23,
               "type": "usage"
             }
           ],
-          "latency_ms": 54.99991698889062,
+          "latency_ms": 14.036458014743403,
           "expected_since_start": [
             91,
             39,
@@ -3529,7 +3529,7 @@
               "totalTokens": 221
             }
           },
-          "report_ms": 14.02737500029616,
+          "report_ms": 19.75241702166386,
           "report_matches": true
         },
         {
@@ -3552,12 +3552,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 24,
               "type": "usage"
             }
           ],
-          "latency_ms": 61.21691700536758,
+          "latency_ms": 4.5653329871129245,
           "expected_since_start": [
             105,
             42,
@@ -3605,7 +3605,7 @@
               "totalTokens": 245
             }
           },
-          "report_ms": 116.8500000203494,
+          "report_ms": 12.162041995907202,
           "report_matches": true
         },
         {
@@ -3628,12 +3628,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 25,
               "type": "usage"
             }
           ],
-          "latency_ms": 60.10862498078495,
+          "latency_ms": 4.9866669869516045,
           "expected_since_start": [
             120,
             45,
@@ -3681,7 +3681,7 @@
               "totalTokens": 270
             }
           },
-          "report_ms": 19.885165995219722,
+          "report_ms": 12.24308300879784,
           "report_matches": true
         },
         {
@@ -3704,12 +3704,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 26,
               "type": "usage"
             }
           ],
-          "latency_ms": 55.294749996392056,
+          "latency_ms": 12.073167017661035,
           "expected_since_start": [
             136,
             48,
@@ -3757,7 +3757,7 @@
               "totalTokens": 296
             }
           },
-          "report_ms": 9.362457989482209,
+          "report_ms": 37.97791598481126,
           "report_matches": true
         },
         {
@@ -3780,12 +3780,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 27,
               "type": "usage"
             }
           ],
-          "latency_ms": 62.864082981832325,
+          "latency_ms": 95.50758401746862,
           "expected_since_start": [
             153,
             51,
@@ -3833,7 +3833,7 @@
               "totalTokens": 323
             }
           },
-          "report_ms": 24.57479201257229,
+          "report_ms": 12.682000000495464,
           "report_matches": true
         },
         {
@@ -3856,12 +3856,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 28,
               "type": "usage"
             }
           ],
-          "latency_ms": 48.654832993634045,
+          "latency_ms": 99.65525000006892,
           "expected_since_start": [
             171,
             54,
@@ -3909,7 +3909,7 @@
               "totalTokens": 351
             }
           },
-          "report_ms": 11.156041990034282,
+          "report_ms": 21.243584022158757,
           "report_matches": true
         },
         {
@@ -3932,12 +3932,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 29,
               "type": "usage"
             }
           ],
-          "latency_ms": 50.9405409975443,
+          "latency_ms": 95.84779202123173,
           "expected_since_start": [
             190,
             57,
@@ -3985,7 +3985,7 @@
               "totalTokens": 380
             }
           },
-          "report_ms": 26.23533399309963,
+          "report_ms": 16.777999990154058,
           "report_matches": true
         },
         {
@@ -4008,12 +4008,12 @@
               "outputTokens": 3,
               "project": "replay",
               "sessionId": "session",
-              "timestamp": "2026-12-12T03:36:01.196Z",
+              "timestamp": "2026-12-12T04:05:13.253Z",
               "totalTokens": 30,
               "type": "usage"
             }
           ],
-          "latency_ms": 39.41741699236445,
+          "latency_ms": 100.16704199369997,
           "expected_since_start": [
             210,
             60,
@@ -4061,14 +4061,14 @@
               "totalTokens": 410
             }
           },
-          "report_ms": 30.437375011388212,
+          "report_ms": 10.879167006351054,
           "report_matches": true
         }
       ],
       "errors": [],
       "expected_checkpoints": 20,
       "commits_required": false,
-      "fixture_timestamp": "2026-12-12T03:36:01.196Z",
+      "fixture_timestamp": "2026-12-12T04:05:13.253Z",
       "startup": {
         "snapshot": {
           "agent": "claude",
@@ -4093,8 +4093,8 @@
     "passed": true,
     "latency": {
       "samples": 20,
-      "p50_ms": 33.374916994944215,
-      "p95_ms": 61.21691700536758,
+      "p50_ms": 14.036458014743403,
+      "p95_ms": 99.65525000006892,
       "budget_ms": 250
     }
   }
