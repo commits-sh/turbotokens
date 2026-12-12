@@ -13,14 +13,17 @@
 </p>
 
 <p align="center">
-  <a href="https://commits.sh/download/mac"><strong>Commits&nbsp;for&nbsp;Mac&nbsp;↗</strong></a> ·
+  <a href="https://commits.sh/download/mac"><strong>Mac&nbsp;dashboard&nbsp;↗</strong></a> ·
   <a href="#install">CLI</a> ·
-  <a href="https://commits.sh/turbotokens/dashboard.html">Try&nbsp;the&nbsp;dashboard&nbsp;↗</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
 
-**Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write. See your last seven days without an account or API key.
+**Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write.
+
+**[Commits for Mac ↗](https://commits.sh/download/mac)** is the Turbo Tokens dashboard. Watch token usage in your menu bar. Choose **More → Open usage report** for 30 days on this Mac, or [pair your Macs](https://commits.sh/docs/mac-app) to see daily totals together. Commits includes Turbo Tokens and keeps it updated. Requires Apple silicon and macOS 14+.
+
+**In the terminal**, see your last seven days without an account or API key.
 
 ```sh
 npx --allow-scripts=turbotokens turbotokens@latest --last 7
@@ -28,15 +31,11 @@ npx --allow-scripts=turbotokens turbotokens@latest --last 7
 
 The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. [Install without Node.js](#install) on macOS, Linux or Windows.
 
-> **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic menu-bar tracking. Choose **More → Open usage report** to explore 30 days on this Mac without pairing. [Pair each Mac](https://commits.sh/docs/mac-app) to see daily totals together on your profile. Commits includes Turbo Tokens and its updates. Requires Apple silicon and macOS 14+.
-
 ## Explore your usage
 
-In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of estimated cost**. Switch to **Est. cost**, pick a day and group by **Model** to see why.
+In this sample from two synthetic machines, **Codex used 40.9% of the tokens and accounted for 65.8% of estimated cost**. To try the offline report, choose **Download raw file** on [dashboard.html](examples/dashboard.html) and open it locally. Switch to **Est. cost**, pick a day and group by **Model** to see why.
 
-[**Try the dashboard →**](https://commits.sh/turbotokens/dashboard.html) Explore 30 days of synthetic data from two machines. No install or sign-in. For a local copy, choose **Download raw file** on [dashboard.html](examples/dashboard.html).
-
-<a href="https://commits.sh/turbotokens/dashboard.html">
+<a href="examples/README.md#trace-a-change-in-spending">
   <picture>
     <source media="(max-width: 600px)" srcset="assets/dashboard-mobile.png">
     <img src="assets/dashboard.png" width="100%" alt="Sample dashboard. Daily usage for Claude Code, Codex and Gemini CLI totals 63,044,942 tokens and an estimated $119.16. Cache reads account for 81.3% of input.">
@@ -148,7 +147,7 @@ Watch today's counters, recent token rate and active sessions update as the agen
 node examples/live.mjs --web claude codex
 ```
 
-Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the private local URL it prints. Add `buildbox:codex` to include a machine named `buildbox` in your SSH config. Each host needs a separate history. [See a five-source example](assets/monitor.png)
+Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the private local URL it prints. Add `buildbox:codex` for an SSH host with a separate history. If it drops offline, choose **Retry** to reconnect without losing the chart. [See a five-source example](assets/monitor.png)
 
 ## Build with Turbo Tokens
 
