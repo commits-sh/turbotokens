@@ -10,7 +10,9 @@
 
 ## Open the chart
 
-[Open the interactive sample](https://commits.sh/turbotokens/dashboard.html) or download the raw [HTML file](dashboard.html) and open it locally. The [sample generator](../demo/dashboard.py) uses two synthetic machines with separate histories. The report loads no remote scripts, fonts or analytics.
+For everyday tracking, [Commits for Mac](https://commits.sh/download/mac) includes Turbo Tokens. Choose **More → Open usage report** for your last 30 UTC days on this Mac.
+
+To try the report with synthetic data, choose **Download raw file** on [dashboard.html](dashboard.html) and open it locally. You can also run `turbotokens dashboard --demo --out sample.html`. The [sample generator](../demo/dashboard.py) uses two machines with separate histories. The report loads no remote scripts, fonts or analytics.
 
 1. Choose **Est. cost** to compare spending with token volume.
 2. Choose **7D** to compare with the previous seven calendar days. Select a bar to inspect that period. On the keyboard, use the arrow keys, Enter and Escape.
