@@ -18,6 +18,9 @@ test("the monitor serves only its private loopback page and read-only stream", a
   assert(!html.includes(url.pathname));
   assert.equal((await fetch(url.origin)).status,404);
   assert.equal((await fetch(url + "events",{method:"POST"})).status,404);
+  assert.equal((await fetch(url + "retry",{method:"POST",headers:{
+    Origin:url.origin,"X-TurboTokens-Action":"retry",
+  }})).status,404);
   assert.equal((await fetch(url + "events",{headers:{Origin:"https://example.org"}})).status,404);
   const status = await new Promise((resolve,reject)=>{
     get(url,{headers:{Host:"example.org"}},res=>{
@@ -26,6 +29,25 @@ test("the monitor serves only its private loopback page and read-only stream", a
     }).on("error",reject);
   });
   assert.equal(status,404);
+});
+
+test("retry needs the private path, the same origin and an empty, intentional request", async t=>{
+  const calls = [];
+  const viewer = await startMonitor({retry:(...args)=>calls.push(args)});
+  t.after(()=>viewer.close());
+  const url = new URL(viewer.url);
+  const method = "POST";
+  const headers = {Origin:url.origin,"X-TurboTokens-Action":"retry"};
+  for (const [path,options] of [
+    ["retry",{}], ["retry",{method}], ["retry",{method,headers:{Origin:url.origin}}],
+    ["retry",{method,headers:{"X-TurboTokens-Action":"retry"}}],
+    ["retry",{method,headers:{...headers,Origin:"https://example.com"}}],
+    ["retry?host=other",{method,headers}], ["retry",{method,headers,body:"other"}],
+    ["/retry",{method,headers}], ["retry/",{method,headers}], ["events",{method,headers}],
+  ]) assert.equal((await fetch(new URL(path,url),options)).status,404);
+  assert.equal(calls.length,0);
+  assert.equal((await fetch(url + "retry",{method,headers})).status,204);
+  assert.deepEqual(calls,[[]]);
 });
 
 test("browser clients get the latest snapshot, then each replacement over one connection", {timeout:10000}, async t=>{

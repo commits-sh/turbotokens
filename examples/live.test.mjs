@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { accept, invocation, parseSources, snapshot } from "./live.mjs";
+import { accept, invocation, parseSources, retryable, snapshot } from "./live.mjs";
 
 const now = Date.parse("2026-12-01T21:00:00.000Z");
 function sample(agent, output, ms = now) {
@@ -78,8 +78,32 @@ test("disconnects, stale observations, idle heartbeats and midnight do not inven
   assert.equal(snapshot(sources,tomorrow).complete,false);
 });
 
+test("retry only addresses missing readers, holds counts and drops the previous rate", () => {
+  const sources = parseSources(["claude","local-dev:codex","remote:gemini","desk:grok"]);
+  const [healthy,old,offline,pending] = sources;
+  accept(healthy,sample("claude",7));
+  accept(old,sample("codex",10,now-90_000));
+  accept(offline,sample("gemini",20));
+  offline.closed = true;
+  pending.waitingSince = now-29_999;
+  const first = snapshot(sources,now);
+  assert.deepEqual(retryable(sources,first,now),[old,offline]);
+  assert.deepEqual(retryable(sources,snapshot(sources,now+1),now+1),[old,offline,pending]);
+  old.waitingSince = offline.waitingSince = pending.waitingSince = now;
+  offline.closed = false;
+  const restarted = snapshot(sources,now+2);
+  assert.equal(restarted.totalTokens,first.totalTokens);
+  assert.equal(restarted.tokensPerMinute,7);
+  assert.deepEqual(restarted.sources.map(r=>r.status),["live","waiting","waiting","waiting"]);
+  assert.deepEqual(retryable(sources,restarted,now+2),[]);
+  accept(offline,sample("gemini",30,now+3));
+  assert.equal(snapshot(sources,now+3).totalTokens,first.totalTokens+10);
+  assert.equal(snapshot(sources,now+3).tokensPerMinute,14);
+});
+
 test("only known agent and SSH names can reach the launcher", () => {
-  for (const key of ["bad host:claude","--control:codex","local:codex","user@host:codex","foo;bar:gemini","unknown"])
+  for (const key of ["bad host:claude","--control:codex","local:codex","localhost.:claude","127.2.3.4:codex",
+    "user@host:codex","foo;bar:gemini","unknown"])
     assert.throws(()=>parseSources([key]));
   assert.throws(()=>parseSources(["dev:claude","DEV:claude"]));
   const [source] = parseSources(["build:claude"]);
@@ -293,4 +317,75 @@ exec "$TURBOTOKENS_BIN" "$@"
   assert.equal(report.totalTokens,258);
   assert.equal(report.sources.length,2);
   assert.ok(!child.stdout.includes("private-"));
+});
+
+test("the chart survives a total outage and retries only failed readers without double counting", {
+  ...native,skip:!executable || process.platform==="win32",
+}, async t=>{
+  const {home,env,write} = setup(t);
+  write(join(home,"box"),21);
+  // The first connection returns a reading and then drops. The second
+  // launches the real reader against a different synthetic count.
+  writeFileSync(join(home,"ssh"),`#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != "box" ]; do shift; done
+[ "$1" = "box" ] && [ "$2" = "turbotokens" ] || exit 42
+shift 2
+echo started >> "$HOME/attempts"
+if [ ! -f "$HOME/ready" ]; then
+  echo '${JSON.stringify(sample("claude",7,Date.now()))}'
+  exit 1
+fi
+export HOME="$HOME/box" USERPROFILE="$HOME/box"
+exec "$TURBOTOKENS_BIN" "$@"
+`,{mode:0o700});
+  const child = spawn(process.execPath,[cli,"--web","--no-cost","box:claude"],{env,cwd:home});
+  const exit = once(child,"exit");
+  const lines = createInterface({input:child.stderr});
+  const controller = new AbortController();
+  try {
+    const [line] = await once(lines,"line");
+    const url = new URL(line.split(" ")[1]);
+    const response = await fetch(url+"events",{signal:controller.signal});
+    const stream = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    async function next(status) {
+      for (;;) {
+        while (!buf.includes("\n\n")) {
+          const chunk = await stream.read();
+          assert(!chunk.done);
+          buf += chunk.value;
+        }
+        const [first,...rest] = buf.split("\n\n");
+        buf = rest.join("\n\n");
+        const {report} = JSON.parse(first.slice(6));
+        assert.ok(!first.includes('"cost"'));
+        if (report.sources[0].status === status) return report;
+      }
+    }
+    const retry = async ()=>assert.equal((await fetch(url+"retry",{
+      method:"POST",headers:{Origin:url.origin,"X-TurboTokens-Action":"retry"},
+    })).status,204);
+    const down = await next("offline");
+    assert.equal(down.totalTokens,122);
+    assert.equal(down.tokensPerMinute,null);
+    assert.equal(down.retryable,1);
+    writeFileSync(join(home,"ready"),"yes");
+    await retry();
+    const waiting = await next("waiting");
+    assert.equal(waiting.totalTokens,122);
+    assert.equal(waiting.tokensPerMinute,null);
+    assert.equal(waiting.retryable,0);
+    const up = await next("live");
+    assert.equal(up.totalTokens,136);
+    assert.equal(up.tokensPerMinute,0);
+    assert.equal(up.complete,true);
+    await retry();
+    assert.equal((await next("live")).totalTokens,136);
+    assert.equal(readFileSync(join(home,"attempts"),"utf8"),"started\nstarted\n");
+  } finally {
+    controller.abort();
+    lines.close();
+    child.kill();
+    await exit;
+  }
 });

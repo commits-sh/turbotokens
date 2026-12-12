@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-export async function startMonitor() {
+export async function startMonitor({retry} = {}) {
   const page = readFileSync(new URL("./monitor.html",import.meta.url));
   const path = "/" + randomBytes(24).toString("hex") + "/";
   const viewers = new Set();
@@ -16,6 +16,16 @@ export async function startMonitor() {
     res.setHeader("X-Content-Type-Options","nosniff");
     res.setHeader("Cross-Origin-Resource-Policy","same-origin");
     res.setHeader("Content-Security-Policy","default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:");
+    // One explicit, same-origin action. Never accept commands, parameters or
+    // host names from a browser. Without the optional handler this stays read-only.
+    if (retry && req.method === "POST" && req.url === path + "retry" &&
+        req.headers.host === address && req.headers.origin === "http://" + address &&
+        req.headers["x-turbotokens-action"] === "retry" &&
+        !req.headers["transfer-encoding"] && (req.headers["content-length"] ?? "0") === "0") {
+      retry();
+      res.writeHead(204).end();
+      return;
+    }
     if (req.method !== "GET" || req.headers.host !== address ||
         (req.headers.origin && req.headers.origin !== "http://" + address) ||
         (req.url !== path && req.url !== path + "events")) {
