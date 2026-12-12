@@ -11,7 +11,7 @@ use jiff::tz::TimeZone as JiffTimeZone;
 use memchr::{memchr, memmem};
 use rustc_hash::FxHasher;
 
-use turbotokens_adapter_common::read_files_parallel;
+use turbotokens_adapter_common::{live::total_tokens, read_files_parallel};
 use turbotokens_core::{PricingMap, format_date_tz, log_level, parse_tz, utc_now};
 
 use crate::{
@@ -111,7 +111,16 @@ pub(crate) enum WatchOutcome {
         entry: Box<DailyLoadedEntry>,
         session_id: Arc<str>,
         previous_session_id: Arc<str>,
+        historical: bool,
     },
+}
+
+#[derive(Default)]
+struct KnownUsage {
+    occurrences: usize,
+    // A restored file can replay multiple revisions of one response, even
+    // after we saw it truncated to zero. Keep the high-water mark across resets.
+    peak_tokens: u64,
 }
 
 /// Incremental index over the JSONL logs: per-file cursors, partial-line
@@ -131,7 +140,7 @@ pub(crate) struct WatchIndex {
     // Retain compact occurrence fingerprints across reindexes. A truncate can
     // be observed while the file is empty, then restore old records as appends.
     // Counting occurrences also preserves distinct records without message IDs.
-    known_occurrences: FxHashMap<u64, usize>,
+    known_usage: FxHashMap<u64, KnownUsage>,
     current_occurrences: FxHashMap<u64, usize>,
 }
 
@@ -158,7 +167,7 @@ impl WatchIndex {
             deduped_indexes: FxHashMap::default(),
             deduped: Vec::new(),
             deduped_sessions: Vec::new(),
-            known_occurrences: FxHashMap::default(),
+            known_usage: FxHashMap::default(),
             current_occurrences: FxHashMap::default(),
         }
     }
@@ -304,9 +313,12 @@ impl WatchIndex {
                     DailyDedupOutcome::Added(index) => {
                         let current = self.current_occurrences.entry(identity).or_default();
                         *current += 1;
-                        let known = self.known_occurrences.entry(identity).or_default();
-                        let historical = *current <= *known;
-                        *known = (*known).max(*current);
+                        let known = self.known_usage.entry(identity).or_default();
+                        let historical = *current <= known.occurrences;
+                        known.occurrences = known.occurrences.max(*current);
+                        known.peak_tokens = known
+                            .peak_tokens
+                            .max(total_tokens(self.deduped[index].usage));
                         self.deduped_sessions.push(Arc::clone(&session_id));
                         sink(WatchOutcome::Added {
                             index,
@@ -317,7 +329,12 @@ impl WatchIndex {
                     }
                     DailyDedupOutcome::Replaced { index, previous } => {
                         self.current_occurrences.entry(identity).or_insert(1);
-                        self.known_occurrences.entry(identity).or_insert(1);
+                        let known = self.known_usage.entry(identity).or_default();
+                        known.occurrences = known.occurrences.max(1);
+                        let historical = total_tokens(previous.usage) < known.peak_tokens;
+                        known.peak_tokens = known
+                            .peak_tokens
+                            .max(total_tokens(self.deduped[index].usage));
                         let previous_session_id = std::mem::replace(
                             &mut self.deduped_sessions[index],
                             Arc::clone(&session_id),
@@ -328,11 +345,13 @@ impl WatchIndex {
                             entry: Box::new(self.deduped[index].clone()),
                             session_id: Arc::clone(&session_id),
                             previous_session_id,
+                            historical,
                         });
                     }
                     DailyDedupOutcome::Duplicate => {
                         self.current_occurrences.entry(identity).or_insert(1);
-                        self.known_occurrences.entry(identity).or_insert(1);
+                        let known = self.known_usage.entry(identity).or_default();
+                        known.occurrences = known.occurrences.max(1);
                     }
                 }
             }
