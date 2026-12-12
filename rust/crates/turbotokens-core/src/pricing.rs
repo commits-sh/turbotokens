@@ -1627,7 +1627,7 @@ fn suffix_allows_pricing_key_match(key: &str, suffix: &str) -> bool {
     if !is_pricing_key_boundary(separator) {
         return false;
     }
-    !suffix_starts_with_numeric_model_version(key, suffix) && !suffix_starts_with_price_tier(suffix)
+    !suffix_starts_with_numeric_model_version(key, suffix) && !suffix_contains_price_tier(suffix)
 }
 
 /// Model-id suffixes that name a separately priced tier of the same model,
@@ -1636,12 +1636,16 @@ fn suffix_allows_pricing_key_match(key: &str, suffix: &str) -> bool {
 /// reverse) just because one id contains the other.
 const PRICE_TIER_SUFFIXES: &[&str] = &["-contributor"];
 
-fn suffix_starts_with_price_tier(suffix: &str) -> bool {
+fn suffix_contains_price_tier(suffix: &str) -> bool {
+    // A provider can publish a bare key such as `muse-wonder`. Its suffix
+    // in the requested model can include a version before the pricing tier.
     PRICE_TIER_SUFFIXES.iter().any(|tier| {
-        suffix.strip_prefix(tier).is_some_and(|rest| {
-            rest.as_bytes()
-                .first()
-                .is_none_or(|byte| is_pricing_key_boundary(*byte))
+        suffix.match_indices(tier).any(|(offset, _)| {
+            suffix
+                .as_bytes()
+                .get(offset + tier.len())
+                .copied()
+                .is_none_or(is_pricing_key_boundary)
         })
     })
 }
@@ -2079,6 +2083,35 @@ mod tests {
         // the base rate, and the base never borrows the tier's rate.
         assert!(pricing.find("beta-1-contributor").is_none());
         assert_eq!(pricing.find("beta-1").unwrap().input, 3e-6);
+    }
+
+    #[test]
+    fn fuzzy_matching_keeps_pricing_tiers_across_versions_and_providers() {
+        let mut pricing = PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "muse-wonder": {"input_cost_per_token": 1e-5, "output_cost_per_token": 2e-5},
+                "orion-1.0-contributor": {"input_cost_per_token": 1e-7, "output_cost_per_token": 2e-7}
+            }"#,
+        );
+        // models.dev can supply a bare key even when there is a more specific
+        // provider-qualified version in the primary pricing table.
+        assert!(pricing.find("muse-wonder-1.0-contributor").is_none());
+        assert!(
+            pricing
+                .find("meta/muse-wonder-1.0-contributor:fast")
+                .is_none()
+        );
+        assert!(pricing.find("orion").is_none());
+        assert_eq!(pricing.find("muse-wonder-1.0").unwrap().input, 1e-5);
+        assert_eq!(
+            pricing.find("vendor/orion-1-0-contributor").unwrap().input,
+            1e-7
+        );
+        assert_eq!(
+            pricing.find("muse-wonder-contributors").unwrap().input,
+            1e-5
+        );
     }
 
     #[test]
