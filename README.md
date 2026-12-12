@@ -123,13 +123,13 @@ Watch today's counters, recent token rate and active sessions update as the agen
 
 - **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
 - **For a private comparison**, [load daily JSON files](#explore-your-usage) together. They stay in the browser.
-- **For a live feed you control**, run the [Node.js example](examples/README.md#watch-more-than-one-machine) with the source build on each host. It reads UTC totals locally and over your existing SSH connections. It flags missing or stale sources.
+- **For your own live chart**, use the [Node.js example](examples/README.md#watch-more-than-one-machine) with the source build on each host. It reads UTC totals locally and over SSH. The chart flags missing or stale sources.
 
 ```sh
-node examples/live.mjs claude codex buildbox:codex
+node examples/live.mjs --web claude codex
 ```
 
-Replace `buildbox` with a trusted SSH alias, or leave off that argument to watch local agents only. Use one name per host and agent. The CLI has no automatic device discovery.
+Run from the repository root with the new CLI on `PATH`. Open the private local URL it prints. Add `buildbox:codex` to include a machine named `buildbox` in your SSH config. Each host needs a separate history. [See a five-source example](assets/monitor.png)
 
 ## Build with Turbo Tokens
 

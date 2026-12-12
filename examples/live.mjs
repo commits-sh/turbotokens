@@ -5,10 +5,11 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const USAGE = `Usage: node examples/live.mjs [--json] [--once] [--no-cost] AGENT [HOST:AGENT ...]
+const USAGE = `Usage: node examples/live.mjs [--json | --web] [--once] [--no-cost] AGENT [HOST:AGENT ...]
 
 Examples:
   node examples/live.mjs claude codex
+  node examples/live.mjs --web claude codex
   node examples/live.mjs --once --json claude buildbox:codex
 
 Agents: claude, codex, gemini, grok, antigravity
@@ -107,18 +108,26 @@ function line(report) {
   return [title,...details].join("\n");
 }
 
-function run(argv) {
+async function run(argv) {
   if (argv.includes("--help")) return console.log(USAGE);
-  const flags = new Set(["--once","--no-cost","--json"]);
+  const flags = new Set(["--once","--no-cost","--json","--web"]);
   const sources = parseSources(argv.filter(arg=>!flags.has(arg)));
   const once = argv.includes("--once");
   const json = argv.includes("--json") || !process.stdout.isTTY;
+  let monitor;
+  if (argv.includes("--web")) {
+    if (once || argv.includes("--json")) throw Error("Use --web without --once or --json.");
+    const {startMonitor} = await import("./monitor.mjs");
+    monitor = await startMonitor();
+    console.error("Open " + monitor.url + " in a local browser. Keep this URL private. Ctrl-C stops the monitor.");
+  }
   let timer, stopped = false;
   const stop = code => {
     if (stopped) return;
     stopped = true;
     clearTimeout(timer);
     clearTimeout(startup);
+    monitor?.close();
     for (const item of sources) item.child?.kill();
     process.exitCode = code;
   };
@@ -127,7 +136,8 @@ function run(argv) {
     const now = Date.now();
     const report = snapshot(sources,now);
     if (once && sources.some(source=>!source.last && !source.closed)) return;
-    if (json) console.log(JSON.stringify(report));
+    if (monitor) monitor.publish(report,now);
+    else if (json) console.log(JSON.stringify(report));
     else console.log((once ? "" : "\x1b[2J\x1b[H") + line(report));
     if (once || sources.every(source=>source.closed)) return stop(report.complete ? 0 : 1);
     // Only schedule the next freshness boundary or UTC day change. No polling.
@@ -148,6 +158,7 @@ function run(argv) {
   process.once("SIGINT", ()=>stop(130));
   process.once("SIGTERM", ()=>stop(143));
   process.stdout.on("error", error => stop(error.code === "EPIPE" ? 0 : 1));
+  if (monitor) publish();
   for (const source of sources) {
     const [bin,...args] = invocation(source,argv.includes("--no-cost"),process.env.TURBOTOKENS_BIN);
     const child = source.child = spawn(bin,args,{stdio:["ignore","pipe","inherit"]});
@@ -164,7 +175,10 @@ function run(argv) {
       if (source.closed || stopped) return;
       try {
         const sample = JSON.parse(raw);
-        if (argv.includes("--no-cost")) delete sample.cost;
+        if (argv.includes("--no-cost")) {
+          delete sample.cost;
+          delete sample.zeroCostTokens;
+        }
         if (accept(source,sample)) publish();
       } catch (error) {
         child.kill();
@@ -175,6 +189,6 @@ function run(argv) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try { run(process.argv.slice(2)); }
+  try { await run(process.argv.slice(2)); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus the v1.2.1 CLI for personal exports |
 | [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
-| [live.mjs](live.mjs) | UTC totals and recent usage rates across agents and machines | Node.js 22+, [source build](../README.md#build-from-source) on each machine |
+| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [source build](../README.md#build-from-source) on each machine |
 | [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and a source build |
 
 ## Open the chart
@@ -88,6 +88,7 @@ Run from the repository root with the source binary on `PATH`. If the binary is 
 ```sh
 export TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"
 node examples/live.mjs --once --json claude codex
+node examples/live.mjs --web claude codex
 node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
@@ -97,6 +98,23 @@ The first command after `export` prints one JSON object. The other examples watc
 Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. Relaunch the example to retry a disconnected host.
 
 With `--once`, an incomplete report exits with status 1, including when startup takes over 30 seconds. With `--json`, each update is one object. A pipe also selects JSON automatically. The output includes the host aliases you provided.
+
+### Open the live chart
+
+```sh
+node examples/live.mjs --web claude codex buildbox:codex
+```
+
+Open the URL printed in the terminal on the computer running Node. The [viewer](monitor.mjs) listens only on `127.0.0.1`, on a random port, with a random path. Keep the URL private. Anyone who can access that local URL can see the usage and device labels until you stop the process. Ctrl-C stops the server and the readers.
+
+The [page](monitor.html) receives server-sent events. It displays today's counters immediately and keeps up to five minutes of rate readings in the tab. Hover or use the arrow keys to inspect a reading. Choose a source to isolate one reader. Gaps mark incomplete combined readings. Refreshing the page clears the chart history. No usage database is needed.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="../assets/monitor-mobile.png">
+  <img src="../assets/monitor.png" width="100%" alt="A synthetic live run across five readers. Combined tokens, input, output, cache use and estimated cost appear above a rate history and a table of sources.">
+</picture>
+
+The screenshot uses synthetic histories for two machines and a local SSH stand-in. The rate is observed log activity, including cache reads and bursts of buffered records.
 
 ## Test your integration
 
