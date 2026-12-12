@@ -121,7 +121,7 @@ node examples/live.mjs --no-cost claude buildbox:codex
 
 The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
-Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. Relaunch the example to retry a disconnected host.
+Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. In a terminal or JSON stream, relaunch to restore a disconnected host. In the browser, use **Retry**.
 
 With `--once`, an incomplete report exits with status 1, including when startup takes over 30 seconds. With `--json`, each update is one object. A pipe also selects JSON automatically. The output includes the host aliases you provided.
 
@@ -134,6 +134,10 @@ node examples/live.mjs --web claude codex buildbox:codex
 Open the URL printed in the terminal on the computer running Node. The [viewer](monitor.mjs) listens only on `127.0.0.1`, on a random port, with a random path. Keep the URL private. Anyone who can access that local URL can see the usage and device labels until you stop the process. Ctrl-C stops the server and the readers.
 
 The [page](monitor.html) receives server-sent events. It displays today's counters immediately and keeps up to five minutes of rate readings in the tab. Hover or use the arrow keys to inspect a reading. Choose a source to isolate one reader. Gaps mark incomplete combined readings. Refreshing the page clears the chart history. No usage database is needed.
+
+**If a machine goes offline**, restore its connection and choose **Retry**. The chart stays open even if every reader stops. A retry restarts only offline or stale readers and those still waiting for a first reading after 30 seconds. The next snapshot replaces the previous count. Activity recorded during the outage is included in the total. A restarted reader measures its rate from zero.
+
+Anyone with the private link on this computer can also request a retry for the original sources. The page cannot supply a host or command. If the browser loses its own connection to Node, choose **Reconnect to monitor**. If you stopped Node, run the command again and use the new link.
 
 <picture>
   <source media="(max-width: 600px)" srcset="../assets/monitor-mobile.png">

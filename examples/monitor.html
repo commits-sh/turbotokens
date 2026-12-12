@@ -26,6 +26,8 @@ header,section { border-bottom:1px solid var(--line) }
 #status::before,td small::before,i { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-right:7px; vertical-align:2px }
 .warn,#notice { color:var(--amber) }
 #notice { font-size:14px; margin:16px 0 0 }
+#retry { display:block; min-height:40px; padding:8px 14px; margin-top:12px; font-size:14px; color:var(--mint); border:1px solid #37654f; border-radius:8px }
+#retry:disabled { cursor:wait; color:var(--muted) }
 h1,h2,dl,dd { margin:0 }
 h1,dt,label { font-size:15px; color:var(--muted); font-weight:500 }
 h2 { font-size:20px; line-height:1.2; letter-spacing:-.4px }
@@ -104,6 +106,7 @@ footer { flex-wrap:wrap; font-size:13px }
     <div id="categories" aria-hidden="true"></div>
     <dl id="breakdown"></dl>
     <p id="notice" role="status" hidden></p>
+    <button id="retry" type="button" hidden>Reconnect</button>
   </section>
   <section>
     <div class="row"><h2>Token rate</h2><span id="peak"></span></div>
@@ -141,6 +144,7 @@ const fields = [
 let readings = [], current, expiry, feed, requestedFrame, disconnected = false;
 let samples = [], inspectAt = null;
 const focus = $("focus");
+const retry = $("retry");
 const selected = r => focus.value ? r.sources.find(s=>s.id === focus.value) : r;
 function element(name,value) {
   const el = document.createElement(name);
@@ -179,13 +183,14 @@ plot.onkeydown = e=>{
   inspect(samples[Math.max(0,Math.min(last,next[e.key]))][0]);
 };
 function drawRate() {
-  samples = readings.map(({at,report:r})=>[at, !focus.value && !r.complete ? null : selected(r)?.tokensPerMinute]);
+  samples = readings.map(({at,report:r,gap})=>[at, !focus.value && !r.complete ? null : selected(r)?.tokensPerMinute, gap]);
   const high = Math.max(0,...samples.map(p=>p[1] ?? 0));
   const first = samples[0][0], last = samples.at(-1)[0];
   const span = Math.max(1,last-first);
   let trace = "", area = "", prev;
-  for (const [at,rate] of samples) {
+  for (const [at,rate,gap] of samples) {
     const x = Math.round((at-first)*1000/span);
+    if (gap) prev = null;
     if (rate == null) { prev = null; continue; }
     const y = 160 - Math.round(152*rate/(high || 1));
     if (prev) {
@@ -208,7 +213,14 @@ function drawRate() {
   $("tip").textContent = disconnected ? "Connection lost" : !prev ? "Waiting for fresh readings" :
     high ? "Collecting rate history" : "Waiting for new usage";
 }
+function drawRetry() {
+  const count = current?.report.retryable ?? 0;
+  retry.hidden = !disconnected && !count;
+  retry.textContent = disconnected ? "Reconnect to monitor" :
+    "Retry " + count + (count === 1 ? " source" : " sources");
+}
 function draw() {
+  drawRetry();
   if (!current) return;
   const {report:r,at} = current;
   const row = selected(r);
@@ -224,9 +236,10 @@ function draw() {
   $("cost-card").hidden = row.cost == null;
   $("cost").textContent = usd(row);
   const notes = [];
-  if (disconnected) notes.push("Connection lost. Last known counts are frozen. Reopen the terminal link to reconnect.");
-  else if (focus.value ? row.status !== "live" : !r.complete)
-    notes.push("Partial data. Totals retain today’s last readings. Only live sources contribute to the rate.");
+  if (disconnected) notes.push("Connection lost. Counts are frozen. Check that the terminal is still running.");
+  else if (r.retryable || (focus.value ? row.status !== "live" : !r.complete))
+    notes.push(!count && r.totalTokens == null ? "No readings yet. Check the connection details in the terminal." :
+      "Partial data. Totals retain today’s last readings. Only live sources contribute to the rate.");
   if (row.zeroCostTokens) notes.push("* " + number(row.zeroCostTokens) + " tokens are free or missing a price. Estimates may be low.");
   $("notice").hidden = !notes.length;
   if ($("notice").textContent !== notes.join(" ")) $("notice").textContent = notes.join(" ");
@@ -271,32 +284,63 @@ function initialize(sources) {
     for (let i=0; i<3; i++) tr.insertCell();
   }
 }
-function lost() {
-  feed?.close();
+function freeze() {
   clearTimeout(expiry);
   disconnected = true;
-  if (current) draw();
-  else $("status").textContent = "Disconnected";
+  if (!current) $("status").textContent = "Disconnected";
+  draw();
+}
+function lost() {
+  feed?.close();
+  freeze();
 }
 function connect() {
+  feed?.close();
   feed = new EventSource("events");
+  let resuming = !!current;
   feed.onmessage = e=>{
     const next = JSON.parse(e.data);
     if (!current) initialize(next.report.sources);
     if (current?.report.date !== next.report.date || next.at < current.at) readings = [];
+    // A reconnect can first replay the same snapshot. Only mark a gap at the
+    // next distinct observation, preserving the part we actually saw.
+    if ((resuming || disconnected) && current && next.at > current.at) {
+      next.gap = true;
+      resuming = false;
+    }
     current = next;
     disconnected = false;
-    // Retain at most one reading per second in the chart. The counters use every update.
-    if (readings.length && Math.floor(readings.at(-1).at/1000) === Math.floor(next.at/1000)) readings.pop();
+    // Coalesce within a second unless that would draw a line over a disconnect.
+    const prev = readings.at(-1);
+    if (prev && !next.gap && Math.floor(prev.at/1000) === Math.floor(next.at/1000) &&
+        prev.report.sources.every((s,i)=>(s.status==="live")===(next.report.sources[i].status==="live"))) {
+      next.gap = prev.gap;
+      readings.pop();
+    }
     readings.push(next);
-    while (readings[0].at < next.at-300000) readings.shift();
+    while (readings.length > 900 || readings[0].at < next.at-300000) readings.shift();
     clearTimeout(expiry);
-    expiry = setTimeout(lost,Math.max(0,next.at + 90000 - Date.now()));
+    // Freeze the rate at the first freshness boundary. The server can send
+    // its stale notification a moment later over the same healthy connection.
+    const live = next.report.sources.filter(s=>s.status === "live");
+    if (live.length) {
+      const oldest = Math.min(next.at,...live.map(s=>Date.parse(s.observedAt)));
+      expiry = setTimeout(freeze,Math.max(0,oldest + 90000 - Date.now()));
+    }
     if (!document.hidden && requestedFrame == null)
       requestedFrame = requestAnimationFrame(()=>{requestedFrame = null; draw();});
   };
   feed.onerror = lost;
 }
+retry.onclick = async ()=>{
+  if (disconnected) return connect();
+  retry.disabled = true;
+  try {
+    const response = await fetch("retry", {method:"POST",headers:{"X-TurboTokens-Action":"retry"}});
+    if (!response.ok) lost();
+  } catch { lost(); }
+  finally { retry.disabled = false; }
+};
 focus.onchange = ()=>{ inspectAt = null; draw(); };
 document.addEventListener("visibilitychange",()=>{ if (!document.hidden) draw(); });
 window.addEventListener("pagehide",()=>{ feed?.close(); clearTimeout(expiry); });

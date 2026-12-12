@@ -16,6 +16,7 @@ Agents: claude, codex, gemini, grok, antigravity
 Hosts must be SSH aliases with known host keys and non-interactive authentication.
 All clocks must agree. Use a single name per machine and separate histories.`;
 const FRESH_MS = 90_000;
+const STARTUP_MS = 30_000;
 const FIELDS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"];
 const dateAt = ms => new Date(ms).toISOString().slice(0, 10);
 const validNumber = n => Number.isFinite(n) && n >= 0;
@@ -28,7 +29,7 @@ export function parseSources(args) {
     const match = /^(?:([A-Za-z0-9][A-Za-z0-9._-]*):)?(claude|codex|gemini|grok|antigravity)$/.exec(arg);
     if (!match) throw Error("Expected AGENT or HOST:AGENT. Use --help to see supported names.");
     const [,host,agent] = match;
-    if (host && /^(local|localhost|127\.0\.0\.1)$/i.test(host))
+    if (host && /^(?:local(?:host)?\.?$|127(?:\.|$))/i.test(host))
       throw Error("For this machine, specify the agent without a host.");
     const id = (host || "local") + ":" + agent;
     if (seen.has(id.toLowerCase())) throw Error("Duplicate source " + id);
@@ -61,15 +62,16 @@ export function accept(source, sample) {
   // A replayed line or a heartbeat must never increment a counter.
   source.at = at;
   source.last = sample;
+  source.waitingSince = null;
   return true;
 }
 
 export function snapshot(sources, now = Date.now()) {
   const date = dateAt(now);
-  const rows = sources.map(({id,at,last,closed}) => {
+  const rows = sources.map(({id,at,last,closed,waitingSince}) => {
     const today = last?.date === date;
     const fresh = today && Math.abs(now - at) < FRESH_MS;
-    const status = closed ? "offline" : !last ? "waiting" : fresh ? "live" : "stale";
+    const status = closed ? "offline" : !last || waitingSince != null ? "waiting" : fresh ? "live" : "stale";
     const row = {id,status,observedAt:last?.observedAt ?? null};
     if (today) {
       for (const key of [...FIELDS,"totalTokens"]) row[key] = last[key];
@@ -96,6 +98,16 @@ export function snapshot(sources, now = Date.now()) {
   return report;
 }
 
+// Keep a retry tied to the original command. A tab never supplies a source,
+// host or argument, and another tab may already have fixed the connection.
+export function retryable(sources, report, now) {
+  return sources.filter((source,i) => {
+    const status = report.sources[i].status;
+    return status === "offline" || status === "stale" ||
+      (status === "waiting" && source.waitingSince != null && now - source.waitingSince >= STARTUP_MS);
+  });
+}
+
 function line(report) {
   const fmt = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
   const rate = item => fmt(item.tokensPerMinute) + " tok/min";
@@ -118,7 +130,7 @@ async function run(argv) {
   if (argv.includes("--web")) {
     if (once || argv.includes("--json")) throw Error("Use --web without --once or --json.");
     const {startMonitor} = await import("./monitor.mjs");
-    monitor = await startMonitor();
+    monitor = await startMonitor({retry});
     console.error("Open " + monitor.url + " in a local browser. Keep this URL private. Ctrl-C stops the monitor.");
   }
   let timer, stopped = false;
@@ -136,14 +148,19 @@ async function run(argv) {
     const now = Date.now();
     const report = snapshot(sources,now);
     if (once && sources.some(source=>!source.last && !source.closed)) return;
-    if (monitor) monitor.publish(report,now);
+    if (monitor) {
+      report.retryable = retryable(sources,report,now).length;
+      monitor.publish(report,now);
+    }
     else if (json) console.log(JSON.stringify(report));
     else console.log((once ? "" : "\x1b[2J\x1b[H") + line(report));
-    if (once || sources.every(source=>source.closed)) return stop(report.complete ? 0 : 1);
-    // Only schedule the next freshness boundary or UTC day change. No polling.
+    if (once || (!monitor && sources.every(source=>source.closed))) return stop(report.complete ? 0 : 1);
+    // Only wake at a state boundary. Reading and retrying never use a polling loop.
     clearTimeout(timer);
     const midnight = Date.parse(report.date + "T00:00:00Z") + 86400000;
-    const expiry = sources.filter(item=>!item.closed && item.at + FRESH_MS > now).map(item=>item.at + FRESH_MS);
+    const expiry = sources.filter(item=>!item.closed).map(item=>
+      item.waitingSince != null ? item.waitingSince + STARTUP_MS : item.at + FRESH_MS
+    ).filter(time=>time>now);
     timer = setTimeout(publish, Math.min(midnight, ...expiry) - now + 1);
   }
   const startup = setTimeout(() => {
@@ -154,16 +171,29 @@ async function run(argv) {
       for (const item of sources) if (!item.last) item.closed = true;
       publish();
     }
-  }, 30000);
+  }, STARTUP_MS);
   process.once("SIGINT", ()=>stop(130));
   process.once("SIGTERM", ()=>stop(143));
   process.stdout.on("error", error => stop(error.code === "EPIPE" ? 0 : 1));
-  if (monitor) publish();
-  for (const source of sources) {
+  function retry() {
+    if (stopped) return;
+    const now = Date.now();
+    for (const source of retryable(sources,snapshot(sources,now),now)) start(source);
+    publish();
+  }
+  function start(source) {
+    const previous = source.child;
+    // Keep today's totals until the replacement reader reports. Never reuse
+    // its predecessor's rate, including if the remote clock was corrected.
+    source.closed = false;
+    source.waitingSince = Date.now();
+    source.at = undefined;
     const [bin,...args] = invocation(source,argv.includes("--no-cost"),process.env.TURBOTOKENS_BIN);
     const child = source.child = spawn(bin,args,{stdio:["ignore","pipe","inherit"]});
+    if (previous && previous.exitCode == null && previous.signalCode == null) previous.kill();
+    const inactive = () => source.child !== child || source.closed || stopped;
     const end = reason => {
-      if (source.closed || stopped) return;
+      if (inactive()) return;
       source.closed = true;
       console.error(source.id + " offline. " + reason);
       publish();
@@ -172,7 +202,7 @@ async function run(argv) {
     child.on("close", code=>end("Stream exited with " + code));
     const reader = createInterface({input:child.stdout,crlfDelay:Infinity});
     reader.on("line", raw => {
-      if (source.closed || stopped) return;
+      if (inactive()) return;
       try {
         const sample = JSON.parse(raw);
         if (argv.includes("--no-cost")) {
@@ -186,6 +216,8 @@ async function run(argv) {
       }
     });
   }
+  for (const source of sources) start(source);
+  if (monitor) publish();
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
