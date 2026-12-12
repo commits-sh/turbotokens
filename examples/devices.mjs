@@ -29,7 +29,7 @@ export function options(args, now = Date.now()) {
   const names = new Set();
   for (const name of positionals) {
     if (name !== "local" && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)
-      || /^(local\.?|localhost\.?|127(?:\.|$))/i.test(name)))
+      || /^(?:local(?:host)?\.?$|127(?:\.|$))/i.test(name)))
       throw Error("Use local for this machine or a trusted SSH alias for another machine.");
     if (names.has(name.toLowerCase())) throw Error("Use each machine only once.");
     names.add(name.toLowerCase());
@@ -59,6 +59,51 @@ async function collect(name, {since, until, noCost}, signal) {
   }
 }
 
+// Daily JSON from a reader must balance before the dashboard is allowed to
+// distribute usage across models. Missing costs can still mean unpriced usage.
+function checkHistory(chart, device, report, first, last, noCost) {
+  if (!Array.isArray(report?.daily) || !report.daily.length)
+    throw Error(`${device} returned no days. Check the date range and reader.`);
+  const fields = ["inputTokens","outputTokens","cacheCreationTokens","cacheReadTokens","totalTokens"];
+  const totals = () => ({inputTokens:0, outputTokens:0, cacheCreationTokens:0,
+    cacheReadTokens:0, totalTokens:0, totalCost:0});
+  function check(declared, actual, level) {
+    for (const key of fields) {
+      if (key !== "totalTokens" && declared?.[key] == null) continue;
+      if (declared?.[key] !== actual[key])
+        throw Error(`${device} ${key} does not match the ${level} total.`);
+    }
+    if (noCost || declared.totalCost == null) return;
+    const amount = chart.cost(declared.totalCost);
+    if (Math.abs(amount - actual.totalCost) > 1e-7 + 1e-12 * amount)
+      throw Error(`${device} cost does not match the ${level} total.`);
+  }
+  const signature = [], total = totals();
+  for (const row of report.daily) {
+    const day = chart.dayIndex(row?.period);
+    if (day < first || day > last) throw Error(`${device} returned days outside the requested UTC range.`);
+    if (!Array.isArray(row.agents) || !row.agents.length)
+      throw Error(`${device} returned a day without an agent breakdown.`);
+    const daily = totals();
+    for (const agent of row.agents) {
+      // Require a declared count even if the categories happen to sum to zero.
+      chart.count(agent?.totalTokens);
+      const counts = fields.map(key => chart.count(agent[key] ?? 0));
+      for (const [i,key] of fields.entries()) {
+        daily[key] = chart.count(daily[key] + counts[i]);
+        total[key] = chart.count(total[key] + counts[i]);
+      }
+      if (!noCost) daily.totalCost += chart.cost(agent.totalCost) ?? 0;
+      signature.push(JSON.stringify([day,chart.label(agent.agent),...counts]));
+    }
+    check(row,daily,"daily");
+    total.totalCost += daily.totalCost;
+  }
+  check(report.totals,total,"report");
+  // Two copies can have different price tables, row orders or model detail.
+  return signature.sort().join("\n");
+}
+
 export async function render(files, {since, until, noCost}) {
   const template = await readFile(new URL("./dashboard.html", import.meta.url), "utf8");
   // Share the chart's day, model, cost and duplicate-history checks. Only the
@@ -71,18 +116,13 @@ export async function render(files, {since, until, noCost}) {
   const chart = vm.createContext({}, {codeGeneration:{strings:false,wasm:false}});
   vm.runInContext(analytics, chart, {filename:"dashboard.html"});
   const first = chart.dayIndex(since), last = chart.dayIndex(until);
+  const histories = new Set();
   for (const {name,report} of files) {
     const device = name.replace(/\.json$/i,"");
-    if (!Array.isArray(report?.daily) || !report.daily.length)
-      throw Error(`${device} returned no days. Check the date range and reader.`);
-    let total = 0;
-    for (const row of report.daily) {
-      const day = chart.dayIndex(row?.period);
-      if (day < first || day > last) throw Error(`${device} returned days outside the requested UTC range.`);
-      total += chart.count(row.totalTokens);
-    }
-    if (report.totals?.totalTokens !== total)
-      throw Error(`${device} daily counts do not match the report total.`);
+    const signature = checkHistory(chart,device,report,first,last,noCost);
+    if (histories.has(signature))
+      throw Error("Two readers returned identical usage. Choose each history only once.");
+    histories.add(signature);
   }
   const rows = chart.combine(files);
   chart.summarize(rows);

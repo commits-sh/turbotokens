@@ -19,7 +19,8 @@ test("one UTC range across a leap day, including for far-away machines", () => {
     since:"2024-02-28",until:"2024-03-01",machines:["local","machine_2"],
     noCost:true,out:"private file.html",
   });
-  for (const name of ["--control","a@server","a:b","localhost","127.0.0.1","foo;bar","a b","x\nwho"])
+  assert.deepEqual(options(["local","localbuild","local-dev"]).machines,["local","localbuild","local-dev"]);
+  for (const name of ["--control","a@server","a:b","LOCAL.","localhost","Localhost.","127.0.0.1","foo;bar","a b","x\nwho"])
     assert.throws(()=>options(["local",name]));
   for (const days of ["0","365.2","-1","NaN","1e6","9999999999999"])
     assert.throws(()=>options(["--last",days,"local"]));
@@ -57,6 +58,49 @@ test("unavailable histories, duplicate devices, partial counts and out-of-window
   mismatch.report.daily[0].totalTokens++;
   mismatch.report.totals.totalTokens++;
   await assert.rejects(render([mismatch],range),/daily total/);
+});
+
+test("a missing agent count cannot inflate the declared total in either mode", async () => {
+  const bad = device("box");
+  const day = bad.report.daily[0];
+  const agent = day.agents[0];
+  day.totalTokens -= agent.totalTokens;
+  bad.report.totals.totalTokens -= agent.totalTokens;
+  delete agent.totalTokens;
+  for (const noCost of [true,false])
+    await assert.rejects(render([bad],{...range,noCost}),/token count/);
+  for (const field of ["inputTokens","outputTokens","cacheCreationTokens","cacheReadTokens"]) {
+    const one = device("box");
+    one.report.daily[0][field]++;
+    await assert.rejects(render([one],range),/daily total/);
+    one.report.daily[0][field]--;
+    one.report.totals[field]++;
+    await assert.rejects(render([one],range),/report total/);
+  }
+});
+
+test("cost totals reconcile at both levels and allow floating point noise", async () => {
+  const one = device("box");
+  one.report.totals.totalCost += 1e-10;
+  one.report.daily[0].totalCost += 1e-10;
+  await render([one],range);
+  one.report.totals.totalCost = 0;
+  await assert.rejects(render([one],range),/cost.*report total/);
+  one.report.daily[0].totalCost = 0;
+  await assert.rejects(render([one],range),/cost.*daily total/);
+  const counts = read(await render([one],{...range,noCost:true}));
+  assert.ok(counts.rows.every(row=>row.cost===null));
+  delete one.report.totals.totalCost;
+  delete one.report.daily[0].totalCost;
+  await render([one],range);
+});
+
+test("the same daily counts are a duplicate even with different detail and order", async () => {
+  const copy = device("mirror");
+  for (const day of copy.report.daily.reverse()) {
+    for (const agent of day.agents.reverse()) delete agent.modelBreakdowns;
+  }
+  await assert.rejects(render([device("one"),copy],range),/identical usage/);
 });
 
 const binary = process.env.TURBOTOKENS_BIN && resolve(process.env.TURBOTOKENS_BIN);

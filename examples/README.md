@@ -40,8 +40,8 @@ Open `turbotokens.html` locally. Choose **Device** to compare machines. Filter b
 
 - `local` reads this machine. Each other name is an SSH alias with a known host key and noninteractive authentication. The script runs the same offline daily report across the last 30 UTC dates, including today. It collects up to four machines at a time.
 - Only daily aggregates travel over SSH. The HTML includes device aliases, dates, agents, models, token counts and estimated costs. Use `--last 14 --no-cost --out counts.html` to omit costs and change the window and filename. New files are owner-only on Unix. Keep them private.
-- An unreachable reader, empty history, invalid total, identical history or response outside the requested dates stops the export. No existing file is overwritten. Each reader has a 60-second timeout. The combined JSON limit is 32 MiB.
-- Count each history once. Partial overlap from synced logs can inflate totals. Use the same pricing configuration across machines. [Watch the live chart](#open-the-live-chart) for current rates.
+- An unreachable reader, empty history, inconsistent total or response outside the requested dates stops the export. No existing file is overwritten. Each reader has a 60-second timeout. The combined JSON limit is 32 MiB.
+- Count each history once. The script rejects histories with identical daily counts by agent and token category, even when model details or prices differ. Partial overlap from synced logs can still inflate totals. Use the same pricing configuration across machines. [Watch the live chart](#open-the-live-chart) for current rates.
 
 ### Bring your own history
 
