@@ -2,10 +2,10 @@
 
 | Start with | You'll get | Requires |
 | --- | --- | --- |
-| [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus the v1.2.1 CLI for personal exports |
+| [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus v1.2.1 or newer for personal exports |
 | [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
-| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [source build](../README.md#build-from-source) on each machine |
-| [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and a source build |
+| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [v1.3.0 or later](../README.md#install) on each machine |
+| [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and Turbo Tokens v1.3.0 or later |
 
 ## Open the chart
 
@@ -39,7 +39,7 @@ Transfer these JSON files the same way you would transfer other private reports.
 
 Use the same dates, timezone and pricing settings on each machine. Export one copy of each history. The page rejects duplicate labels and identical usage, but cannot infer whether two different exports share a subset of sessions. Daily JSON usually omits the timezone. The chart cannot convert a local day to UTC after aggregation.
 
-With the source build you can generate a self-contained report in one step.
+With v1.3.0 or later you can generate a self-contained report in one step.
 
 ```sh
 turbotokens dashboard --last 30 --timezone UTC --out report.html
