@@ -1,2 +1,6 @@
 # Insta snapshots are textual golden outputs, not Linux Snap packages.
 **/snapshots/*.snap -binary text eol=lf diff
+# Keep captured benchmark output and synthetic terminal recordings collapsible in reviews.
+rust/bench/results/*.json linguist-generated=true
+rust/bench/results/**/*.json linguist-generated=true
+demo/fixtures/*.cast linguist-generated=true

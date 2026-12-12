@@ -10,6 +10,8 @@ The npm pin below names its currently available version.
 
 ## macOS
 
+For menu-bar tracking on Apple silicon with macOS 14 or newer, [Commits for Mac](https://commits.sh/download/mac) includes its own copy of Turbo Tokens. Pairing links aggregate usage to your GitHub profile on Commits. [Review the data sent by the Mac app](https://commits.sh/docs/mac-app). Install the separate CLI below for local shell commands and scripting.
+
 With [Homebrew](https://brew.sh) installed:
 
 ```sh

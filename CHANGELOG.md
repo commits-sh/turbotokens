@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add `dashboard` to write an offline HTML report with date, model, device and agent breakdowns, cost comparisons and CSV and SVG exports. The [standalone example](examples/dashboard.html) also imports v1.2.1 daily exports.
+- Add `stream --totals` with daily replacement snapshots, observed tokens per minute, heartbeats and optional `--no-cost`. Include a [multi-machine Node example](examples/live.mjs).
+- Emit the net increase when a cumulative Claude response grows, reduce stream startup memory and reuse cached days for eligible Claude weekly and monthly reports. [Reproduce the measurements](rust/bench/README.md).
+- Respect contributor tiers in pricing matches, refresh offline GPT and Claude rates and support price changes beyond 272,000 input tokens where applicable.
+
 ## 1.2.1 · 2026-12-08
 
 - Add `turbotokens gemini limits` (polling Cloud Code `retrieveUserQuota` via `GEMINI_OAUTH_ACCESS_TOKEN` or `oauth_creds.json`), `turbotokens gemini weekly`, and `turbotokens antigravity statusline` subcommand routing.

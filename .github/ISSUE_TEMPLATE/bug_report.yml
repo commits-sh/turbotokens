@@ -3,6 +3,10 @@ description: Something isn't working
 title: "[bug] "
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use synthetic records. Remove prompts, code, credentials, private paths, workspace names and session IDs. A complete chat log is never needed.
   - type: textarea
     id: what
     attributes:
@@ -17,6 +21,12 @@ body:
       description: Run `turbotokens --version` (the binary version may differ from the npm wrapper).
     validations:
       required: true
+  - type: textarea
+    id: accounting
+    attributes:
+      label: Unexpected token count or price?
+      description: Include the agent and model ID, date range, timezone, input, output, cache reads and cache writes. For a price, include the service tier and a provider rate link. For live counts, tell us what changed between reads.
+      placeholder: On a repeated response, output rose from 40 to 60 tokens. I expected 20 additional tokens.
   - type: textarea
     id: doctor
     attributes:

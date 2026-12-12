@@ -2,7 +2,32 @@
 
 The README masthead is an animated SVG. The screenshots, terminal recording and exported cards below it come from the CLI.
 
-The product screenshots and SVG exports use generated Claude Code and Codex logs. They contain no personal usage history. The chart numbers come from the separately recorded [benchmarks](../rust/bench/README.md).
+The terminal screenshots and SVG exports use generated Claude Code and Codex logs. The browser dashboard also includes synthetic Gemini CLI sessions. They contain no personal usage history. Performance figures come from the separate [benchmarks](../rust/bench/README.md).
+
+## Verify the numbers
+
+The [daily fixture](fixtures/daily.json) ends on December 12, 2026 UTC. The Codex row has 141,379 uncached input tokens, 40,000 cache reads and 34,153 output tokens. On the standard short-context tier, `(141379 × 8 + 40000 × 0.40 + 34153 × 40) / 1000000` gives **$2.513152**. Claude adds **$1.0758146**. Rounding after addition gives **$3.59** for that day.
+
+These are the standard rates used by the examples, checked against the provider tables on December 12, 2026 UTC. Prices are USD per million tokens. The synthetic requests use short contexts, ordinary service and five-minute Claude cache writes. A dash means the example has no writes for that model.
+
+| Model ID | Input | Cache write | Cache read | Output | Source |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `claude-opus-5-5` | 4 | 5 | 0.20 | 20 | [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) |
+| `claude-fable-5-2` | 8 | 10 | 0.20 | 40 | [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) |
+| `gpt-6.3-astra` | 8 | — | 0.40 | 40 | [OpenAI](https://developers.openai.com/api/docs/pricing/) |
+| `gpt-6.2-sol` | 2 | — | 0.10 | 10 | [OpenAI](https://developers.openai.com/api/docs/pricing/) |
+| `gemini-4-carbon` | 4 | — | 0.20 | 20 | [Google](https://aistudio.google.com/docs/pricing#gemini-4-carbon) |
+
+`node --test examples/dashboard.test.mjs` independently recomputes all fixture costs using these rates, checks the dashboard shares quoted in the README and reconciles the banner with the last day. When refreshing the sample, recheck model IDs, context thresholds and cache prices against the providers. Update the dated table and test together. Subscription bills, priority processing, one-hour caches and custom rates can differ.
+
+## Refresh the dashboard
+
+```sh
+python3 demo/dashboard.py --binary rust/target/release/turbotokens
+node --test examples/dashboard.test.mjs
+```
+
+The generator creates a separate temporary home for each of two machines. It runs `daily --offline --timezone UTC --by-agent --json`, checks the totals and writes compact model rows to [the standalone report](../examples/dashboard.html). The screenshots in `assets/dashboard.png` and `assets/dashboard-mobile.png` show the default view at 1180 and 390 CSS pixels. Capture the full page, with no tooltip open. The CLI embeds this file at compile time, so rebuild after editing it.
 
 ## Capture the product
 

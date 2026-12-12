@@ -1,133 +1,89 @@
 <p align="center">
   <picture>
+    <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/hero-mobile-still.svg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/hero-still.svg">
     <source media="(max-width: 600px)" srcset="assets/hero-mobile.svg">
-    <img src="assets/hero.svg" alt="turbotokens by commits.sh. Know what your agents spend." width="100%">
+    <img src="assets/hero.svg" alt="Turbo Tokens by commits.sh. A sample Claude Code and Codex report totals 1,508,190 tokens." width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/commits-sh/turbotokens/releases/latest"><img src="https://img.shields.io/github/v/release/commits-sh/turbotokens?style=flat&color=222&labelColor=555" alt="Latest release"></a>
-  <a href="https://www.npmjs.com/package/turbotokens"><img src="https://img.shields.io/npm/v/turbotokens?style=flat&color=222&labelColor=555&label=npm" alt="npm version"></a>
-  <a href="https://github.com/commits-sh/turbotokens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/commits-sh/turbotokens/ci.yml?branch=main&style=flat&color=222&labelColor=555" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-222?style=flat&labelColor=555" alt="MIT license"></a>
+  <strong>Track tokens and estimated cost across 19 coding agents.</strong><br>
+  Follow a session live, find the model behind a spike, or compare machines.
 </p>
-
-**Fast usage reports for Claude Code, Codex, and 17 more coding agents.** See token counts and estimated cost, follow sessions live, or export JSON for your app. A native Rust CLI that reads the logs already on your machine. Local reports need no account or API key.
-
-Turbo Tokens is part of [commits.sh](https://commits.sh/turbotokens), the live board of how developers build with AI, and the open-source counter behind it. Building a real-time token feed for your own app? Start with the [developer guide](https://commits.sh/docs/turbotokens).
 
 <p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#coming-from-ccusage">Migrate from ccusage</a> ·
-  <a href="#reports">Reports</a> ·
-  <a href="#live-dashboard">Live dashboard</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
-  <a href="docs/usage.md">Docs</a> ·
-  <a href="https://commits.sh/docs/turbotokens">Developer guide</a>
+  <a href="https://commits.sh/download/mac"><strong>Commits&nbsp;for&nbsp;Mac&nbsp;↗</strong></a> ·
+  <a href="#install">CLI</a> ·
+  <a href="#explore-your-usage">Dashboard</a> ·
+  <a href="examples/README.md">Examples</a> ·
+  <a href="#benchmarks">Benchmarks</a>
 </p>
+
+**Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write. See your last seven days without an account or API key.
+
+```sh
+npx turbotokens@latest daily --last 7
+```
+
+Requires Node.js and npm install scripts. [Get the native Rust CLI](#install) to skip Node. Add `--offline` to skip price updates. Older builds can miss newer models.
+
+> **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic counting in the menu bar. It includes Turbo Tokens and handles updates. Pair with GitHub to [send usage totals to your profile](https://commits.sh/docs/mac-app). Requires Apple silicon and macOS 14+.
+
+## Explore your usage
+
+In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of estimated cost**. Switch to **Est. cost**, pick a day and group by **Model** to see why.
+
+[**Try the offline dashboard →**](examples/dashboard.html) Click **Download raw file** on GitHub, then open the HTML in your browser. The sample covers 30 days on two machines.
+
+<a href="examples/dashboard.html">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/dashboard-mobile.png">
+    <img src="assets/dashboard.png" width="100%" alt="Sample dashboard. Daily usage for Claude Code, Codex and Gemini CLI totals 63,044,942 tokens and an estimated $119.16. Cache reads account for 81.3% of input.">
+  </picture>
+</a>
+
+**Use your own data.** Run this on each machine with the [native CLI](#install), giving each file a different name. Select the files together under **Import JSON** to replace the sample. Use separate histories so synced logs don't count twice.
+
+```sh
+turbotokens daily --last 30 --timezone UTC --offline --by-agent --json > laptop.json
+```
+
+Compare devices, switch the table to **Efficiency** for cost per 1,000 output tokens, or export filtered rows as CSV. **Save card** creates an SVG without model and device names. [How the numbers work](examples/README.md#interpret-the-numbers)
 
 <a id="get-started"></a>
 
 ## Install
 
-Choose your platform. Native downloads are available for **Apple Silicon / ARM64 and Intel / AMD x64**.
+| Platform | Native CLI |
+| --- | --- |
+| macOS | `brew install maxmoneycash/tap/turbotokens` or [standalone binary](docs/installation.md#macos) |
+| Linux | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-x64.tar.gz) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-arm64.tar.gz) · [Install script](docs/installation.md#linux) |
+| Windows | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip) · [PowerShell and WSL](docs/installation.md#windows) |
 
-**Release status:** Native downloads and Homebrew install **v1.2.1**. npm currently installs **v1.1.5** while its package update awaits publication (`v1.2.1` wrapper is prepared in `npm/`). Use the native Windows ZIP for the latest releases.
-
-### macOS
-
-With [Homebrew](https://brew.sh) installed:
-
-```sh
-brew install maxmoneycash/tap/turbotokens
-```
-
-For a standalone install, follow the [macOS instructions](docs/installation.md#macos). No Node.js runtime is needed.
-
-### Windows
-
-For **v1.2.1**, download the [Windows x64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) or [Windows ARM64 ZIP](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip). Extract it, open PowerShell in that folder, and run:
-
-```powershell
-.\turbotokens.exe doctor
-.\turbotokens.exe claude daily --last 7
-```
-
-The [Windows guide](docs/installation.md#windows) explains checksums, PATH, and WSL. No Node.js runtime is needed.
-
-With Node.js installed, npm currently provides **v1.1.5**. Run this in PowerShell or Command Prompt:
-
-```powershell
-npm install -g turbotokens
-turbotokens --version
-```
-
-### Linux
-
-Run in your terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | sh
-```
-
-The installer selects x64 or ARM64 and prints the install location. If it uses `~/.local/bin`, add that directory to your PATH:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-The v1.2.1 Linux downloads are static builds tested on Ubuntu 22.04, Debian 12, and Alpine 3.22. See [Linux instructions](docs/installation.md#linux) for distro compatibility, persistent PATH setup, and pinned releases. No Node.js runtime is needed.
-
-### Run your first report
-
-These commands work on all three platforms after installation:
-
-```text
-turbotokens --version
-turbotokens doctor
-turbotokens
-turbotokens claude daily --last 7
-turbotokens codex daily
-```
-
-`doctor` finds your agents' logs. Plain `turbotokens` shows daily usage across
-agents; name `claude` or `codex` to focus on one source.
-
-You can also try **`npx turbotokens`** on any platform with Node.js. The npm package downloads and launches the native executable; keep npm installation scripts enabled. [All install and upgrade options →](docs/installation.md)
-
-## Coming from ccusage?
-
-Install alongside it, choose the same agent, and compare the fields your app reads:
-
-```sh
-# Claude-only JSON, suitable for a Claude usage integration
-turbotokens claude daily --offline --json
-
-# Codex-only JSON
-turbotokens codex daily --offline --json
-```
-
-**Use an explicit agent when replacing a single-source report.** Plain `turbotokens daily` combines detected agents and has a different JSON shape. The npm package exposes a CLI; it does not replace older ccusage JavaScript imports.
-
-The [migration guide](docs/migrating-from-ccusage.md) includes command mappings, a Node.js subprocess example, rollback advice, and an executable compatibility check. [Seventeen recorded cases](rust/bench/results/compatibility-claude.json) compare released native binaries on synthetic Claude histories, including token categories, filters, duplicates, and cached versus uncached JSON.
+**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.2.1**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5**. The standalone HTML works today with v1.2.1 exports. The `dashboard` command, `stream --totals`, updated offline prices and stream fixes below require a [source build](#build-from-source).
 
 <a id="eighteen-agents-one-daily-report"></a>
 
 ## Reports
 
-<img src="assets/daily-report.png?v=e50811eee970" alt="A turbotokens daily report with separate input, output, cache, total, and estimated cost columns. Synthetic Claude Code and Codex data." width="100%">
+| Question | Command |
+| --- | --- |
+| What did all my agents use in the last seven days? | `turbotokens daily --last 7 --offline` |
+| Which Claude model or project drove the cost? | `turbotokens claude daily --breakdown` or `--instances` |
+| Which Codex session used the most? | `turbotokens codex session` |
+| How did usage change by month? | `turbotokens monthly` |
+| How much of my subscription quota is left? | `turbotokens limits` |
+| Why is a report empty? | `turbotokens doctor` |
 
-| Find out | Run |
-| :--- | :--- |
-| Usage by model | `turbotokens claude daily --breakdown` |
-| Which Claude project accounts for the spend | `turbotokens claude daily --instances` |
-| Usage by session | `turbotokens codex session` |
-| Monthly trends | `turbotokens monthly --since 20260101` |
-| Subscription quota pools | `turbotokens limits` |
-| Current Claude billing block | `turbotokens blocks --active` |
-| Each agent's share, as JSON | `turbotokens daily --json --by-agent` |
+<details>
+<summary><strong>See a terminal report</strong></summary>
 
-Filter by date, project, or timezone where the source supports it. Run `turbotokens <agent> <command> --help` for that report's options.
+<img src="assets/daily-report.png" alt="Sample terminal report with separate input, output, cache write, cache read, total token and cost columns for Claude Code and Codex." width="100%">
+
+[Sample JSON](demo/fixtures/daily.json) · [Reproduce the capture](demo/README.md)
+
+</details>
 
 <details>
 <summary><strong>All 19 supported agents</strong></summary>
@@ -150,140 +106,114 @@ Agent formats differ. Available model, project, cache, and session details depen
 
 ## Live dashboard
 
-Grok live mode and `stream` require **v1.1.3 or newer**; Antigravity and Gemini CLI live/limits/statusline require **v1.2.0+** (`v1.2.1+` for `gemini weekly`/`limits`, `antigravity statusline`, and capacity estimates). Check the [release status](#install) before installing.
-
 ```sh
-turbotokens live                    # Claude Code
-turbotokens live --agent codex
-turbotokens live --agent grok
-turbotokens live --agent antigravity
-turbotokens live --agent gemini
+turbotokens live --agent codex --offline
 ```
 
-<img src="assets/live-demo.gif?v=28ea241e0f51" alt="The turbotokens terminal dashboard updating token counts, estimated cost, burn rate, and active sessions as synthetic usage records arrive." width="100%">
+Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Choose `claude` (default), `codex`, `gemini`, `antigravity` or `grok`. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
 
-Live mode polls every 100 ms by default. It shows new usage as the agent writes its logs. [Static preview](assets/live-dashboard.png) · [Recording source](demo/README.md)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
+  <img src="assets/live-demo.gif" alt="A terminal recording of the live Claude Code report as synthetic usage events arrive." width="100%">
+</picture>
 
-For scripts and monitoring:
+[Budget alerts](docs/usage.md#budget-alerts) · [Prometheus](docs/usage.md#prometheus-metrics) · [Status line](docs/usage.md#claude-code-and-antigravity-status-line) · [Recording source](demo/README.md)
 
-```sh
-turbotokens stream --offline                 # NDJSON snapshot and usage events
-turbotokens live --alert-cost 25              # Notify at $25 estimated spend
-turbotokens live --serve 127.0.0.1:9090        # Local Prometheus endpoint
-```
+## Across devices
 
-Budget alerts can call a webhook; they do not stop the coding agent. See [live options and payloads](docs/usage.md#live-mode), or add `turbotokens statusline` / `turbotokens antigravity statusline` to your [Claude Code or Antigravity status line](docs/usage.md#claude-code-and-antigravity-status-line).
-
-<a id="your-usage-worth-sharing"></a>
-
-## Your year in AI coding
+- **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
+- **For a private comparison**, [load daily JSON files](#explore-your-usage) together. They stay in the browser.
+- **For a live feed you control**, run the [Node.js example](examples/README.md#watch-more-than-one-machine) with the source build on each host. It reads UTC totals locally and over your existing SSH connections. It flags missing or stale sources.
 
 ```sh
-turbotokens wrapped --year 2026 --svg wrapped.svg
+node examples/live.mjs claude codex buildbox:codex
 ```
 
-<img src="assets/wrapped.svg?v=8282dcf9c767" alt="A CLI-exported yearly usage card with token totals, estimated cost, active days, longest streak, top model, and agent shares. Synthetic sample data." width="100%">
+Replace `buildbox` with a trusted SSH alias, or leave off that argument to watch local agents only. Use one name per host and agent. The CLI has no automatic device discovery.
 
-Export your yearly summary as an SVG for a README, a personal site, or the [show-and-tell thread](https://github.com/commits-sh/turbotokens/discussions/6). Check project names before sharing your own card.
+## Build with Turbo Tokens
 
-<details>
-<summary><strong>Prefer a contribution heatmap?</strong></summary>
+Get a daily report as JSON, follow individual events, or read a fresh total each time it changes.
 
 ```sh
-turbotokens heatmap --svg heatmap.svg
+turbotokens daily --by-agent --json --offline
+turbotokens stream --agent claude --offline
+turbotokens stream --agent claude --totals --offline  # source build
 ```
 
-<img src="assets/heatmap.svg?v=92961b162223" alt="A CLI-exported daily usage heatmap with token totals and contribution cells. Synthetic sample data." width="100%">
+**Use replacement totals for counters.** The default stream sends a snapshot and replays usage records from startup. Adding both counts history twice. The new `--totals` feed skips replay and leaves out session IDs, paths and model names. Replace the previous value for that device, agent and date. [Schema, example consumers and tests →](examples/README.md)
 
-Add `--cost` to color by estimated spend, or omit `--svg` for a terminal view. Both heatmap and wrapped support JSON export.
+### Build from source
 
-</details>
+From the repository root, build the native CLI with [Rust](https://rustup.rs/).
 
-All product images use synthetic data. The SVG previews are direct CLI exports.
+```sh
+cd rust
+cargo build --locked --release --bin turbotokens --features fetch-litellm-pricing
+./target/release/turbotokens dashboard --last 30 --out report.html
+```
+
+Open `report.html` locally. Use `--demo` instead of `--last 30` to try synthetic data. [Build, test or add an adapter](CONTRIBUTING.md)
+
+## Coming from ccusage?
+
+Keep both tools installed and compare the same agent and dates.
+
+```sh
+turbotokens claude daily --last 7 --offline --json
+turbotokens codex daily --last 7 --offline --json
+```
+
+Use an explicit agent for a single-source integration. The combined report has a different JSON shape. The npm package exposes an executable. [Migration guide](docs/migrating-from-ccusage.md) · [17 compatibility checks](rust/bench/results/2026-12-12/source-compat.json)
 
 <a id="see-the-speed"></a>
 
 ## Benchmarks
 
-**A cached Claude daily report took 12.9 ms on 3.63 GB of logs, versus 3.65 s for ccusage.** This is a measured repeat-report workload, with no daemon running.
+**How long until the first live number?** With 317,010 synthetic Claude records, the published stream took **762 ms** to print its first line. The source build took **320 ms**, or **293 ms** with `--totals`. Median peak memory through startup fell from **1,201 MiB** to **482 MiB** and **329 MiB**, respectively.
 
-<img src="assets/comparison-daily.png?v=d161a6f2d5d1" alt="Cached daily JSON report benchmark across 72 MB to 3.63 GB of synthetic Claude logs. Full measurements and reproduction commands are linked below." width="100%">
+**How fast is a repeat report?** These are median end-to-end times for native JSON commands on 725 MB of synthetic Claude logs.
 
-Measured September 6, 2026, on an Apple M1 Max with native ARM64 releases: turbotokens **1.1.0** and ccusage **20.0.20**. Five interleaved runs per size; median wall time includes JSON output. Pricing and caches were primed, and all four token categories matched on each run. This measures recorded usage counters, not text tokenization.
+| Report | Turbo Tokens v1.2.1 | Source build | ccusage 20.1.3 | Tokscale 4.25.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Daily | 6.8 ms | 6.9 ms | 133 ms | — |
+| Monthly | 264 ms | 6.8 ms | 172 ms | 692 ms |
 
-The cache is Claude-specific. First scans, changed files, other agents, and different machines take different paths. With 1,000 smaller files (72 MB total), the measured daily medians were 12.7 ms and 71.9 ms.
+Seven runs per command, warm caches, Apple M1 Max, December 12, 2026 UTC. Competitor medians come from the source comparison. All four token categories matched in every timed report. The published monthly command was slower than ccusage here. The source build reuses cached Claude days. First scans, other agents and different file layouts can behave differently.
 
-**[Commands, raw samples, versions, and binary hashes →](rust/bench/README.md)**
+[Raw timings, binary hashes, cache-disabled runs and reproduction steps →](rust/bench/README.md)
 
-<details>
-<summary><strong>Monthly reports and the first scan</strong></summary>
+<a id="your-usage-worth-sharing"></a>
 
-### Monthly reports: compared with both tools
-
-<img src="assets/comparison-monthly.png?v=fe6de784eae5" alt="Monthly JSON report benchmark on 3.63 GB of synthetic Claude logs: turbotokens 1.54 seconds, tokscale 3.99 seconds, and ccusage 4.83 seconds. Lower is better." width="100%">
-
-| Transcript size | turbotokens 1.1.0 | ccusage 20.0.20 | tokscale 4.15.1 |
-| :--- | ---: | ---: | ---: |
-| 72 MB | **38 ms** | 71 ms | 107 ms |
-| 362 MB | **147 ms** | 273 ms | 340 ms |
-| 725 MB | **263 ms** | 539 ms | 751 ms |
-| 1.81 GB | **622 ms** | 1,230 ms | 1,859 ms |
-| 3.63 GB | **1.54 s** | 4.83 s | 3.99 s |
-
-**Measured September 6, 2026, on an Apple M1 Max.** Five runs per tool and size, interleaved; median process wall time includes JSON output. Each dataset contains six synthetic files. The largest contains usage counters totaling 50 billion tokens; it is **3.63 GB of transcript data**, not 50 billion tokens of text being tokenized. Monthly reporting uses a different aggregation path from the cached daily fast path.
-
-Different file counts, agent formats, machines, and background load can change the result. Costs can differ with pricing sources, so the cross-tool check compares token categories, not estimated dollars. Tokscale has no equivalent `daily` report command; it is included in the matching monthly comparison.
-
-**[Raw samples, binary hashes, and reproduction commands →](rust/bench/README.md)**
+## Your year in AI coding
 
 <details>
-<summary>What about the first scan?</summary>
+<summary><strong>Export a yearly card or a contribution heatmap</strong></summary>
 
-In a separate cache-on/cache-off test, turbotokens scanned the 3.63 GB history in **1.10 s with its parse cache disabled**, then returned the cached daily report in **9 ms**. Both used a warmed OS file cache and offline pricing. Every cached and uncached JSON result was byte-identical.
+```sh
+turbotokens wrapped --year 2026 --svg wrapped.svg
+turbotokens heatmap --svg heatmap.svg
+```
 
-<img src="assets/scaling-chart.png?v=14d98ff6804c" alt="turbotokens daily report timing with its parse cache enabled and disabled across five transcript sizes" width="100%">
+<img src="assets/wrapped.svg" alt="Synthetic yearly summary with usage totals, active days, streaks and agent shares." width="100%">
 
-See the [cache benchmark](rust/bench/README.md#cache-enabled-versus-disabled) for the separate run and its raw samples.
-
-</details>
+[See a heatmap](assets/heatmap.svg) · [Share a card](https://github.com/commits-sh/turbotokens/discussions/6). Check for project names and other sensitive details before publishing.
 
 </details>
 
 ## Data, costs, and privacy
 
-- **Your logs stay local.** Reports aggregate usage records already on your machine. They need no transcript upload or turbotokens account.
-- **Costs are estimates.** Model prices and recorded usage can differ from a provider bill or subscription allowance. Missing local logs cannot be reconstructed.
-- **Network access depends on the feature.** Use `--offline` where supported for embedded or cached pricing. Installation, refreshed pricing, subscription `limits`, and configured webhooks contact their respective services.
-
-An empty or surprising report starts with `turbotokens doctor`. Check the source, date range, timezone, and [adapter's log locations](rust/adapters/README.md). For a counting issue, share a small sanitized fixture in a [bug report](https://github.com/commits-sh/turbotokens/issues/new?template=bug_report.yml).
+- **Local reports** read usage counters already on disk. Missing logs leave gaps. No prompts or code need to be uploaded. Installation, pricing refreshes, subscription limits, optional webhooks and paired Commits features can contact external services.
+- **Costs** use recorded spend or model prices. Offline prices depend on the build. A missing rate can make an estimate too low, even $0. Check warnings against your provider's bill. A subscription allowance and an API cost estimate measure different things.
+- **Efficiency** ratios help compare similar tasks. Token counts alone say nothing about the quality of the work or a developer's productivity.
+- **All images use synthetic data.** The banner adds the two agents in [one captured day](demo/fixtures/daily.json). Its timing is illustrative. [How to reproduce the examples and check model prices](demo/README.md)
 
 ## Go further
 
-| Guide | What it covers |
-| :--- | :--- |
-| [Install and upgrade](docs/installation.md) | macOS, Windows, Linux, checksums, PATH, and pinned releases |
-| [Migrate from ccusage](docs/migrating-from-ccusage.md) | Commands, JSON contracts, subprocesses, and reproducible checks |
-| [Usage guide](docs/usage.md) | Filters, live events, alerts, status line, completion, and the optional daemon |
-| [Adapter notes](rust/adapters/README.md) | Supported records and source-specific behavior |
-| [Contributing](CONTRIBUTING.md) | Build, test, and report a reproducible bug |
+[Usage guide](docs/usage.md) · [Install and upgrade](docs/installation.md) · [Adapter formats](rust/adapters/README.md) · [Developer examples](examples/README.md) · [Contribute](CONTRIBUTING.md)
 
-<details>
-<summary><strong>Build from source</strong></summary>
-
-```sh
-git clone https://github.com/commits-sh/turbotokens.git
-cd turbotokens/rust
-cargo build --release --bin turbotokens --features fetch-litellm-pricing
-cargo test --workspace --features fetch-litellm-pricing
-cargo clippy --release --bin turbotokens --features fetch-litellm-pricing
-```
-
-The repository pins its Rust toolchain. Builds embed a pricing snapshot; set `TURBOTOKENS_PRICING_JSON_PATH` to use a local LiteLLM pricing file. Parsing and cache changes must preserve report JSON, with fixtures and measured performance checks.
-
-</details>
-
-If turbotokens is useful to you, a star helps other developers find it. Contributions with real workloads and reproducible counting bugs are welcome.
+If Turbo Tokens helped you spot an expensive session, **star the repo** or [show what you built](https://github.com/commits-sh/turbotokens/discussions/6). Found a bad count? [Send a tiny synthetic example](https://github.com/commits-sh/turbotokens/issues/new?template=bug_report.yml). Keep real transcripts private.
 
 ## License and credits
 
-[MIT](LICENSE). turbotokens began as a fork of [ccusage](https://github.com/ccusage/ccusage) by [@ryoppippi](https://github.com/ryoppippi). The original copyright is preserved alongside the rewrite's attribution. Thanks to the ccusage contributors and the projects whose local usage formats make these reports possible.
+[MIT](LICENSE). Turbo Tokens began as a fork of [ccusage](https://github.com/ccusage/ccusage) by [@ryoppippi](https://github.com/ryoppippi). The original copyright is preserved alongside the rewrite's attribution. Thanks to the ccusage contributors and the projects whose local usage formats make these reports possible.

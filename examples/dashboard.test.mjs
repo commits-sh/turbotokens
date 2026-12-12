@@ -14,6 +14,44 @@ const agent = {...model, agent:"claude", totalTokens:85, totalCost:1.25, modelBr
 const report = (changes = {}) => ({ daily:[{period:"2026-12-01", agents:[{...agent, ...changes}]}] });
 const read = changes => parseReport(report(changes),"laptop");
 
+// Independent check of the illustrative rates in demo/README.md. The synthetic
+// requests all use the standard short-context tier and 5-minute Claude writes.
+// This is a dated fixture, not a second price source for the product.
+test("the README, banner and chart reconcile at the quoted December 12 rates", () => {
+  const readFile = path => readFileSync(new URL("../" + path,import.meta.url),"utf8");
+  const readme = readFile("README.md");
+  const daily = JSON.parse(readFile("demo/fixtures/daily.json")).daily;
+  const day = daily.at(-1);
+  const rates = {
+    "claude-opus-5-5":[4, 5, 0.20, 20],
+    "claude-fable-5-2":[8, 10, 0.20, 40],
+    "gpt-6.3-astra":[8, 10, 0.40, 40],
+    "gpt-6.2-sol":[2, 2.5, 0.10, 10],
+    "gemini-4-carbon":[4, 0, 0.20, 20],
+  };
+  function checkCost(name, counts, cost) {
+    assert.ok(Object.hasOwn(rates,name),"Check the price source for " + name);
+    const expected = rates[name].reduce((sum, rate, i) => sum + rate * counts[i], 0) / 1e6;
+    assert.ok(Math.abs(expected - cost) < 1e-9,name + " has a stale example cost");
+  }
+  for (const row of sample)
+    checkCost(row.model,[row.input,row.write,row.read,row.output],row.cost);
+  for (const entry of daily) {
+    for (const m of entry.modelBreakdowns)
+      checkCost(m.modelName,[m.inputTokens,m.cacheCreationTokens,m.cacheReadTokens,m.outputTokens],m.cost);
+    assert.equal(entry.agents.reduce((sum, a) => sum + a.totalTokens,0),entry.totalTokens);
+    assert.ok(Math.abs(entry.modelBreakdowns.reduce((sum,m)=>sum + m.cost,0) - entry.totalCost) < 1e-9);
+  }
+  const formatted = day.totalTokens.toLocaleString("en-US");
+  for (const asset of ["hero","hero-mobile","hero-still","hero-mobile-still"])
+    assert.ok(readFile("assets/" + asset + ".svg").includes(formatted));
+  assert.ok(readme.includes(formatted));
+  const codex = summarize(sample.filter(row=>row.agent === "codex"));
+  const total = summarize(sample);
+  for (const key of ["tokens","cost"])
+    assert.ok(readme.includes((100 * codex[key]/total[key]).toFixed(1) + "%"),"Update the README " + key + " share");
+});
+
 test("the sample reconciles across dates, devices, agents and models", () => {
   const total = summarize(sample);
   assert.ok(total.tokens > 0 && total.cost > 0 && !total.partial);
