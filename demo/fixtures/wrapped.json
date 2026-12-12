@@ -1,44 +1,44 @@
 {
-  "activeDays": 206,
+  "activeDays": 199,
   "agents": [
     {
       "agent": "claude",
-      "cost": 161.02728345000008,
-      "sharePercent": 87.02698570792103,
-      "tokens": 226617518
+      "cost": 166.71294259999993,
+      "sharePercent": 86.99100896749586,
+      "tokens": 218876076
     },
     {
       "agent": "codex",
-      "cost": 78.32712750000005,
-      "sharePercent": 12.973014292078966,
-      "tokens": 33781617
+      "cost": 362.68536800000015,
+      "sharePercent": 13.008991032504136,
+      "tokens": 32731623
     }
   ],
   "busiestDay": {
-    "cost": 1.5925569000000004,
-    "date": "2026-08-01",
-    "tokens": 2063347
+    "cost": 3.0319794,
+    "date": "2026-05-04",
+    "tokens": 2122701
   },
   "favoriteDayOfWeek": {
     "day": "Monday",
-    "tokens": 46447846
+    "tokens": 46252965
   },
   "longestStreak": {
-    "days": 19,
-    "end": "2026-02-20",
-    "start": "2026-02-02"
+    "days": 13,
+    "end": "2026-07-24",
+    "start": "2026-07-12"
   },
   "topModel": {
-    "cost": 161.02728345000008,
-    "model": "claude-sonnet-4-20250514",
-    "tokens": 226617518
+    "cost": 166.71294259999993,
+    "model": "claude-opus-5-5",
+    "tokens": 218876076
   },
   "topProject": {
-    "cost": 56.00712914999993,
+    "cost": 56.12694639999996,
     "project": "webapp",
-    "tokens": 79554018
+    "tokens": 74982678
   },
-  "totalCost": 239.35441095000007,
-  "totalTokens": 260399135,
+  "totalCost": 529.3983106000001,
+  "totalTokens": 251607699,
   "year": 2026
 }

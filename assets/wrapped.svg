@@ -3,21 +3,21 @@
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="48" y="96" font-size="28" fill="#111111" font-weight="600">turbotokens</text>
 <text x="48" y="128" font-size="16" fill="#666666" font-weight="400">wrapped · 2026</text>
-<text x="48" y="250" font-size="72" fill="#111111" font-weight="700">260.4M</text>
-<text x="48" y="278" font-size="16" fill="#666666" font-weight="400">tokens across 206 active days</text>
-<text x="48" y="350" font-size="56" fill="#111111" font-weight="700">$239.35</text>
+<text x="48" y="250" font-size="72" fill="#111111" font-weight="700">251.6M</text>
+<text x="48" y="278" font-size="16" fill="#666666" font-weight="400">tokens across 199 active days</text>
+<text x="48" y="350" font-size="56" fill="#111111" font-weight="700">$529.40</text>
 <text x="48" y="378" font-size="16" fill="#666666" font-weight="400">estimated cost</text>
 <text x="680" y="225" font-size="14" fill="#666666" font-weight="400">busiest day</text>
-<g><title>2026-08-01 · 2.1M</title>
-<text x="680" y="249" font-size="20" fill="#111111" font-weight="400">2026-08-01 · 2.1M</text>
+<g><title>2026-05-04 · 2.1M</title>
+<text x="680" y="249" font-size="20" fill="#111111" font-weight="400">2026-05-04 · 2.1M</text>
 </g>
 <text x="680" y="277" font-size="14" fill="#666666" font-weight="400">longest streak</text>
-<g><title>19 days · 2026-02-02 → 2026-02-20</title>
-<text x="680" y="301" font-size="20" fill="#111111" font-weight="400">19 days · 2026-02-02 → 2026-02-20</text>
+<g><title>13 days · 2026-07-12 → 2026-07-24</title>
+<text x="680" y="301" font-size="20" fill="#111111" font-weight="400">13 days · 2026-07-12 → 2026-07-24</text>
 </g>
 <text x="680" y="329" font-size="14" fill="#666666" font-weight="400">top model</text>
-<g><title>claude-sonnet-4-20250514</title>
-<text x="680" y="353" font-size="20" fill="#111111" font-weight="400">claude-sonnet-4-20250514</text>
+<g><title>claude-opus-5-5</title>
+<text x="680" y="353" font-size="20" fill="#111111" font-weight="400">claude-opus-5-5</text>
 </g>
 <text x="680" y="381" font-size="14" fill="#666666" font-weight="400">top project</text>
 <g><title>webapp</title>

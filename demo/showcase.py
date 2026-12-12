@@ -3,8 +3,8 @@
 
 Usage: python3 demo/showcase.py --binary rust/target/release/turbotokens
 The child gets a minimal environment, so personal agent histories are never
-included. USERPROFILE is the CLI's fallback home; the parent environment is
-unchanged. Live events use the current clock and are recorded at actual speed.
+included. Both HOME and USERPROFILE point to the temporary directory.
+Live events use the current clock and are recorded at actual speed.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -30,7 +30,7 @@ def claude_event(timestamp, index, project, rng):
     return {'type': 'assistant', 'timestamp': timestamp, 'version': '2.0.0',
             'sessionId': project + '-session', 'requestId': 'request-' + str(index),
             'message': {'id': 'message-' + str(index),
-                        'model': 'claude-sonnet-4-20250514', 'role': 'assistant',
+                        'model': 'claude-opus-5-5', 'role': 'assistant',
                         'content': [{'type': 'text', 'text': 'Synthetic demo response.'}],
                         'usage': {'input_tokens': rng.randint(300, 1600),
                                   'output_tokens': rng.randint(200, 900),
@@ -61,7 +61,7 @@ def seed(root):
         append(codex_path, {'type': 'session_meta', 'timestamp': day.isoformat(),
                            'payload': {'id': 'codex-%s' % offset, 'cwd': '/demo/api'}})
         append(codex_path, {'type': 'turn_context', 'timestamp': day.isoformat(),
-                           'payload': {'model': 'gpt-5'}})
+                           'payload': {'model': 'gpt-6.3-astra'}})
         usage = {'input_tokens': rng.randint(60000, 220000),
                  'cached_input_tokens': 40000, 'output_tokens': rng.randint(10000, 40000),
                  'reasoning_output_tokens': 0}
@@ -83,7 +83,7 @@ def record_live(binary, env, root, destination):
         event = claude_event((now - timedelta(seconds=(60-index)*35)).isoformat(timespec='milliseconds'),
                              200000 + index, project, live_rng)
         if project == 'infra':
-            event['message']['model'] = 'claude-opus-4-1-20250805'
+            event['message']['model'] = 'claude-fable-5-2'
         append(root / '.claude/projects' / project / (project + '-session.jsonl'), event)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 104, 0, 0))
@@ -106,7 +106,7 @@ def record_live(binary, env, root, destination):
                     project = ('webapp', 'api', 'infra')[index % 3]
                     event = claude_event(datetime.now(timezone.utc).isoformat(timespec='milliseconds'), index, project, rng)
                     if project == 'infra':
-                        event['message']['model'] = 'claude-opus-4-1-20250805'
+                        event['message']['model'] = 'claude-fable-5-2'
                     append(root / '.claude/projects' / project / (project + '-session.jsonl'), event)
                     next_event += .65
                 if select.select([master], [], [], .05)[0]:
@@ -139,12 +139,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='tt-demo-', dir='/tmp') as temporary:
         root = Path(temporary)
         today = seed(root)
-        env = {'PATH': os.environ['PATH'], 'USERPROFILE': str(root),
+        env = {'PATH': os.environ['PATH'], 'HOME': str(root), 'USERPROFILE': str(root),
                'CLAUDE_CONFIG_DIR': str(root / '.claude'), 'TZ': 'UTC', 'NO_COLOR': '1', 'COLUMNS': '150',
                'TURBOTOKENS_CACHE_DIR': str(root / 'cache')}
         commands = {
             'daily.txt': ['daily', '--last', '3', '--offline'],
-            'daily.json': ['daily', '--last', '3', '--offline', '--json'],
+            'daily.json': ['daily', '--last', '3', '--offline', '--json', '--by-agent'],
             'heatmap.svg': ['heatmap', '--offline', '--svg', str(ROOT / 'assets/heatmap.svg'), '--json'],
             'wrapped.svg': ['wrapped', '--year', str(today.year), '--offline', '--svg', str(ROOT / 'assets/wrapped.svg'), '--json'],
         }
@@ -157,9 +157,10 @@ def main():
                 (fixtures / filename).write_bytes(output)
         record_live(binary, env, root, fixtures / 'live.cast')
         (fixtures / 'capture.json').write_text(json.dumps({
-            'version': subprocess.check_output([str(binary), '--version'], text=True).strip(),
+            'version': subprocess.check_output([str(binary), '--version'], text=True, env=env).strip(),
             'captured_at': datetime.now(timezone.utc).isoformat(), 'data': 'Synthetic, seed 42',
-            'commands': commands, 'live': 'live --offline; 12 seconds, original speed'}, indent=2) + '\n')
+            'commands': {key: [arg.removeprefix(str(ROOT) + '/') for arg in cmd]
+                         for key, cmd in commands.items()}, 'live': 'live --offline; 12 seconds, original speed'}, indent=2) + '\n')
 
 
 if __name__ == '__main__':
