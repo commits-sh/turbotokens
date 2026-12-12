@@ -23,10 +23,10 @@
 **Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write. See your last seven days without an account or API key.
 
 ```sh
-npx turbotokens@latest daily --last 7
+npx turbotokens --last 7
 ```
 
-Requires Node.js and npm install scripts. [Get the native Rust CLI](#install) to skip Node. Add `--offline` to skip price updates. Older builds can miss newer models.
+Requires Node.js and npm install scripts. You can also [install the native Rust CLI](#install). Add `--offline` to skip price updates. Older builds can miss prices for newer models.
 
 > **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic counting in the menu bar. It includes Turbo Tokens and handles updates. Pair with GitHub to [send usage totals to your profile](https://commits.sh/docs/mac-app). Requires Apple silicon and macOS 14+.
 

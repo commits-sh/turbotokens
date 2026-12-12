@@ -8,7 +8,7 @@
 **Track token usage and estimated cost across coding agents.** Turbo Tokens reads the local logs written by Claude Code, Codex, Gemini CLI and other agents. See the last week across detected agents in a single command.
 
 ```sh
-npx turbotokens@latest daily --last 7
+npx turbotokens --last 7
 ```
 
 [Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon, macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
