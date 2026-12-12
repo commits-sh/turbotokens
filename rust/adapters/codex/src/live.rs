@@ -17,8 +17,8 @@ use turbotokens_adapter_common::live::{
 };
 
 use crate::{
-    PricingMap, Result, TokenUsageRaw, calculate_cost_for_usage_at,
-    cli::{CostMode, LiveArgs, SharedArgs},
+    PricingMap, Result, TokenUsageRaw,
+    cli::{CodexSpeed, CostMode, LiveArgs, SharedArgs},
     format_date_tz, json_float, log_level, non_cached_input_tokens, parse_ts_timestamp, parse_tz,
     utc_now,
 };
@@ -29,7 +29,10 @@ use super::parser::{
 };
 use super::paths::{CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
-use super::{CodexRawUsage, CodexServiceTier, CodexTokenUsageEvent};
+use super::{
+    CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
+    aggregate::add_model_usage, calculate_codex_model_cost, resolve_codex_speed,
+};
 
 const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
 
@@ -332,7 +335,7 @@ impl CounterCheckpoint {
 
 struct CodexLiveState {
     tz: Option<JiffTimeZone>,
-    mode: CostMode,
+    speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
     /// Every accepted event, kept so the "today" bucket can be rebuilt at
@@ -363,7 +366,7 @@ impl CodexLiveState {
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
             tz,
-            mode: shared.mode,
+            speed: resolve_codex_speed(CodexSpeed::Auto),
             pricing,
             cursors: crate::fast::FxHashMap::default(),
             accepted: Vec::new(),
@@ -454,14 +457,14 @@ impl CodexLiveState {
             speed: None,
             cache_creation: None,
         };
-        let cost = calculate_cost_for_usage_at(
-            event.model.as_deref(),
-            usage,
-            None,
-            self.mode,
-            self.pricing.as_ref(),
-            Some(timestamp),
-        );
+        let cost = match (event.model.as_deref(), self.pricing.as_ref()) {
+            (Some(model), Some(pricing)) => {
+                let mut request = CodexModelUsage::default();
+                add_model_usage(&mut request, &event, model, true);
+                calculate_codex_model_cost(model, &request, pricing, self.speed)
+            }
+            _ => 0.0,
+        };
         let live_event = LiveEvent {
             timestamp_ms: timestamp.as_millis(),
             date: format_date_tz(timestamp, self.tz.as_ref()),

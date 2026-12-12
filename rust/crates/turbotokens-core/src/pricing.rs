@@ -1802,7 +1802,8 @@ fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
 /// `Pricing::long_context_threshold`, and falls back to the default 200K
 /// boundary used for LiteLLM `*_above_200k_tokens` data.
 pub fn long_context_split_threshold(model: &str) -> u64 {
-    let model = model_without_date_suffix(model);
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    let model = model_without_date_suffix(bare);
     // Codex can group events before it loads the pricing map.
     if model.starts_with("gpt-6.")
         || model.starts_with("gpt-6-")
@@ -2955,6 +2956,14 @@ mod tests {
         assert_eq!(long_context_split_threshold("gpt-5.5-pro"), 272_000);
         // Date-pinned keys share their base model's boundary.
         assert_eq!(long_context_split_threshold("gpt-5.5-2026-04-23"), 272_000);
+        assert_eq!(
+            long_context_split_threshold("openai/gpt-6.3-astra"),
+            272_000
+        );
+        assert_eq!(
+            long_context_split_threshold("openai/gpt-6.2-sol-2026-12-01"),
+            272_000
+        );
         // Models without a built-in tier fall back to the 200K default used for
         // LiteLLM `*_above_200k_tokens` data.
         assert_eq!(long_context_split_threshold("gpt-5"), 200_000);

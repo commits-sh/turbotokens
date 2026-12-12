@@ -34,6 +34,12 @@ Retained token-count records do not spend tokens again or move the cumulative
 baseline backwards. Model metadata is replayed so subsequent events retain
 the correct price. A different `session_meta.id` starts a new logical counter.
 
+The live estimate uses the same per-request pricing as `codex daily` in
+automatic speed mode. The request size includes cached input. Recorded
+standard and priority tiers take precedence over the configured default.
+When a log omits the model, check `turbotokens codex daily --json --offline`
+for `isFallback` on the model. A fallback price is an estimate.
+
 Both cumulative and timestamped `last_token_usage` records are covered.
 Headless completions without request IDs use occurrence counts during a
 re-read: two identical retained completions remain two, and another identical

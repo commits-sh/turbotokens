@@ -204,7 +204,7 @@ turbotokens heatmap --svg heatmap.svg
 ## Data, costs, and privacy
 
 - **Local reports** read usage counters already on disk. Missing logs leave gaps. No prompts or code need to be uploaded. Installation, pricing refreshes, subscription limits, optional webhooks and paired Commits features can contact external services.
-- **Costs** use recorded spend or model prices. Offline prices depend on the build. A missing rate can make an estimate too low, even $0. Check warnings against your provider's bill. A subscription allowance and an API cost estimate measure different things.
+- **Costs** use recorded spend or model prices. Offline prices depend on the build. A missing rate can make an estimate too low, even $0. If Codex omits a model, check `isFallback` in `turbotokens codex daily --json` for inferred prices. Compare estimates with your provider's bill. A subscription allowance and an API cost estimate measure different things.
 - **Efficiency** ratios help compare similar tasks. Token counts alone say nothing about the quality of the work or a developer's productivity.
 - **All images use synthetic data.** The banner adds the two agents in [one captured day](demo/fixtures/daily.json). Its timing is illustrative. [How to reproduce the examples and check model prices](demo/README.md)
 

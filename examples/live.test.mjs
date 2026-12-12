@@ -112,6 +112,49 @@ function setup(t) {
   return {home,env,write};
 }
 
+function codexSession(home, id, events, parent, stamp = new Date().toISOString()) {
+  const folder = join(home,".codex","sessions");
+  mkdirSync(folder,{recursive:true});
+  const rows = [
+    {type:"session_meta",timestamp:stamp,payload:{id,forked_from_id:parent}},
+    ...events.flatMap(({model,tier,input,cached,output,timestamp=stamp}) => [
+      {type:"turn_context",timestamp,payload:{model}},
+      {type:"event_msg",timestamp,payload:{type:"thread_settings_applied",thread_settings:{service_tier:tier}}},
+      {type:"event_msg",timestamp,payload:{type:"token_count",info:{last_token_usage:{
+        input_tokens:input,cached_input_tokens:cached,output_tokens:output,total_tokens:input+output
+      }}}}
+    ])
+  ];
+  const file = join(folder,id+".jsonl");
+  writeFileSync(file,rows.map(row=>JSON.stringify(row)).join("\n")+"\n");
+  return file;
+}
+
+function compareCodex({home,env},tokens,cost) {
+  const run = (bin,args) => {
+    const result = spawnSync(bin,args,{cwd:home,env,encoding:"utf8",timeout:10000});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const daily = run(executable,["codex","daily","--offline","--timezone","UTC","--json"]).totals;
+  const live = run(process.execPath,[cli,"--once","--json","codex"]);
+  assert.equal(daily.totalTokens,tokens);
+  assert.equal(live.totalTokens,tokens);
+  assert.ok(Math.abs(daily.costUSD-cost)<1e-8,JSON.stringify(daily));
+  assert.ok(Math.abs(live.cost-cost)<1e-8,JSON.stringify(live));
+}
+
+test("Codex stream uses the recorded tier and full context size including cached input", native, t => {
+  const fixture = setup(t);
+  const model = "gpt-6.3-astra";
+  codexSession(fixture.home,"current",[
+    {model,tier:"priority",input:100000,cached:20000,output:10000},
+    {model:"openai/"+model,tier:"default",input:272000,cached:100000,output:4000},
+    {model,tier:"default",input:272001,cached:100000,output:4000}
+  ]);
+  compareCodex(fixture,662001,2.096 + 1.576 + 3.072016);
+});
+
 test("daily, cached and live totals agree on microsecond records, including unknown prices", native, t => {
   const {home,env} = setup(t);
   const dir = join(home,".claude","projects","demo");
