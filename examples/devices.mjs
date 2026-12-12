@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// Collect one bounded daily report per machine. Only aggregates leave each host.
+import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { parseArgs, promisify } from "node:util";
+import { pathToFileURL } from "node:url";
+import vm from "node:vm";
+
+const run = promisify(execFile);
+const LIMIT = 32 * 1024 * 1024;
+const DAY = 86_400_000;
+const USAGE = `Usage: node examples/devices.mjs [--last 30] [--out turbotokens.html] [--no-cost] local [SSH_ALIAS ...]
+
+Use distinct histories and a trusted SSH alias for each remote machine.
+All machines need turbotokens on PATH. The report includes device aliases and model names.
+Example: node examples/devices.mjs --last 14 --out usage.html local buildbox`;
+
+export function options(args, now = Date.now()) {
+  const {values, positionals} = parseArgs({args, allowPositionals:true, options:{
+    last:{type:"string", default:"30"}, out:{type:"string", default:"turbotokens.html"},
+    "no-cost":{type:"boolean"}, help:{type:"boolean"},
+  }});
+  if (values.help) return;
+  if (!positionals.length || !values.out || values.out === "-") throw Error(USAGE);
+  const days = Number(values.last);
+  const start = new Date(now - (days - 1) * DAY);
+  if (!/^[1-9]\d*$/.test(values.last) || !Number.isSafeInteger(days) || !(start.getUTCFullYear() >= 1))
+    throw Error("Choose a positive whole number of UTC days with --last.");
+  const names = new Set();
+  for (const name of positionals) {
+    if (name !== "local" && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)
+      || /^(local\.?|localhost\.?|127(?:\.|$))/i.test(name)))
+      throw Error("Use local for this machine or a trusted SSH alias for another machine.");
+    if (names.has(name.toLowerCase())) throw Error("Use each machine only once.");
+    names.add(name.toLowerCase());
+  }
+  return {machines:positionals, out:values.out, noCost:!!values["no-cost"],
+    since:start.toISOString().slice(0,10), until:new Date(now).toISOString().slice(0,10)};
+}
+
+async function collect(name, {since, until, noCost}, signal) {
+  // Only the fixed command and ISO dates cross the remote shell boundary.
+  const args = ["daily","--by-agent","--offline","--json","--timezone","UTC","--since",since,"--until",until];
+  if (noCost) args.push("--no-cost");
+  const command = name === "local"
+    ? [process.env.TURBOTOKENS_BIN || "turbotokens", args]
+    : ["ssh", ["-n","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10",
+        name, "turbotokens", ...args]];
+  try {
+    const {stdout} = await run(...command, {signal, timeout:60_000, maxBuffer:LIMIT, windowsHide:true});
+    const report = JSON.parse(stdout);
+    return {name:name+".json", report, size:Buffer.byteLength(stdout)};
+  } catch (error) {
+    // Child stderr and malformed output can include paths or private records.
+    const reason = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "Report exceeds 32 MiB."
+      : error.killed ? "Reader timed out." : error instanceof SyntaxError ? "Expected daily JSON."
+      : "Check turbotokens on PATH and your SSH access.";
+    throw Error(`${name} could not be read. ${reason}`);
+  }
+}
+
+export async function render(files, {since, until, noCost}) {
+  const template = await readFile(new URL("./dashboard.html", import.meta.url), "utf8");
+  // Share the chart's day, model, cost and duplicate-history checks. Only the
+  // checked-in analytics code is executed. Reports are passed in as data.
+  const analytics = template.match(/<script id="analytics">([\s\S]*?)<\/script>/)?.[1];
+  const placeholder = /<script type="application\/json" id="report-data">null<\/script>\s*<script type="application\/json" id="sample-data">[\s\S]*?<\/script>/;
+  const boot = 'load(parseReport(report,"This device"),false,report)';
+  if (!analytics || !placeholder.test(template) || !template.includes(boot))
+    throw Error("Use dashboard.html from the same checkout as devices.mjs.");
+  const chart = vm.createContext({}, {codeGeneration:{strings:false,wasm:false}});
+  vm.runInContext(analytics, chart, {filename:"dashboard.html"});
+  const first = chart.dayIndex(since), last = chart.dayIndex(until);
+  for (const {name,report} of files) {
+    const device = name.replace(/\.json$/i,"");
+    if (!Array.isArray(report?.daily) || !report.daily.length)
+      throw Error(`${device} returned no days. Check the date range and reader.`);
+    let total = 0;
+    for (const row of report.daily) {
+      const day = chart.dayIndex(row?.period);
+      if (day < first || day > last) throw Error(`${device} returned days outside the requested UTC range.`);
+      total += chart.count(row.totalTokens);
+    }
+    if (report.totals?.totalTokens !== total)
+      throw Error(`${device} daily counts do not match the report total.`);
+  }
+  const rows = chart.combine(files);
+  chart.summarize(rows);
+  // Normalized rows omit paths, project names and any other source metadata.
+  if (noCost) for (const row of rows) row.cost = null;
+  const data = JSON.stringify({rows, since, until, timezone:"UTC"})
+    .replaceAll("<","\\u003c").replaceAll(">","\\u003e").replaceAll("&","\\u0026");
+  return template.replace(boot,"load(report.rows,false,report)")
+    .replace(placeholder, () => `<script type="application/json" id="report-data">${data}</script>`);
+}
+
+async function main(args) {
+  const config = options(args);
+  if (!config) return console.log(USAGE);
+  const files = [];
+  let bytes = 0;
+  // Keep the number of simultaneous readers bounded even for a long host list.
+  const readers = new AbortController();
+  try {
+    for (let i=0; i<config.machines.length; i+=4) {
+      const hosts = config.machines.slice(i,i+4);
+      const batch = await Promise.all(hosts.map(name=>collect(name,config,readers.signal)));
+      for (const file of batch) {
+        bytes += file.size;
+        if (bytes > LIMIT) throw Error("Combined daily JSON exceeds 32 MiB. Choose a shorter range.");
+        files.push(file);
+      }
+    }
+  } finally {
+    readers.abort();
+  }
+  const html = await render(files,config);
+  await writeFile(config.out,html,{flag:"wx", mode:0o600});
+  console.error(`Open ${config.out} locally. ${files.length} device${files.length === 1 ? "" : "s"}, ${config.since} through ${config.until} UTC.`);
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { await main(process.argv.slice(2)); }
+  catch (error) {
+    console.error(error.code === "EEXIST" ? "Output exists. Choose a new --out file." : error.message);
+    process.exitCode = 1;
+  }
+}

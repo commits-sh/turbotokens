@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://commits.sh/download/mac"><strong>Commits&nbsp;for&nbsp;Mac&nbsp;↗</strong></a> ·
   <a href="#install">CLI</a> ·
-  <a href="#explore-your-usage">Dashboard</a> ·
+  <a href="https://commits.sh/turbotokens/dashboard.html">Try&nbsp;the&nbsp;dashboard&nbsp;↗</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
@@ -28,15 +28,15 @@ npx --allow-scripts=turbotokens turbotokens@latest --last 7
 
 The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. **npm currently covers 18 agents.** [Install the native CLI](#install) for all 19, the latest bundled prices and the offline dashboard.
 
-> **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic counting in the menu bar. It includes Turbo Tokens and handles updates. Pair with GitHub to [send usage totals to your profile](https://commits.sh/docs/mac-app). Requires Apple silicon and macOS 14+.
+> **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic menu-bar tracking. Choose **More → Open usage report** to explore 30 days on this Mac without pairing. [Pair each Mac](https://commits.sh/docs/mac-app) to see daily totals together on your profile. Commits includes Turbo Tokens and its updates. Requires Apple silicon and macOS 14+.
 
 ## Explore your usage
 
 In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of estimated cost**. Switch to **Est. cost**, pick a day and group by **Model** to see why.
 
-[**Try the offline dashboard →**](examples/dashboard.html) Click **Download raw file** on GitHub, then open the HTML in your browser. The sample covers 30 days on two machines.
+[**Try the dashboard →**](https://commits.sh/turbotokens/dashboard.html) Explore 30 days of synthetic data from two machines. No install or sign-in. For a local copy, choose **Download raw file** on [dashboard.html](examples/dashboard.html).
 
-<a href="examples/dashboard.html">
+<a href="https://commits.sh/turbotokens/dashboard.html">
   <picture>
     <source media="(max-width: 600px)" srcset="assets/dashboard-mobile.png">
     <img src="assets/dashboard.png" width="100%" alt="Sample dashboard. Daily usage for Claude Code, Codex and Gemini CLI totals 63,044,942 tokens and an estimated $119.16. Cache reads account for 81.3% of input.">
@@ -51,13 +51,15 @@ In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of esti
 turbotokens dashboard --last 30 --timezone UTC --out report.html
 ```
 
-**Compare machines.** Run the export on each machine, giving each file a different name. Select the files together under **Import JSON**. Use separate histories so synced logs don't count twice.
+**Compare machines.** From this checkout, combine this computer and a second machine in one 30-day report. Use Node.js 22+ here and Turbo Tokens on both machines. Replace `buildbox` with an existing SSH alias.
 
 ```sh
-turbotokens daily --last 30 --timezone UTC --offline --by-agent --json > laptop.json
+node examples/devices.mjs local buildbox
 ```
 
-Compare devices, switch the table to **Efficiency** for cost per 1,000 output tokens, or export filtered rows as CSV. **Save card** creates an SVG without model and device names. [How the numbers work](examples/README.md#interpret-the-numbers)
+Open `turbotokens.html` and group by **Device**. [How it works](examples/README.md#one-report-for-several-machines) · [Import files without SSH](examples/README.md#bring-your-own-history). Only combine separate histories. Synced copies can count twice.
+
+Switch the table to **Efficiency** for cost per 1,000 output tokens, or export filtered rows as CSV. **Save card** creates an SVG without model and device names. [How the numbers work](examples/README.md#interpret-the-numbers)
 
 <a id="get-started"></a>
 
