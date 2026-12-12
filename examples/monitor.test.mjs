@@ -1,7 +1,50 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { get } from "node:http";
 import test from "node:test";
+import vm from "node:vm";
 import { startMonitor } from "./monitor.mjs";
+
+test("either side can notice an expired observation first without closing the event stream", ()=>{
+  const html = readFileSync(new URL("./monitor.html",import.meta.url),"utf8");
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const clientFirst of [false,true]) {
+    let feed, timer, closed = 0, now = 50_000;
+    const page = vm.createContext({
+      location:{protocol:"http:",hostname:"127.0.0.1"},
+      document:{getElementById:()=>({}),hidden:true,addEventListener(){}},
+      window:{addEventListener(){}},
+      EventSource:class { constructor(){feed=this} close(){closed++} },
+      setTimeout(fn,ms){timer={fn,ms};return timer},
+      clearTimeout(id){if (id===timer) timer=null},
+    });
+    // Use the real page handlers with a deterministic clock and no layout.
+    vm.runInContext(script,page);
+    page.clockNow = ()=>now;
+    vm.runInContext("Date.now = clockNow; initialize = ()=>{}; draw = drawRetry;",page);
+    function send(status) {
+      const report = {date:"1970-01-01",sources:[{status,observedAt:new Date(0).toISOString()}],
+        retryable:status==="stale" ? 1 : 0};
+      feed.onmessage({data:JSON.stringify({at:now,report})});
+    }
+    send("live");
+    assert.equal(timer.ms,40_000);
+    now = 90_000;
+    if (clientFirst) {
+      timer.fn();
+      assert.equal(vm.runInContext("disconnected",page),true);
+    }
+    now++;
+    send("stale");
+    assert.equal(closed,0);
+    assert.equal(timer,null);
+    assert.equal(vm.runInContext("disconnected",page),false);
+    assert.equal(vm.runInContext("drawRetry(); retry.textContent",page),"Retry 1 source");
+    feed.onerror();
+    assert.equal(closed,1);
+    assert.equal(vm.runInContext("retry.textContent",page),"Reconnect to monitor");
+  }
+});
 
 test("the monitor serves only its private loopback page and read-only stream", async t=>{
   const viewer = await startMonitor();

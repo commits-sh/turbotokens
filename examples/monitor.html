@@ -284,12 +284,15 @@ function initialize(sources) {
     for (let i=0; i<3; i++) tr.insertCell();
   }
 }
-function lost() {
-  feed?.close();
+function freeze() {
   clearTimeout(expiry);
   disconnected = true;
   if (!current) $("status").textContent = "Disconnected";
   draw();
+}
+function lost() {
+  feed?.close();
+  freeze();
 }
 function connect() {
   feed?.close();
@@ -301,7 +304,7 @@ function connect() {
     if (current?.report.date !== next.report.date || next.at < current.at) readings = [];
     // A reconnect can first replay the same snapshot. Only mark a gap at the
     // next distinct observation, preserving the part we actually saw.
-    if (resuming && next.at > current.at) {
+    if ((resuming || disconnected) && current && next.at > current.at) {
       next.gap = true;
       resuming = false;
     }
@@ -317,9 +320,13 @@ function connect() {
     readings.push(next);
     while (readings.length > 900 || readings[0].at < next.at-300000) readings.shift();
     clearTimeout(expiry);
-    // An idle monitor with all readers offline is still ready for a retry.
-    if (next.report.sources.some(s=>s.status === "live"))
-      expiry = setTimeout(lost,Math.max(0,next.at + 90000 - Date.now()));
+    // Freeze the rate at the first freshness boundary. The server can send
+    // its stale notification a moment later over the same healthy connection.
+    const live = next.report.sources.filter(s=>s.status === "live");
+    if (live.length) {
+      const oldest = Math.min(next.at,...live.map(s=>Date.parse(s.observedAt)));
+      expiry = setTimeout(freeze,Math.max(0,oldest + 90000 - Date.now()));
+    }
     if (!document.hidden && requestedFrame == null)
       requestedFrame = requestAnimationFrame(()=>{requestedFrame = null; draw();});
   };
