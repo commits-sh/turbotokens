@@ -79,6 +79,8 @@ pub struct TokenTotals {
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
     pub cost: f64,
+    /// A zero estimate can be a free model or a missing rate.
+    pub zero_cost_tokens: u64,
 }
 
 impl TokenTotals {
@@ -92,6 +94,9 @@ impl TokenTotals {
             .cache_read_tokens
             .saturating_add(usage.cache_read_input_tokens);
         self.cost += cost;
+        if cost == 0.0 {
+            self.zero_cost_tokens = self.zero_cost_tokens.saturating_add(total_tokens(usage));
+        }
     }
 
     pub fn subtract(&mut self, usage: TokenUsageRaw, cost: f64) {
@@ -103,7 +108,15 @@ impl TokenTotals {
         self.cache_read_tokens = self
             .cache_read_tokens
             .saturating_sub(usage.cache_read_input_tokens);
-        self.cost -= cost;
+        if cost == 0.0 {
+            self.zero_cost_tokens = self.zero_cost_tokens.saturating_sub(total_tokens(usage));
+        }
+        // Avoid a rounding remainder after the last priced row is retracted.
+        self.cost = if self.total() == self.zero_cost_tokens {
+            0.0
+        } else {
+            (self.cost - cost).max(0.0)
+        };
     }
 
     pub fn total(&self) -> u64 {
@@ -300,7 +313,7 @@ pub fn format_rate(rate: f64) -> String {
 
 /// Read position of one watched file: `offset` bytes were consumed as complete
 /// lines, `tail` holds the bytes after the last newline seen so far.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ByteCursor {
     pub offset: u64,
     pub tail: Vec<u8>,
@@ -314,14 +327,27 @@ impl ByteCursor {
     /// Appends `bytes` and calls `line` for each newline-terminated line; the
     /// unterminated tail is carried into the next feed.
     pub fn feed(&mut self, bytes: &[u8], mut line: impl FnMut(&[u8])) {
-        self.tail.extend_from_slice(bytes);
-        let mut consumed = 0;
-        while let Some(newline) = memchr::memchr(b'\n', &self.tail[consumed..]) {
-            line(&self.tail[consumed..consumed + newline]);
-            consumed += newline + 1;
+        // Borrow complete lines directly. Copying the full seed into each
+        // cursor would leave every file's capacity resident after startup.
+        let end = self.position() + bytes.len() as u64;
+        let mut start = 0;
+        for newline in memchr::memchr_iter(b'\n', bytes) {
+            let part = &bytes[start..newline];
+            if self.tail.is_empty() {
+                line(part);
+            } else {
+                self.tail.extend_from_slice(part);
+                line(&self.tail);
+                self.tail.clear();
+                // A single large unfinished response must not pin its buffer.
+                if self.tail.capacity() > 16 * 1024 {
+                    self.tail = Vec::new();
+                }
+            }
+            start = newline + 1;
         }
-        self.tail.drain(..consumed);
-        self.offset += consumed as u64;
+        self.tail.extend_from_slice(&bytes[start..]);
+        self.offset = end - self.tail.len() as u64;
     }
 }
 
@@ -367,6 +393,63 @@ pub fn map_stream_result(result: io::Result<()>) -> turbotokens_core::Result<boo
 pub fn write_json_line(out: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {
     writeln!(out, "{value}")?;
     out.flush()
+}
+
+/// A replacement snapshot for consumers that need accurate totals, including
+/// corrections and midnight rollover. No per-event replay or source labels.
+pub struct TotalsStream {
+    agent: &'static str,
+    no_cost: bool,
+    last: Option<(Instant, String, TokenTotals)>,
+}
+
+const TOTALS_HEARTBEAT: Duration = Duration::from_secs(15);
+
+impl TotalsStream {
+    pub fn new(agent: &'static str, no_cost: bool) -> Self {
+        Self {
+            agent,
+            no_cost,
+            last: None,
+        }
+    }
+
+    pub fn write(
+        &mut self,
+        out: &mut impl Write,
+        book: &LiveBook,
+        burn: &mut Burn,
+    ) -> io::Result<()> {
+        let totals = &book.today_totals;
+        if let Some((sent, date, previous)) = &self.last
+            && date == &book.today
+            && previous == totals
+            && sent.elapsed() < TOTALS_HEARTBEAT
+        {
+            return Ok(());
+        }
+        let mut value = json!({
+            "type": "totals",
+            "agent": self.agent,
+            "date": book.today,
+            "observedAt": format_rfc3339_millis(utc_now()),
+            "inputTokens": totals.input_tokens,
+            "outputTokens": totals.output_tokens,
+            "cacheCreationTokens": totals.cache_creation_tokens,
+            "cacheReadTokens": totals.cache_read_tokens,
+            "totalTokens": totals.total(),
+            "tokensPerMinute": json_float(burn.rate()),
+        });
+        if !self.no_cost {
+            value["cost"] = json!(json_float(totals.cost));
+            if totals.zero_cost_tokens > 0 {
+                value["zeroCostTokens"] = json!(totals.zero_cost_tokens);
+            }
+        }
+        write_json_line(out, &value)?;
+        self.last = Some((Instant::now(), book.today.clone(), totals.clone()));
+        Ok(())
+    }
 }
 
 pub fn write_human_line(out: &mut impl Write, event: &LiveEvent) -> io::Result<()> {
@@ -911,6 +994,79 @@ mod tests {
     }
 
     #[test]
+    fn totals_replace_on_corrections_and_rollover_and_heartbeat_while_idle() {
+        let mut out = Vec::new();
+        let mut book = LiveBook::new("2026-07-27".into());
+        let mut burn = Burn::default();
+        let mut stream = TotalsStream::new("claude", false);
+        let event = event_with_control_labels();
+        book.add_contribution(&event);
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        stream.write(&mut out, &book, &mut burn).unwrap(); // idle, before heartbeat
+        book.subtract_contribution(&event);
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        book.today = "2026-07-28".to_string();
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        stream.last.as_mut().unwrap().0 -= TOTALS_HEARTBEAT;
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["type"], "totals");
+        assert_eq!(rows[0]["agent"], "claude");
+        assert_eq!(rows[0]["totalTokens"], 100);
+        assert_eq!(rows[0]["cost"], 0.01);
+        assert!(rows[0]["observedAt"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(rows[0]["tokensPerMinute"].as_f64(), Some(0.0));
+        assert_eq!(rows[1]["totalTokens"], 0);
+        assert_eq!(rows[2]["date"], "2026-07-28");
+        assert_eq!(rows[3]["date"], "2026-07-28");
+        for key in ["model", "project", "sessionId", "files"] {
+            assert!(rows[0].get(key).is_none());
+        }
+    }
+
+    #[test]
+    fn totals_flag_zero_priced_usage_until_replaced_and_hide_it_in_no_cost_mode() {
+        let mut book = LiveBook::new("2026-07-27".into());
+        let mut burn = Burn::default();
+        let mut event = event_with_control_labels();
+        book.add_contribution(&event);
+        event.cost = 0.0;
+        book.add_contribution(&event);
+        let row = |no_cost, book: &LiveBook, burn: &mut Burn| {
+            let mut out = Vec::new();
+            TotalsStream::new("claude", no_cost)
+                .write(&mut out, book, burn)
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+        };
+        let mixed = row(false, &book, &mut burn);
+        assert_eq!(mixed["totalTokens"], 200);
+        assert_eq!(mixed["cost"], 0.01);
+        assert_eq!(mixed["zeroCostTokens"], 100);
+        let hidden = row(true, &book, &mut burn);
+        assert!(hidden.get("cost").is_none() && hidden.get("zeroCostTokens").is_none());
+        book.subtract_contribution(&event);
+        assert!(row(false, &book, &mut burn).get("zeroCostTokens").is_none());
+    }
+
+    #[test]
+    fn totals_include_rate_and_respect_no_cost() {
+        let mut out = Vec::new();
+        let mut burn = Burn::default();
+        burn.push(50);
+        TotalsStream::new("codex", true)
+            .write(&mut out, &LiveBook::default(), &mut burn)
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(record["tokensPerMinute"].as_f64(), Some(50.0));
+        assert!(record.get("cost").is_none());
+    }
+
+    #[test]
     fn human_events_stay_on_one_line_and_json_keeps_original_labels() {
         let event = event_with_control_labels();
         let mut human = Vec::new();
@@ -1127,6 +1283,22 @@ mod tests {
     }
 
     #[test]
+    fn byte_cursor_retains_only_unfinished_input() {
+        let mut cursor = ByteCursor::default();
+        let mut file = vec![b'x'; 256 * 1024];
+        file.push(b'\n');
+        cursor.feed(&file, |line| assert_eq!(line.len(), 256 * 1024));
+        assert_eq!(cursor.tail.capacity(), 0);
+        let mut result = Vec::new();
+        cursor.feed(&file[..file.len() - 1], |_| panic!("partial line"));
+        cursor.feed(b"!\n\nab\np", |line| result.push(line.len()));
+        assert_eq!(result, [256 * 1024 + 1, 0, 2]);
+        assert_eq!(&cursor.tail, b"p");
+        assert!(cursor.tail.capacity() < 1024);
+        assert_eq!(cursor.position(), (file.len() * 2 + 6) as u64);
+    }
+
+    #[test]
     fn byte_cursor_buffers_a_partial_line() {
         let mut cursor = ByteCursor::default();
         let mut lines = Vec::new();
@@ -1172,6 +1344,7 @@ mod tests {
                 cache_creation_tokens: 2,
                 cache_read_tokens: 1,
                 cost: 0.25,
+                zero_cost_tokens: 0,
             }
         );
         assert_eq!(running.total(), 13);

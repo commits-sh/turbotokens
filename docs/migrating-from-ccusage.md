@@ -72,20 +72,26 @@ python3 rust/bench/verify-ccusage.py \
 
 The check uses offline pricing, recorded costs (`--mode display`), explicit
 timezones, and temporary data/config/cache directories. It reads no personal
-histories. [Recorded results](../rust/bench/results/compatibility-claude.json)
-identify the versions and binary hashes tested. This evidence covers those
-cases; test additional agents, flags, and schemas used by your application.
+histories. On December 12, 2026 UTC, both the [v1.2.1 release](../rust/bench/results/2026-12-12/release-compat.json)
+and the [source build](../rust/bench/results/2026-12-12/source-compat.json)
+passed all 17 checks against native ccusage 20.1.3. These fixed historical
+fixtures check the output contract. Test additional agents, flags and current
+prices used by your application.
 
 Estimated costs can differ between builds with different pricing snapshots.
 Compare every token category separately, then verify the cost mode your app
 needs. `--mode display` uses recorded costs; `--mode calculate` computes them
 from model rates. Neither estimate is a subscription quota or a provider bill.
 
-## Verified app integrations
+## Historical integration tests
 
-These 2026-09-08 checks compare the **published [v1.1.3 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.1.3)**
-with published **ccusage 20.0.20**. Each run verifies the downloaded release
-archive and executable against recorded SHA-256 hashes and retains test logs.
+On September 8, 2026, three proposed integrations tested
+[Turbo Tokens v1.1.3](https://github.com/commits-sh/turbotokens/releases/tag/v1.1.3)
+against ccusage 20.0.20. Each run checked the downloaded archive and executable
+against recorded SHA-256 hashes. These results describe the proposed changes.
+Check each pull request for adoption. For example, the
+[aimonitor proposal](https://github.com/Loksly/aimonitor/pull/1) closed
+without merging on November 11.
 
 | Proposed integration | What is checked | Native platforms | Result |
 | --- | --- | --- | --- |
@@ -93,10 +99,10 @@ archive and executable against recorded SHA-256 hashes and retains test logs.
 | [aimonitor](https://github.com/Loksly/aimonitor/pull/1) | Literal executable paths and matching API/max usage results | Linux x64 and ARM64; Node 24.5.0 | [90 passed](https://github.com/maxmoneycash/aimonitor/actions/runs/34267670974) |
 | [ccfleet](https://github.com/tangshunpu/ccfleet/pull/1) | Daily, monthly, session, and block reports through local and cached-mirror execution | Linux x64 and ARM64; Node 20.20.2 and 24.5.0 | [8 passed](https://github.com/maxmoneycash/ccfleet/actions/runs/34267674385) |
 
-The test counts apply to each job in the linked run; all have zero skipped tests. Histories and configuration are
-synthetic; pricing is offline. The proposals are under review. The checks cover
-the listed collector paths; SSH transport and physical LCD hardware are outside
-their scope. See [installation](installation.md) for currently published versions.
+Counts are per job. The tests used synthetic histories and configuration with
+offline pricing. They covered the listed collector paths and excluded SSH
+transport and physical LCD hardware. See [installation](installation.md) for
+currently published versions.
 
 ## Call the executable from an app
 

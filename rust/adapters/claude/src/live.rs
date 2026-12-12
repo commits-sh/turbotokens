@@ -10,10 +10,10 @@ use serde_json::json;
 
 use turbotokens_adapter_common::live::{
     Alert, AlertState, AlertThresholds, Burn, Dashboard, DashboardView, LiveBook, LiveEvent,
-    LiveMetrics, LiveOutput, MetricsServer, TokenTotals, detect_output, map_stream_result,
-    render_prometheus, write_human_line, write_json_line,
+    LiveMetrics, LiveOutput, MetricsServer, TokenTotals, TotalsStream, detect_output,
+    map_stream_result, render_prometheus, write_human_line, write_json_line,
 };
-use turbotokens_core::{Result, json_float};
+use turbotokens_core::{Result, TokenUsageRaw, json_float};
 
 use crate::{
     cli::{LiveArgs, SharedArgs},
@@ -31,7 +31,7 @@ const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
 /// endpoint (`--serve`).
 pub fn run_live(args: &LiveArgs) -> Result<()> {
     let shared = &args.shared;
-    let paths = crate::paths::claude_paths()?;
+    let paths = crate::paths::claude_watch_paths()?;
     let mut state = LiveState::new(
         shared,
         AlertThresholds {
@@ -48,23 +48,36 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     // Seed from the existing logs: parallel reads feed the same per-chunk
     // handler the poller uses for appended bytes.
     let mut events = Vec::new();
-    let files = state.seed(&paths, shared.single_thread, &mut events);
+    let files = if args.totals {
+        // A gauge only needs the final winners, not a second full list
+        // of historical events and replacements waiting to be printed.
+        let files = state.index.seed(&paths, shared.single_thread, &mut |_| {});
+        state.accept_outcome(WatchOutcome::Reset, &mut events);
+        files
+    } else {
+        state.seed(&paths, shared.single_thread, &mut events)
+    };
     state.live = true;
 
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut dashboard = Dashboard::default();
-    let startup = emit_startup(
-        output_mode,
-        shared,
-        &mut state,
-        &paths,
-        args.interval_ms,
-        &events,
-        files.len(),
-        &mut dashboard,
-        &mut out,
-    );
+    let mut totals = TotalsStream::new("claude", shared.no_cost);
+    let startup = if args.totals {
+        totals.write(&mut out, &state.book, &mut state.burn)
+    } else {
+        emit_startup(
+            output_mode,
+            shared,
+            &mut state,
+            &paths,
+            args.interval_ms,
+            &events,
+            files.len(),
+            &mut dashboard,
+            &mut out,
+        )
+    };
     if !map_stream_result(startup)? {
         return Ok(());
     }
@@ -90,16 +103,20 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             &mut state,
             &mut out,
         )?;
-        let tick = emit_tick(
-            output_mode,
-            shared,
-            &mut state,
-            &paths,
-            args.interval_ms,
-            &events,
-            &mut dashboard,
-            &mut out,
-        );
+        let tick = if args.totals {
+            totals.write(&mut out, &state.book, &mut state.burn)
+        } else {
+            emit_tick(
+                output_mode,
+                shared,
+                &mut state,
+                &paths,
+                args.interval_ms,
+                &events,
+                &mut dashboard,
+                &mut out,
+            )
+        };
         if !map_stream_result(tick)? {
             return Ok(());
         }
@@ -310,6 +327,7 @@ impl LiveState {
                 previous,
                 session_id,
                 previous_session_id,
+                historical,
                 ..
             } => {
                 let previous_event = event_for_entry(&previous, &previous_session_id);
@@ -327,12 +345,13 @@ impl LiveState {
                 }
                 let event = event_for_entry(&entry, &session_id);
                 self.book.add_contribution(&event);
-                if self.live {
-                    self.burn.push(
-                        event
-                            .total_tokens()
-                            .saturating_sub(previous_event.total_tokens()),
-                    );
+                if self.live
+                    && !historical
+                    && let Some(growth) = response_growth(event, &previous_event)
+                {
+                    self.burn.push(growth.total_tokens());
+                    self.book.push_recent(growth.clone());
+                    events.push(growth);
                 }
             }
         }
@@ -434,6 +453,35 @@ impl LiveState {
     }
 }
 
+/// A later Claude content block can carry cumulative counts for the same
+/// response. Only monotone changes with unchanged attribution have a faithful
+/// representation as an unsigned usage event. The book always uses the full
+/// winning record, including corrections that cannot be expressed as growth.
+fn response_growth(mut event: LiveEvent, previous: &LiveEvent) -> Option<LiveEvent> {
+    if event.date != previous.date
+        || event.project != previous.project
+        || event.session_id != previous.session_id
+        || event.model != previous.model
+    {
+        return None;
+    }
+    let new = event.usage;
+    let old = previous.usage;
+    event.usage = TokenUsageRaw {
+        input_tokens: new.input_tokens.checked_sub(old.input_tokens)?,
+        output_tokens: new.output_tokens.checked_sub(old.output_tokens)?,
+        cache_creation_input_tokens: new
+            .cache_creation_token_count()
+            .checked_sub(old.cache_creation_token_count())?,
+        cache_read_input_tokens: new
+            .cache_read_input_tokens
+            .checked_sub(old.cache_read_input_tokens)?,
+        ..Default::default()
+    };
+    event.cost = (event.cost - previous.cost).max(0.0);
+    (event.total_tokens() > 0).then_some(event)
+}
+
 fn event_for_entry(entry: &DailyLoadedEntry, session_id: &Arc<str>) -> LiveEvent {
     LiveEvent {
         timestamp_ms: entry.timestamp_ms,
@@ -518,8 +566,8 @@ mod tests {
 
         // The cursor sits on the newline boundary with nothing carried over.
         let cursor = state.index.cursors.get(path).unwrap();
-        assert_eq!(cursor.offset as usize, line.len() + 1);
-        assert!(cursor.tail.is_empty());
+        assert_eq!(cursor.bytes.offset as usize, line.len() + 1);
+        assert!(cursor.bytes.tail.is_empty());
     }
 
     #[test]
@@ -541,7 +589,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].total_tokens(), 135);
         assert_eq!(state.book.today_totals.total(), 135);
-        assert!(state.index.cursors.get(path).unwrap().tail.is_empty());
+        assert!(state.index.cursors.get(path).unwrap().bytes.tail.is_empty());
     }
 
     #[test]
@@ -636,6 +684,82 @@ mod tests {
 
         assert_eq!(events.len(), 1);
         assert_eq!(state.book.today_totals.total(), 135);
+    }
+
+    #[test]
+    fn live_response_growth_emits_only_new_categories_and_cost_once() {
+        let path = Path::new("/tmp/projects/proj-a/sess-1.jsonl");
+        let mut state = live_state();
+        let initial = usage_line("shared", 20);
+        state.feed_bytes(path, format!("{initial}\n").as_bytes(), &mut Vec::new());
+        state.live = true;
+        let mut events = Vec::new();
+        let larger = usage_line("shared", 120)
+            .replace("\"input_tokens\":100", "\"input_tokens\":104")
+            .replace("\"cache_read_input_tokens\":5", "\"cache_read_input_tokens\":7")
+            .replace("\"cache_creation_input_tokens\":10", "\"cache_creation\":{\"ephemeral_5m_input_tokens\":11,\"ephemeral_1h_input_tokens\":3}")
+            .replace("0.0123", "0.0234");
+        state.feed_bytes(
+            path,
+            format!("{larger}\n{larger}\n{initial}\n").as_bytes(),
+            &mut events,
+        );
+        assert_eq!(events.len(), 1);
+        let growth = events[0].to_json();
+        assert_eq!(growth["inputTokens"], 4);
+        assert_eq!(growth["outputTokens"], 100);
+        assert_eq!(growth["cacheReadTokens"], 2);
+        assert_eq!(growth["cacheCreationTokens"], 4);
+        assert_eq!(growth["totalTokens"], 110);
+        assert!((events[0].cost - 0.0111).abs() < 1e-10);
+        assert_eq!(state.book.today_totals.total(), 245);
+        assert_eq!(state.burn.rate(), 110.);
+    }
+
+    #[test]
+    fn restored_response_revisions_are_not_new_usage() {
+        let initial = format!(
+            "{}\n{}\n",
+            usage_line("shared", 20),
+            usage_line("shared", 120)
+        );
+        let fixture = fs_fixture!({ "projects/proj-a/session.jsonl": initial.clone() });
+        let paths = [fixture.root().to_path_buf()];
+        let path = fixture.path("projects/proj-a/session.jsonl");
+        let mut state = live_state();
+        state.seed(&paths, true, &mut Vec::new());
+        state.live = true;
+        let mut events = Vec::new();
+        for contents in ["", &initial] {
+            fs::write(&path, contents).unwrap();
+            state.poll_paths(&paths, &mut events);
+        }
+        assert!(events.is_empty());
+        assert_eq!(state.burn.rate(), 0.);
+        fs::write(&path, format!("{initial}{}\n", usage_line("shared", 145))).unwrap();
+        state.poll_paths(&paths, &mut events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].total_tokens(), 25);
+    }
+
+    #[test]
+    fn reclassified_or_moved_tokens_do_not_create_a_partial_increment() {
+        let path = Path::new("/tmp/projects/proj-a/sess-1.jsonl");
+        let mut state = live_state();
+        state.live = true;
+        let first = usage_line("shared", 20);
+        let recategorized =
+            usage_line("shared", 120).replace("\"input_tokens\":100", "\"input_tokens\":50");
+        let moved = usage_line("shared", 200).replace("claude-sonnet-4", "claude-opus-4");
+        let mut events = Vec::new();
+        state.feed_bytes(
+            path,
+            format!("{first}\n{recategorized}\n{moved}\n").as_bytes(),
+            &mut events,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(state.book.today_totals.total(), 315);
+        assert_eq!(state.burn.rate(), 135.);
     }
 
     #[test]

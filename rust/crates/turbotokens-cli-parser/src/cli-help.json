@@ -143,6 +143,14 @@
 	],
 	"live_options": [
 		{
+			"flags": "--totals",
+			"description": "Stream today's totals and tokens/min as NDJSON, without history or session identifiers"
+		},
+		{
+			"flags": "--no-cost",
+			"description": "Omit the cost field from --totals"
+		},
+		{
 			"flags": "--interval <interval>",
 			"description": "Poll interval in milliseconds",
 			"default": "100"
@@ -154,11 +162,11 @@
 		},
 		{
 			"flags": "--alert-cost <alert-cost>",
-			"description": "Alert when today's cost exceeds this many USD (requires --webhook)"
+			"description": "Alert when today's cost exceeds this many USD"
 		},
 		{
 			"flags": "--alert-tokens <alert-tokens>",
-			"description": "Alert when today's tokens exceed this count (requires --webhook)"
+			"description": "Alert when today's tokens exceed this count"
 		},
 		{
 			"flags": "--webhook <webhook>",
@@ -270,6 +278,45 @@
 		{
 			"flags": "-v, --version",
 			"description": "Display this version"
+		}
+	],
+	"dashboard_options": [
+		{
+			"flags": "--out <file>",
+			"description": "Save the report to a new file, or use - for stdout",
+			"default": "turbotokens.html"
+		},
+		{
+			"flags": "--demo",
+			"description": "Use synthetic data without scanning agent logs"
+		},
+		{
+			"flags": "--last <last>",
+			"description": "Include the most recent N calendar days"
+		},
+		{
+			"flags": "-s, --since <since>",
+			"description": "First day to include (YYYY-MM-DD or YYYYMMDD)"
+		},
+		{
+			"flags": "-u, --until <until>",
+			"description": "Last day to include (inclusive)"
+		},
+		{
+			"flags": "-z, --timezone <timezone>",
+			"description": "Timezone for date grouping (IANA)"
+		},
+		{
+			"flags": "--no-cost",
+			"description": "Omit cost data from the file"
+		},
+		{
+			"flags": "--config <config>",
+			"description": "Path to configuration file"
+		},
+		{
+			"flags": "-h, --help",
+			"description": "Display this help message"
 		}
 	],
 	"heatmap_options": [

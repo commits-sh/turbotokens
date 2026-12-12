@@ -11,7 +11,7 @@ use jiff::tz::TimeZone as JiffTimeZone;
 use rustc_hash::FxHasher;
 
 use crate::{
-    CodexGroup, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
+    CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
     fast::FxHashMap,
     format_date_tz, merge_codex_service_tiers, parse_ts_timestamp, parse_tz, wants_json,
@@ -21,7 +21,7 @@ use crate::{
 use super::{parser, paths, replay::CodexReplayPlan};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-struct CodexEventKey {
+pub(super) struct CodexEventKey {
     session_hash: u64,
     session_len: usize,
     timestamp: crate::TimestampMs,
@@ -359,6 +359,17 @@ fn accumulate_codex_event_into_group(
     }
 
     let model_usage = group.models.entry(model.to_string()).or_default();
+    add_model_usage(model_usage, event, model, record_service_tier);
+}
+
+/// The stream and the grouped report must classify a request before
+/// separating cached input or aggregating it with other contexts.
+pub(super) fn add_model_usage(
+    model_usage: &mut CodexModelUsage,
+    event: &CodexTokenUsageEvent,
+    model: &str,
+    record_service_tier: bool,
+) {
     model_usage.input_tokens += event.input_tokens;
     model_usage.cached_input_tokens += event.cached_input_tokens;
     model_usage.output_tokens += event.output_tokens;
@@ -528,7 +539,7 @@ fn insert_dedupe_record(
     true
 }
 
-fn codex_event_key(
+pub(super) fn codex_event_key(
     event: &CodexTokenUsageEvent,
     timestamp: crate::TimestampMs,
     model: &str,

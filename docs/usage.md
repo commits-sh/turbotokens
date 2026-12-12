@@ -28,6 +28,24 @@ turbotokens daily --sections daily,weekly,monthly --json
 
 The token total can include input, output, cache creation, and cache reads, depending on the source. Costs use recorded costs or model rates according to the adapter and calculation mode. Missing usage or unknown model pricing can make a report incomplete. Inspect `doctor` and the source agent's output when totals look unexpected.
 
+## Offline dashboard
+
+Open the [self-contained example](../examples/dashboard.html) in a browser and select **Import JSON**. The native v1.2.1 CLI can already export the required format. Use the same timezone and a unique filename on each device.
+
+```sh
+turbotokens daily --last 30 --offline --timezone UTC --by-agent --json > laptop.json
+```
+
+The [source build](../README.md#build-from-source) can also create the HTML directly.
+
+```sh
+turbotokens dashboard --last 30 --timezone UTC --out report.html
+turbotokens dashboard --since 2026-12-01 --until 2026-12-07 --no-cost --out week.html
+turbotokens dashboard --demo --out sample.html
+```
+
+The default output path is `turbotokens.html`. Existing files are protected. `--out -` writes to stdout. The command runs offline. `--demo` skips agent discovery. A personal HTML export can include device or model identifiers and usage dates. See the [data guide](../examples/README.md#interpret-the-numbers) for metric definitions and limitations.
+
 ## Live mode
 
 Grok live mode and `stream` require **v1.1.3 or newer**. Antigravity (`antigravity` or `agy`) and Gemini CLI (`gemini`) live/stream support arrived in **v1.2.0** (with `gemini weekly`, `gemini limits`, `antigravity statusline`, and Antigravity capacity estimates in **v1.2.1**).
@@ -46,6 +64,19 @@ turbotokens live --interval 250
 Live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
 
 Press Ctrl-C to stop.
+
+### Track current totals
+
+For a counter or chart, use the new `--totals` option from a [source build](../README.md#build-from-source).
+
+```sh
+turbotokens stream --agent codex --timezone UTC --totals --offline
+turbotokens stream --agent claude --timezone UTC --totals --offline --no-cost
+```
+
+The first line covers today so far in the selected time zone. For a historical range, use `daily --json --since YYYYMMDD --until YYYYMMDD`. Replace the current total on receipt of the next line for that device, agent and date. The stream sends updates on changes, day boundaries and approximately every 15 seconds while idle. The configured check interval can delay a heartbeat. Treat a missing or stale collector separately from one reporting zero activity.
+
+The rate covers new observed tokens over up to five minutes, with a minimum denominator of one minute. Startup history contributes to the daily total only. `zeroCostTokens` appears when some records had a zero estimate. These can be free models or missing prices. `--no-cost` omits both cost fields. See the [wire format](../examples/README.md#read-the-live-feed) and [multi-device example](../examples/live.mjs).
 
 ### Stream token events
 
@@ -68,17 +99,17 @@ read as the files grow. Each `type: "usage"` line looks like:
 ```json
 {
   "type": "usage",
-  "timestamp": "2026-07-27T18:00:00.000Z",
+  "timestamp": "2026-12-12T03:35:40.365Z",
   "agent": "claude",
-  "project": "webapp",
-  "sessionId": "sess-1",
-  "model": "claude-sonnet-4",
-  "inputTokens": 90,
-  "outputTokens": 50,
-  "cacheCreationTokens": 10,
-  "cacheReadTokens": 5,
-  "totalTokens": 155,
-  "cost": 0.0123
+  "project": "replay",
+  "sessionId": "session",
+  "model": "claude-opus-5-5",
+  "inputTokens": 10,
+  "outputTokens": 20,
+  "cacheCreationTokens": 30,
+  "cacheReadTokens": 40,
+  "totalTokens": 100,
+  "cost": 0.000598
 }
 ```
 
@@ -90,10 +121,16 @@ turbotokens stream | jq --unbuffered -c 'select(.type == "usage") | {time: .time
 ```
 
 Filter on `type` before consuming records. Adding the startup snapshot to the
-usage records would count historical usage twice. Claude replacement records
-can also correct an earlier message without emitting another usage event, so
-summing this feed does not reconstruct current totals. Use a fresh JSON report
-or the [Prometheus gauges](#prometheus-metrics) for aggregate usage.
+usage records counts historical usage twice. The example above comes from the
+[synthetic stream replay](../rust/bench/results/2026-12-12/source-live.json).
+
+In v1.2.1 a Claude replacement can update a report silently. In the source
+build, when the same response grows in place, the stream emits just the
+increase across token categories. A repeated final block contributes zero.
+Corrections that decrease counts or change attribution can still affect
+totals without a corresponding event. Reconcile against [current totals](#track-current-totals),
+a fresh JSON report or the [Prometheus gauges](#prometheus-metrics).
+Events can include project and session identifiers. Review them before sharing.
 
 On a TTY, `turbotokens live` is the dashboard. Piped or `--json` / `stream` is the machine feed.
 
@@ -163,7 +200,7 @@ Import uses the exported report rather than reading the original agent logs.
 
 ## Repeated reports
 
-The Claude adapter caches parsing results automatically. To bypass this cache for diagnosis:
+The Claude adapter caches parsing results automatically. The source build also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass this cache for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
 
 ```sh
 TURBOTOKENS_CACHE=off turbotokens claude daily --offline --json

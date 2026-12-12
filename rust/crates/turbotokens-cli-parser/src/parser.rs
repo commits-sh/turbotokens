@@ -5,10 +5,10 @@ use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs, LimitsArgs, LimitsScope,
-    LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS, STANDARD_AGENT_REPORTS,
-    SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
-    WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
+    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs,
+    LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS,
+    STANDARD_AGENT_REPORTS, SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate,
+    WeekDay, WeeklyArgs, WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -225,6 +225,7 @@ fn parse_command(
         "live" | "stream" => {
             let mut args = LiveArgs {
                 shared,
+                totals: false,
                 interval_ms: 100,
                 alert_cost: None,
                 alert_tokens: None,
@@ -240,6 +241,10 @@ fn parse_command(
                     continue;
                 }
                 match parser.next_flag()?.as_str() {
+                    "--totals" => {
+                        args.totals = true;
+                        args.shared.json = true;
+                    }
                     "--interval" => {
                         args.interval_ms = parser
                             .value_for("--interval")?
@@ -287,6 +292,9 @@ fn parse_command(
                         .to_string(),
                 );
             }
+            if args.totals && (args.shared.since.is_some() || args.shared.until.is_some()) {
+                return Err("--totals covers today. Use daily --json with --since or --until to select a date range.".into());
+            }
             Ok(Command::Live(args))
         }
         "daemon" => {
@@ -333,6 +341,44 @@ fn parse_command(
         }
         "limits" => parse_limits_command(parser, shared, LimitsScope::All),
         "import" => parse_import_command(parser, shared),
+        "dashboard" => {
+            let mut args = DashboardArgs {
+                shared,
+                out: "turbotokens.html".into(),
+                demo: false,
+            };
+            while let Some(flag) = parser.peek_name() {
+                match flag {
+                    "--last" | "-s" | "--since" | "-u" | "--until" | "-z" | "--timezone"
+                    | "--no-cost" | "--offline" | "-O" | "--config" => {
+                        parse_shared_arg(parser, &mut args.shared)?;
+                    }
+                    "--out" => {
+                        parser.next_flag()?;
+                        args.out = parser.value_for("--out")?.into();
+                    }
+                    "--demo" => {
+                        parser.next_flag()?;
+                        args.demo = true;
+                    }
+                    flag => return Err(format!("Unknown dashboard option '{flag}'")),
+                }
+            }
+            if args.shared.jq.is_some() || args.shared.no_offline {
+                return Err("dashboard writes offline HTML. Use daily --json for custom queries or refreshed pricing".into());
+            }
+            if args.demo
+                && (args.shared.last.is_some()
+                    || args.shared.since.is_some()
+                    || args.shared.until.is_some()
+                    || args.shared.no_cost)
+            {
+                return Err("--demo uses a fixed sample. Omit date and cost options".into());
+            }
+            args.shared.offline = true;
+            args.shared.json = true;
+            Ok(Command::Dashboard(args))
+        }
         "heatmap" => {
             let mut args = HeatmapArgs {
                 shared,
@@ -1028,6 +1074,7 @@ fn is_command(arg: &str) -> bool {
             | "doctor"
             | "limits"
             | "import"
+            | "dashboard"
             | "heatmap"
             | "wrapped"
             | "completions"
@@ -1204,6 +1251,7 @@ fn option_takes_value(arg: &str) -> bool {
             | "--pi-path"
             | "--open-claw-path"
             | "--sections"
+            | "--out"
             | "--svg"
             | "--year"
     )
@@ -1342,6 +1390,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
         Some(Command::Doctor(shared)) => (shared, false),
         Some(Command::Limits(args)) => (&args.shared, false),
         Some(Command::Import(args)) => (&args.shared, false),
+        Some(Command::Dashboard(args)) => (&args.shared, true),
         Some(Command::Heatmap(args)) => (&args.shared, false),
         Some(Command::Wrapped(args)) => (&args.shared, false),
         Some(Command::Completions(_)) => (root_shared, false),

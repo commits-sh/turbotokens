@@ -12,3 +12,6 @@ target/
 
 # Python demo and packaging checks
 __pycache__/
+
+# A locally exported dashboard may contain private usage and model names.
+turbotokens.html

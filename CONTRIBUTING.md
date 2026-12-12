@@ -17,6 +17,14 @@ Use Rust with edition 2024 support. The pricing feature downloads a snapshot at 
 
 ## Useful places to start
 
+For dashboard-only changes, you can work directly in the standalone HTML.
+
+- Open [the offline dashboard](examples/dashboard.html) in a browser. To change a formula, add a tiny example to [the analytics tests](examples/dashboard.test.mjs) and run `node --test examples/dashboard.test.mjs` with Node 22 or newer.
+- For a stream consumer, [start with two local readers](examples/README.md#watch-more-than-one-machine). The [live tests](examples/live.test.mjs) use temporary homes and a stand-in for SSH. Run `TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens" node --test examples/*.test.mjs` from the repository root after a release build.
+- For an incorrect cost, provide the exact model ID, input, output, cache reads, cache writes and the date and service tier of the provider price. Include a link to the rate table and show the arithmetic. The [example audit](demo/README.md#verify-the-numbers) shows the format.
+
+### Report and CLI changes
+
 - **A counting bug:** add the smallest sanitized fixture that reproduces it, then fix the relevant adapter. Include expected input, output, cache, and total counts.
 - **An unclear command:** improve its JSON help definition under `rust/crates/turbotokens-cli-parser/src/`, its snapshot, and the matching usage example.
 - **A missing log format:** start with the [adapter guide](rust/adapters/README.md) and a real, sanitized sample of that format.

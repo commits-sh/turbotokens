@@ -170,6 +170,36 @@ fn agent_json(row: &AllRow) -> Value {
     })
 }
 
+pub(super) fn dashboard_json(rows: &[AllRow]) -> Value {
+    let days = rows
+        .iter()
+        .map(|day| {
+            let agents = day
+                .agent_breakdowns
+                .iter()
+                .flatten()
+                .map(|row| {
+                    let mut agent = agent_json(row);
+                    // These two fields are deliberately excluded from the stable
+                    // daily JSON contract. The HTML can use them to label gaps.
+                    for (index, model) in row.model_breakdowns.iter().enumerate() {
+                        if model.extra_total_tokens > 0 {
+                            agent["modelBreakdowns"][index]["extraTokens"] =
+                                json!(model.extra_total_tokens);
+                        }
+                        if model.missing_pricing {
+                            agent["modelBreakdowns"][index]["missingPricing"] = json!(true);
+                        }
+                    }
+                    agent
+                })
+                .collect::<Vec<_>>();
+            json!({ "period": day.period, "agents": agents })
+        })
+        .collect::<Vec<_>>();
+    json!({ "daily": days })
+}
+
 fn totals_json(rows: &[AllRow]) -> Value {
     json!({
         "inputTokens": rows.iter().map(|row| row.input_tokens).sum::<u64>(),

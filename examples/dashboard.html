@@ -1,0 +1,1200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Usage · Turbo Tokens</title>
+<style>
+:root {
+  color-scheme:dark;
+  --ink:#f2f5f5; --muted:#a2aead; --line:#27302f; --green:#70ffbb;
+  --bg:#0a0e0f; --panel:#111718; --hover:#1c2425;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color:var(--ink); background:var(--bg); font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+body { max-width:1220px; padding:0 clamp(20px,5vw,60px) 40px; margin:auto }
+[hidden] { display:none!important }
+:focus-visible { outline:2px solid var(--green); outline-offset:3px }
+h1,h2,h3,p,dl,dt,dd { margin:0 }
+h1 { font-size:17px; font-weight:500; color:var(--muted); margin-bottom:2px }
+h2 { font-size:21px; font-weight:600; letter-spacing:-.5px }
+h3 { font-size:15px; font-weight:600 }
+p { margin:.6em 0 }
+a,summary { color:var(--green) }
+button,select,input { font:inherit; color:inherit }
+button,select,summary { cursor:pointer }
+button,select {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:14px;
+  background:var(--panel); padding:0 12px; min-height:36px; border:1px solid #323b3c;
+  border-radius:7px; white-space:nowrap; font-weight:500;
+}
+button:hover,select:hover { background:var(--hover) }
+button:disabled { opacity:.48; cursor:default }
+button svg,summary svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
+button.plain { background:none; border-color:transparent; color:var(--muted); padding:0 6px }
+button.plain:hover { color:var(--ink); background:var(--hover) }
+button.primary { color:#082019; background:var(--green); border-color:transparent; font-weight:600 }
+button.primary:hover { background:#a3ffd2 }
+.wrap,.row,header,footer,.switch { display:flex; align-items:center; gap:10px }
+.wrap { flex-wrap:wrap }
+.split,header,footer { justify-content:space-between }
+header { min-height:84px; border-bottom:1px solid var(--line) }
+.brand { display:inline-flex; gap:9px; align-items:center; font-size:23px; font-weight:850; font-style:italic; line-height:1; letter-spacing:-1.2px }
+.brand span span,.accent { color:var(--green) }
+.brand>svg { width:25px; height:19px; fill:var(--green) }
+.source { border-left:1px solid #3a4646; padding-left:16px; margin-left:6px; color:var(--muted); font-size:14px }
+.source.demo { color:#efc987 }
+.overview { margin:32px 0 0 }
+.range { color:var(--muted); font-size:14px }
+.switch { gap:2px; padding:3px; background:#101516; border:1px solid var(--line); border-radius:8px }
+.switch button { padding:0 12px; background:none; min-height:30px; color:var(--muted); font-size:13px; border:0; border-radius:5px }
+.switch button:hover { color:var(--ink) }
+.switch [aria-pressed=true] { color:var(--ink); background:#2a3334; box-shadow:0 1px 2px #0308084d }
+#total { font-size:clamp(36px,4.9vw,62px); letter-spacing:-.05em; font-weight:600; line-height:1.12; overflow-wrap:anywhere }
+.heading { justify-content:space-between; align-items:flex-end; min-height:93px; gap:12px }
+.heading>div:first-child { min-width:0 }
+.heading>div:last-child { justify-content:flex-end; padding-bottom:3px }
+#line { margin-top:7px; min-height:21px; display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+#clear { padding:0; min-height:22px; color:var(--green); font-size:13px }
+.filters { display:flex; gap:8px; margin:24px 0 0; flex-wrap:wrap }
+.filters select { max-width:min(290px,100%); color:#dbe4e3; font-size:13px }
+.filters select.active { border-color:#65c99d; color:var(--green) }
+#chart { position:relative; margin:30px 0 8px; user-select:none; touch-action:pan-y }
+#plot { width:100%; display:block; overflow:visible }
+#plot text { fill:var(--muted); font:12px var(--mono) }
+#plot .mark { opacity:1 }
+#plot .dim { opacity:.39 }
+#plot .guide { stroke:var(--line); stroke-width:1 }
+#plot .cursor { fill:#d3ffeb; opacity:.07 }
+#plot g[data-index] { cursor:pointer }
+#tip {
+  position:absolute; pointer-events:none; background:#192122; border:1px solid #354241; z-index:1;
+  width:min(250px,82vw); top:0; box-shadow:0 6px 26px #0207088c; border-radius:9px;
+  padding:13px 15px; font-size:13px;
+}
+#tip .row { margin-top:5px }
+#tip .num { margin-left:auto }
+#tip .sub { display:flex; justify-content:space-between; gap:5px; padding-top:8px; margin-top:9px; border-top:1px solid #354241 }
+#legend { gap:4px 18px; margin-top:4px; min-height:32px }
+#legend button { font-size:14px; color:#d5dede; padding:0 4px; min-height:30px }
+#legend button[aria-pressed=true] { background:var(--hover); color:var(--ink) }
+.swatch { display:inline-block; width:10px; height:10px; flex:none; border-radius:2px }
+.percent { font-size:12px; margin-left:3px; color:var(--muted); font-family:var(--mono) }
+#kpis { border-top:1px solid var(--line); margin:22px 0 0; padding:22px 0 16px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px }
+#insight { border-bottom:1px solid var(--line); padding-bottom:20px; margin:0 0 28px; font-size:14px; color:#b8c6c2 }
+#insight strong { color:#e6f6ef; font-weight:500 }
+#insight button,#compare button { color:var(--green); font:inherit; min-height:24px }
+#compare { margin:18px 0 0; line-height:1.55; color:#b8c6c2 }
+#compare strong { color:var(--ink); font-weight:500 }
+#measure { font-size:19px; font-weight:600; padding:0 20px 0 0; border-color:transparent; background-color:transparent; max-width:100% }
+#measure:hover { color:var(--green) }
+dt,.small,footer,#notice,#empty { color:var(--muted); font-size:14px }
+dd { margin-top:5px; font-size:clamp(20px,2.2vw,28px); font-weight:550; letter-spacing:-.03em; line-height:1.25; overflow-wrap:anywhere }
+#notice { color:#eec48a; margin:14px 0; max-width:80ch }
+#empty { padding:32px 0; border-block:1px solid var(--line); margin:24px 0 }
+#breakdown { margin-bottom:28px }
+table { border-collapse:collapse; text-align:right; width:100%; margin:11px 0; table-layout:auto; font-size:13px }
+th,td { padding:14px 8px; border-bottom:1px solid var(--line); font-weight:400 }
+td:first-child,th:first-child { text-align:left; padding-left:0; min-width:120px; overflow-wrap:anywhere }
+td:last-child,th:last-child { padding-right:0 }
+th button { font-weight:400; color:var(--muted); font-size:13px; background:none; padding:0; border:0; min-height:26px }
+th button:hover { color:var(--ink); background:none }
+th { padding-block:8px }
+td,.num { font-family:var(--mono); letter-spacing:-.035em }
+td:first-child,.detail { font:500 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; letter-spacing:normal }
+td .row { gap:8px }
+td.total { font-weight:600; color:var(--ink) }
+td.delta { overflow-wrap:anywhere }
+td .diverge { margin:5px 0 0 auto; width:min(100%,88px); position:relative; height:4px; border-radius:1px; background:#202a2a }
+td .diverge::after { content:""; position:absolute; left:50%; top:-2px; height:8px; width:1px; background:#78908a }
+td .diverge span { position:absolute; height:100%; background:#89aeff; left:50% }
+td .diverge .less { right:50%; left:auto; background:#edb978 }
+tbody tr:hover { background:var(--panel) }
+td.extra,.detail,td .open { display:none }
+table.compact .secondary { display:none }
+table.compact td .open { display:flex }
+table.compact tr.expanded .detail { display:table-cell }
+tr.expanded td.detail { background:var(--panel); padding:12px; color:#c6d4d1 }
+td .open { min-height:20px; padding:0; background:none; border:0; white-space:normal; text-align:left; overflow-wrap:anywhere }
+td .open::before { content:"+"; color:var(--green); font:16px var(--mono) }
+td .open[aria-expanded=true]::before { content:"−" }
+table.compact td .name { display:none }
+.detail dl { text-align:left; gap:14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)) }
+.detail dl dd { font:14px/1.3 var(--mono) }
+footer { margin-top:28px; border-top:1px solid var(--line); padding-top:18px; font-size:13px }
+footer button.plain { font-size:13px }
+dialog { padding:24px; background:var(--panel); color:var(--ink); max-width:min(570px,92vw); width:100%; border:1px solid #354241; border-radius:14px }
+dialog::backdrop { background:#000a }
+dialog p,dialog dl { color:#c3cfcc; margin:14px 0 }
+dialog dt { font-weight:600; color:var(--ink) }
+dialog dd { font-size:14px; font-weight:400; line-height:1.5; letter-spacing:0; margin:2px 0 14px }
+code { font:13px/1.45 var(--mono); overflow-wrap:anywhere; color:var(--ink) }
+.block { display:block; background:#080d0e; border:1px solid var(--line); border-radius:7px; padding:12px }
+#card { width:100%; display:block; margin:12px 0; border-radius:6px }
+#error { padding:10px 0; color:#ffb299; overflow-wrap:anywhere }
+.drop { outline:2px dashed var(--green); outline-offset:-8px }
+.sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+@media (max-width:800px) {
+  .heading { align-items:start; flex-direction:column }
+  .heading>div:last-child { justify-content:start }
+  .brand { font-size:21px; gap:5px }
+  .source { font-size:13px; padding-left:10px; margin:0 }
+  button { min-height:40px }
+  #legend { column-gap:10px }
+  #legend button { font-size:13px }
+  .percent { margin-left:0 }
+  #kpis { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:20px }
+  dd { font-size:24px }
+}
+@media (max-width:590px) {
+  :root { font-size:14px }
+  body { padding-inline:16px }
+  header { min-height:72px; gap:4px }
+  header .row { gap:6px }
+  header button,#csv { width:38px; min-height:38px; padding:0 }
+  header button svg,#csv svg { width:18px; height:18px }
+  .collapsible { display:none }
+  .brand>svg { width:21px; height:16px }
+  .brand { font-size:20px }
+  .source { padding-left:8px; font-size:12px }
+  .overview { margin-top:23px }
+  #total { font-size:clamp(32px,10.5vw,44px) }
+  #line { font-size:13px }
+  h1 { font-size:15px }
+  h2 { font-size:18px }
+  .switch button { font-size:13px; min-height:32px; padding:0 9px }
+  .heading { gap:16px }
+  .heading>div:last-child { flex-wrap:wrap; justify-content:space-between; width:100%; gap:5px }
+  #chart { margin-top:24px }
+  #plot text { font-size:11px }
+  #legend { column-gap:8px }
+  #legend button { padding:0 2px; gap:5px }
+  #legend .percent { display:none }
+  #kpis { padding-block:17px; margin:16px 0 0 }
+  #insight { font-size:13px; margin-bottom:15px }
+  dt { font-size:13px }
+  .filters { gap:7px; margin-top:15px; display:grid; grid-template-columns:1fr 1fr 1fr }
+  .filters select { width:100%; min-width:0; font-size:13px; padding:0 5px }
+  #reset { grid-column:1/-1; justify-self:start; padding:0; min-height:28px }
+  #breakdown .row { gap:7px }
+  #breakdown h2 { flex:1 0 100% }
+  #breakdown .tools { width:100%; justify-content:space-between }
+  table { font-size:12px }
+  th,td { padding:13px 3px }
+  th:first-child,td:first-child { min-width:75px }
+  td:first-child,td .open { font-size:13px }
+  td .swatch { display:none }
+  footer { flex-wrap:wrap; gap:6px }
+  footer button.plain { padding:0 }
+  dialog { padding:18px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  button { transition:background .14s,color .14s }
+  #plot .mark { transition:opacity .12s }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <div class="brand"><svg aria-hidden="true" viewBox="0 0 31 22"><path d="M6 1H13L7 21H0Z" opacity=".38"/><path d="M15 1H22L16 21H9Z" opacity=".68"/><path d="M24 1H31L25 21H18Z"/></svg><span>turbo<span>tokens</span></span></div>
+    <span class="source" id="source"></span>
+  </div>
+  <div class="row">
+    <button id="import" aria-label="Import JSON" title="Import JSON"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V2M6 6l4-4 4 4M3 12v5h14v-5"/></svg><span class="collapsible">Import JSON</span></button>
+    <button id="share" aria-label="Save a summary card" title="Save a summary card"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M6 13v-3m4 3V7m4 6v-2"/></svg><span class="collapsible">Save card</span></button>
+  </div>
+</header>
+<noscript>This local report needs JavaScript to draw charts. You can also run turbotokens daily --offline in a terminal.</noscript>
+<main>
+  <div id="error" role="alert" hidden></div>
+  <section class="overview" aria-labelledby="headline">
+    <div class="wrap heading">
+      <div>
+        <h1 id="headline">Total tokens</h1>
+        <div id="total" aria-live="polite"></div>
+        <div id="line" class="range"><span id="dates"></span><button id="clear" class="plain" hidden>Clear selection ×</button></div>
+      </div>
+      <div class="row">
+        <div class="switch" id="metric" role="group" aria-label="Metric">
+          <button data-value="tokens">Tokens</button><button data-value="cost">Est. cost</button>
+        </div>
+        <div class="switch" id="window" role="group" aria-label="Range ending on last report day">
+          <button data-value="7">7D</button><button data-value="30">30D</button><button data-value="all">All</button>
+        </div>
+      </div>
+    </div>
+    <div id="chart">
+      <svg id="plot" aria-label="Daily usage" aria-describedby="help" role="group" tabindex="0"></svg>
+      <div id="tip" hidden></div>
+      <span id="help" class="sr">Use the arrow keys to explore dates, Enter to select one, and Escape to clear.</span>
+      <span id="spoken" aria-live="polite" class="sr"></span>
+    </div>
+    <div class="wrap" id="legend" aria-label="Filter by agent"></div>
+    <div id="empty" hidden></div>
+    <div id="notice" hidden></div>
+    <dl id="kpis"></dl>
+    <p id="insight"></p>
+  </section>
+  <section id="breakdown" aria-labelledby="breakdown-title">
+    <div class="wrap split">
+      <h2 id="breakdown-title"><select id="measure" aria-label="Breakdown metrics"><option value="tokens">Token breakdown</option><option value="changes">Period changes</option><option value="efficiency">Efficiency</option></select></h2>
+      <div class="row tools">
+        <div class="switch" id="group" role="group" aria-label="Group by">
+          <button data-value="agent">Agent</button><button data-value="model">Model</button><button data-value="device">Device</button>
+        </div>
+        <button id="csv" aria-label="Export selected rows as CSV" title="Export selected rows as CSV"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg><span class="collapsible">CSV</span></button>
+      </div>
+    </div>
+    <div class="filters">
+      <select id="agent" aria-label="Filter by agent"></select>
+      <select id="model" aria-label="Filter by model"></select>
+      <select id="device" aria-label="Filter by device"></select>
+      <button id="reset" class="plain" hidden>Reset filters ×</button>
+    </div>
+    <div class="small" id="compare" hidden></div>
+    <table id="table" aria-label="Usage breakdown"><thead></thead><tbody></tbody></table>
+    <div class="small" id="note"></div>
+  </section>
+</main>
+<footer>
+  <span>Works offline · Files stay in this browser</span>
+  <button class="plain" id="math">How are these numbers calculated?</button>
+</footer>
+<input id="files" type="file" accept=".json,application/json" multiple hidden>
+<dialog id="importer" aria-labelledby="import-title">
+  <div class="row split"><h2 id="import-title">Compare devices</h2><button class="plain" aria-label="Close" data-close>✕</button></div>
+  <p>Run this once on each device. Give each file a different name.</p>
+  <code class="block">turbotokens daily --last 30 --offline --timezone UTC --by-agent --json &gt; laptop.json</code>
+  <p>Select the files together or drop them onto this page. Each import replaces the previous view. File names become device labels.</p>
+  <p>Use the same time zone and date range. Only combine separate histories. If two devices sync the same logs, overlapping usage will count twice.</p>
+  <button class="primary" id="choose">Choose JSON files</button>
+</dialog>
+<dialog id="definitions" aria-labelledby="definitions-title">
+  <div class="row split"><h2 id="definitions-title">Reading the report</h2><button class="plain" aria-label="Close" data-close>✕</button></div>
+  <dl>
+    <dt>Tokens</dt><dd>Uncached input, cache writes, cache reads, output and any extra tokens the agent reports. “Unattributed” preserves counts that could not be assigned to a model.</dd>
+    <dt>Dates</dt><dd>Days use the time zone of the export. Imported files usually omit it. Ranges end at the last reported date. Empty days inside the range count as zero. Select a bar to focus the table on that period.</dd>
+    <dt>Cache read share</dt><dd>Cache reads divided by all input, including cache reads and writes. Each token counts once in this ratio.</dd>
+    <dt>Input per output</dt><dd>All input, including caches, divided by output. An agent that reuses a long context may have a high ratio. Compare similar tasks.</dd>
+    <dt>Est. cost</dt><dd>Reported or estimated USD from the logs and the CLI price table. Pricing can be missing, stale or different from your bill. A zero estimate can also mean the model was free.</dd>
+    <dt>Per 1K output</dt><dd>Total estimated cost divided by output tokens, multiplied by 1,000. This includes the cost of inputs. Task difficulty and output quality are outside the report.</dd>
+    <dt>Period changes</dt><dd>Select 7D or a single bar to compare with the previous period of equal length. Each change is the current value minus the earlier one. Bars start at zero in the center. Compare lengths within a column. Missing days and absent groups inside the covered dates count as zero. Gaps in recording can affect comparisons. A dash means the price is unavailable or incomplete.</dd>
+    <dt>Exports</dt><dd>CSV includes filtered daily records with model and device labels. In Period changes it includes the grouped values and differences for both periods. A saved card contains only dates and aggregate counts. The original HTML can contain sensitive model names and usage patterns.</dd>
+  </dl>
+</dialog>
+<dialog id="sharing" aria-labelledby="sharing-title">
+  <div class="row split"><h2 id="sharing-title">Preview your card</h2><button class="plain" aria-label="Close" data-close>✕</button></div>
+  <img id="card" alt="Summary of selected token totals">
+  <p>Only dates and aggregate token counts appear here. Your models, devices and costs stay out of the image.</p>
+  <button class="primary" id="save">Save SVG</button>
+</dialog>
+<script type="application/json" id="report-data">null</script>
+<script type="application/json" id="sample-data">
+[
+["2026-11-12","Laptop","claude","claude-opus-5-5",20043,46752,859452,14880,0.7834224000000001],
+["2026-11-13","Laptop","claude","claude-opus-5-5",21263,56079,970980,12750,0.8146430000000001],
+["2026-11-13","Laptop","codex","gpt-6.2-sol",189066,0,326490,16471,0.575491],
+["2026-11-16","Laptop","claude","claude-opus-5-5",10963,34930,553166,8169,0.4925152],
+["2026-11-16","Laptop","codex","gpt-6.2-sol",49046,0,195714,15168,0.2693434],
+["2026-11-17","Laptop","claude","claude-opus-5-5",27190,46933,1009779,14461,0.8346007999999999],
+["2026-11-17","Laptop","codex","gpt-6.2-sol",128787,0,338883,15893,0.45039229999999997],
+["2026-11-18","Laptop","claude","claude-opus-5-5",13255,23675,509424,7187,0.4170198],
+["2026-11-19","Laptop","claude","claude-opus-5-5",13318,25998,452064,9029,0.45425480000000007],
+["2026-11-19","Laptop","codex","gpt-6.2-sol",79836,0,179407,12151,0.29912269999999996],
+["2026-11-20","Laptop","claude","claude-opus-5-5",40022,88348,1592158,22270,1.3656596],
+["2026-11-20","Laptop","codex","gpt-6.2-sol",159896,0,586625,33655,0.7150045],
+["2026-11-21","Laptop","claude","claude-opus-5-5",4872,9451,199339,3079,0.16819080000000003],
+["2026-11-22","Laptop","claude","claude-opus-5-5",4763,7591,230606,2884,0.1608082],
+["2026-11-22","Laptop","codex","gpt-6.2-sol",26563,0,56600,7824,0.137026],
+["2026-11-23","Laptop","claude","claude-opus-5-5",27575,60189,1053484,16276,0.9474618000000004],
+["2026-11-23","Laptop","codex","gpt-6.2-sol",184072,0,356365,25665,0.6604305],
+["2026-11-24","Laptop","claude","claude-opus-5-5",18183,45325,662225,9304,0.617882],
+["2026-11-25","Laptop","claude","claude-opus-5-5",20865,38291,804481,12274,0.6812912000000001],
+["2026-11-25","Laptop","codex","gpt-6.2-sol",57303,0,243465,23659,0.3755425],
+["2026-11-26","Laptop","claude","claude-opus-5-5",26204,36014,1050388,15969,0.8143435999999998],
+["2026-11-26","Laptop","codex","gpt-6.2-sol",66575,0,316939,16099,0.3258339],
+["2026-11-27","Laptop","claude","claude-opus-5-5",25390,46440,913679,12784,0.7721758],
+["2026-11-28","Laptop","claude","claude-opus-5-5",4510,7291,198251,2557,0.1452852],
+["2026-11-28","Laptop","codex","gpt-6.2-sol",5280,0,63822,1129,0.0282322],
+["2026-11-30","Laptop","claude","claude-opus-5-5",22932,39843,1010861,13937,0.7718552],
+["2026-12-01","Laptop","claude","claude-opus-5-5",35936,69608,1163270,18623,1.0968980000000004],
+["2026-12-01","Laptop","codex","gpt-6.2-sol",134535,0,598538,25978,0.5887038],
+["2026-12-02","Laptop","claude","claude-opus-5-5",23838,48855,1020494,13440,0.8125258],
+["2026-12-02","Laptop","codex","gpt-6.2-sol",150107,0,298008,21790,0.5479148],
+["2026-12-03","Laptop","claude","claude-opus-5-5",47326,105456,1810106,27940,1.6374051999999995],
+["2026-12-04","Laptop","claude","claude-opus-5-5",22550,46035,938368,14005,0.7881486000000001],
+["2026-12-04","Laptop","codex","gpt-6.2-sol",170170,0,300783,15246,0.5228783],
+["2026-12-05","Laptop","claude","claude-opus-5-5",4888,13352,205213,2829,0.1839346],
+["2026-12-05","Laptop","codex","gpt-6.2-sol",4524,0,132668,2095,0.0432648],
+["2026-12-06","Laptop","claude","claude-opus-5-5",4646,16678,290858,2930,0.2187456],
+["2026-12-07","Laptop","claude","claude-opus-5-5",17127,47149,825772,9089,0.6511874000000001],
+["2026-12-07","Laptop","codex","gpt-6.2-sol",62002,0,233192,16038,0.3077032],
+["2026-12-08","Laptop","claude","claude-opus-5-5",26286,60186,1231316,14245,0.9372372000000002],
+["2026-12-08","Laptop","codex","gpt-6.2-sol",143763,0,491201,25828,0.5949261],
+["2026-12-09","Laptop","claude","claude-opus-5-5",21776,41963,944857,10270,0.6912903999999999],
+["2026-12-10","Laptop","claude","claude-opus-5-5",66119,156288,2944584,38082,2.3964727999999993],
+["2026-12-10","Laptop","codex","gpt-6.2-sol",348924,0,735277,65740,1.4287757],
+["2026-12-11","Laptop","claude","claude-opus-5-5",23569,56594,919191,13410,0.8292842000000004],
+["2026-12-11","Laptop","codex","gpt-6.2-sol",133346,0,380367,18992,0.49464869999999994],
+["2026-11-13","Workstation","claude","claude-fable-5-2",6150,7173,211938,2994,0.28307760000000004],
+["2026-11-13","Workstation","codex","gpt-6.3-astra",139726,0,348925,16558,1.919698],
+["2026-11-14","Workstation","codex","gpt-6.3-astra",61710,0,85913,1826,0.6010852],
+["2026-11-14","Workstation","gemini","gemini-4-carbon",26136,0,26136,1702,0.14381119999999997],
+["2026-11-15","Workstation","claude","claude-fable-5-2",2021,2502,43116,1587,0.11329120000000001],
+["2026-11-15","Workstation","codex","gpt-6.3-astra",72095,0,132645,7486,0.929258],
+["2026-11-15","Workstation","gemini","gemini-4-carbon",46904,0,46903,3261,0.2622166],
+["2026-11-17","Workstation","claude","claude-fable-5-2",8697,15414,328835,4048,0.45140300000000005],
+["2026-11-17","Workstation","codex","gpt-6.3-astra",81285,0,497534,34399,2.2252536000000003],
+["2026-11-17","Workstation","gemini","gemini-4-carbon",179240,0,179236,7931,0.9114272],
+["2026-11-18","Workstation","codex","gpt-6.3-astra",141864,0,398644,28396,2.4302096000000004],
+["2026-11-19","Workstation","claude","claude-fable-5-2",7595,13239,372120,3693,0.41529400000000005],
+["2026-11-19","Workstation","codex","gpt-6.3-astra",114168,0,579763,41120,2.7900492],
+["2026-11-19","Workstation","gemini","gemini-4-carbon",149648,0,149648,11132,0.8511616000000001],
+["2026-11-21","Workstation","claude","claude-fable-5-2",3367,9576,128340,2284,0.23972400000000002],
+["2026-11-21","Workstation","codex","gpt-6.3-astra",92825,0,254597,18337,1.5779188],
+["2026-11-21","Workstation","gemini","gemini-4-carbon",53896,0,53895,4672,0.319803],
+["2026-11-23","Workstation","claude","claude-fable-5-2",9086,12040,374414,5056,0.4702108],
+["2026-11-23","Workstation","codex","gpt-6.3-astra",185755,0,468035,38648,3.219174],
+["2026-11-25","Workstation","claude","claude-fable-5-2",3220,5329,163837,2307,0.2040974],
+["2026-11-25","Workstation","codex","gpt-6.3-astra",125421,0,264663,17769,1.8199932],
+["2026-11-25","Workstation","gemini","gemini-4-carbon",79166,0,79165,2727,0.38703699999999996],
+["2026-11-26","Workstation","codex","gpt-6.3-astra",346517,0,732421,47337,4.9585843999999994],
+["2026-11-26","Workstation","gemini","gemini-4-carbon",179327,0,179326,9781,0.9487932000000001],
+["2026-11-27","Workstation","claude","claude-fable-5-2",11339,12592,430167,5405,0.5188654],
+["2026-11-27","Workstation","codex","gpt-6.3-astra",453023,0,890298,34156,5.3465432],
+["2026-11-27","Workstation","gemini","gemini-4-carbon",221645,0,221642,9943,1.1297684],
+["2026-11-29","Workstation","claude","claude-fable-5-2",1396,602,80167,1261,0.08366140000000001],
+["2026-11-29","Workstation","codex","gpt-6.3-astra",48473,0,126614,8300,0.7704295999999999],
+["2026-11-29","Workstation","gemini","gemini-4-carbon",51512,0,51511,1981,0.2559702],
+["2026-11-30","Workstation","codex","gpt-6.3-astra",307602,0,810185,42529,4.4860500000000005],
+["2026-11-30","Workstation","gemini","gemini-4-carbon",287515,0,287512,19763,1.6028224],
+["2026-12-01","Workstation","claude","claude-fable-5-2",9059,19165,403957,5452,0.5629934000000001],
+["2026-12-01","Workstation","codex","gpt-6.3-astra",278951,0,870991,35661,4.0064444],
+["2026-12-01","Workstation","gemini","gemini-4-carbon",199724,0,199722,12292,1.0846804],
+["2026-12-03","Workstation","claude","claude-fable-5-2",22452,38061,993797,13939,1.3165453999999999],
+["2026-12-03","Workstation","codex","gpt-6.3-astra",670418,0,1684729,101323,10.0901556],
+["2026-12-04","Workstation","codex","gpt-6.3-astra",347274,0,808757,39170,4.6684947999999995],
+["2026-12-04","Workstation","gemini","gemini-4-carbon",242540,0,242536,13282,1.2843071999999998],
+["2026-12-05","Workstation","claude","claude-fable-5-2",1808,4409,70316,1247,0.1224972],
+["2026-12-05","Workstation","codex","gpt-6.3-astra",30840,0,49460,14607,0.850784],
+["2026-12-05","Workstation","gemini","gemini-4-carbon",26926,0,26925,1104,0.135169],
+["2026-12-07","Workstation","claude","claude-fable-5-2",12972,24522,472492,6222,0.6923744000000002],
+["2026-12-07","Workstation","codex","gpt-6.3-astra",290606,0,887225,46021,4.520578],
+["2026-12-07","Workstation","gemini","gemini-4-carbon",250697,0,250696,19684,1.4466072],
+["2026-12-08","Workstation","codex","gpt-6.3-astra",306571,0,694644,26291,3.7820656],
+["2026-12-09","Workstation","claude","claude-fable-5-2",14255,24518,567603,7805,0.7849406000000001],
+["2026-12-09","Workstation","codex","gpt-6.3-astra",332090,0,867075,39077,4.56663],
+["2026-12-09","Workstation","gemini","gemini-4-carbon",275104,0,275101,21047,1.5763761999999997],
+["2026-12-11","Workstation","claude","claude-fable-5-2",11751,19663,511762,4065,0.5555904],
+["2026-12-11","Workstation","codex","gpt-6.3-astra",262677,0,691721,52259,4.4684644],
+["2026-12-11","Workstation","gemini","gemini-4-carbon",202543,0,202541,14101,1.1327002]
+]
+</script>
+<script id="analytics">
+"use strict";
+// All calculations operate on daily rows with one device, agent and model.
+// Keep this block independent of the DOM so it can run in Node tests too.
+const DAY = 86400000;
+const quantities = ["input", "write", "read", "output", "extra"];
+const kinds = ["agent", "model", "device"];
+const agentNames = new Map([
+  ["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini CLI"], ["copilot", "GitHub Copilot"],
+  ["grok", "Grok Build"], ["antigravity", "Antigravity"], ["openclaw", "OpenClaw"], ["opencode", "OpenCode"],
+  ["codebuff", "Codebuff"], ["zcode", "ZCode"], ["qwen", "Qwen Code"], ["pi", "Pi"]
+]);
+const display = (kind, name) => kind === "agent" ? (agentNames.get(name) || name) : name;
+const sum = (rows, key) => rows.reduce((n, row) => n + (row[key] ?? 0), 0);
+const iso = day => new Date(day * DAY).toISOString().slice(0, 10);
+const unique = (rows, key) => [...new Set(rows.map(row => row[key]))].sort();
+
+function dayIndex(value) {
+  const date = String(value).replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3");
+  const day = Date.parse(date + "T00:00:00Z") / DAY;
+  if (!Number.isInteger(day) || !/^\d{4}-\d\d-\d\d$/.test(date) || iso(day) !== date)
+    throw Error("Expected a valid daily date in YYYY-MM-DD format.");
+  return day;
+}
+
+function label(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 512)
+    throw Error("An agent, model or file name is missing or too long.");
+  return value.trim();
+}
+
+function count(value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw Error("Invalid or oversized token count.");
+  return value;
+}
+
+function cost(value) {
+  if (value == null) return null;
+  if (!Number.isFinite(value) || value < 0) throw Error("Invalid cost.");
+  return value;
+}
+
+function tokensOf(row) {
+  const input = count(row.inputTokens);
+  const write = count(row.cacheCreationTokens ?? 0);
+  const read = count(row.cacheReadTokens ?? 0);
+  const output = count(row.outputTokens);
+  const base = count(input + write + read + output);
+  const extra = count(row.totalTokens == null ? row.extraTokens ?? 0 : count(row.totalTokens) - base);
+  return { input, write, read, output, extra, tokens: count(base + extra) };
+}
+
+function modelRows(day, device, agent) {
+  const base = { day, device, agent: label(agent.agent) };
+  const totals = tokensOf(agent);
+  const amount = cost(agent.totalCost);
+  const fallback = { ...base, ...totals, model: "Unattributed", cost: amount };
+  if (!agent.modelBreakdowns?.length) return [fallback];
+  const rows = agent.modelBreakdowns.map(m => ({
+    ...base, ...tokensOf(m), model: label(m.modelName), cost: amount == null ? null : cost(m.cost),
+    partial: m.missingPricing === true,
+  }));
+  // Some logs have complete totals but incomplete, or incompatible,
+  // breakdowns. Never count the same usage twice or allocate it by guesswork.
+  const rest = Object.fromEntries(quantities.map(key => [key, totals[key] - sum(rows, key)]));
+  if (quantities.some(key => rest[key] < 0)) return [fallback];
+  const remainder = amount == null ? null : amount - sum(rows, "cost");
+  const tokens = totals.tokens - sum(rows, "tokens");
+  if (remainder < -1e-7 || (tokens === 0 && remainder > 1e-7)) return [fallback];
+  if (tokens) rows.push({ ...fallback, ...rest, tokens, cost: remainder == null ? null : Math.max(0, remainder) });
+  return rows;
+}
+
+function parseReport(report, device) {
+  label(device);
+  if (!Array.isArray(report?.daily))
+    throw Error("Choose a Turbo Tokens daily JSON file generated with --by-agent.");
+  const rows = [];
+  const seen = new Set();
+  for (const data of report.daily) {
+    if (!Array.isArray(data?.agents) || !data.agents.length)
+      throw Error("This report needs an agent breakdown. Run daily --json --by-agent.");
+    const day = dayIndex(data.period);
+    if (seen.has(day)) throw Error("Duplicate day in a single report.");
+    seen.add(day);
+    const agents = new Set();
+    for (const item of data.agents) {
+      if (agents.has(label(item.agent))) throw Error("Duplicate agent on a single day.");
+      agents.add(label(item.agent));
+      rows.push(...modelRows(day, device, item));
+    }
+    if (data.totalTokens != null && count(data.totalTokens) !== sum(data.agents, "totalTokens"))
+      throw Error("Agent counts do not add up to the daily total.");
+  }
+  count(sum(rows, "tokens"));
+  return rows;
+}
+
+function sampleRows(data) {
+  return data.map(([date, device, agent, model, input, write, read, output, amount]) =>
+    ({ day: dayIndex(date), device, agent, model, input, write, read, output, extra: 0,
+       tokens: input + write + read + output, cost: amount }));
+}
+
+function combine(files) {
+  const names = new Set();
+  const histories = new Set();
+  const rows = [];
+  for (const {name, report} of files) {
+    const device = label(name.replace(/\.json$/i, ""));
+    if (names.has(device)) throw Error("Use a different file name for each device.");
+    names.add(device);
+    const parsed = parseReport(report, device);
+    // Compare counts independently of JSON key order, dates' sort order and
+    // price-table versions. Partial overlap cannot be detected from totals.
+    const signature = parsed.map(row =>
+      JSON.stringify([row.day, row.agent, row.model, ...quantities.map(k => row[k])])
+    ).sort().join("\n");
+    if (signature && histories.has(signature))
+      throw Error("Two files have identical usage. Choose each history only once.");
+    histories.add(signature);
+    for (const row of parsed) rows.push(row);
+  }
+  count(sum(rows, "tokens"));
+  return rows;
+}
+
+function summarize(rows) {
+  const totals = Object.fromEntries(quantities.map(key => [key, sum(rows, key)]));
+  const tokens = count(sum(rows, "tokens"));
+  const known = rows.some(row => row.cost > 0);
+  const amount = known ? cost(sum(rows, "cost")) : null;
+  const uncertain = rows.filter(row => row.partial || !row.cost);
+  const partial = sum(uncertain, "tokens") > 0;
+  const allInput = totals.input + totals.read + totals.write;
+  return { ...totals, tokens, cost: amount, partial, unpriced: sum(uncertain, "tokens"),
+    active: new Set(rows.filter(row => row.tokens > 0).map(row => row.day)).size,
+    cache: allInput ? totals.read / allInput : null,
+    ratio: totals.output ? allInput / totals.output : null,
+    perK: !partial && amount != null && totals.output ? amount * 1000 / totals.output : null };
+}
+
+function groupBy(rows, key) {
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row[key])) map.set(row[key], []);
+    map.get(row[key]).push(row);
+  }
+  return [...map].map(([name, items]) => ({ name, ...summarize(items) }));
+}
+
+function coverage(rows, report = {}) {
+  const dates = unique(rows, "day").sort((a, b) => a - b);
+  if (!dates.length) return null;
+  const start = report.since ? Math.min(dayIndex(report.since), dates[0]) : dates[0];
+  const end = report.until ? Math.max(dayIndex(report.until), dates.at(-1)) : dates.at(-1);
+  return { start, end };
+}
+
+function previousPeriod(rows, start, end, earliest) {
+  const from = start - (end - start + 1);
+  if (from < earliest) return null;
+  const previous = rows.filter(row => row.day >= from && row.day < start);
+  return { start:from, end:start-1, rows:previous, ...summarize(previous) };
+}
+
+function periodChanges(earlier, current, key) {
+  const indexed = rows => new Map(groupBy(rows,key).map(group => [group.name,group]));
+  const before = indexed(earlier), after = indexed(current);
+  // A group that didn't occur spent zero. A recorded group without a
+  // trustworthy price has an unknown cost, even if its subtotal is positive.
+  const price = group => !group ? 0 : group.partial ? null : group.cost ?? 0;
+  return [...new Set([...before.keys(),...after.keys()])].map(name => {
+    const a = before.get(name), b = after.get(name);
+    const oldTokens = a?.tokens || 0, tokens = b?.tokens || 0;
+    const oldCost = price(a), cost = price(b);
+    const costChange = oldCost == null || cost == null ? null : cost - oldCost;
+    return {name,oldTokens,tokens,tokenChange:tokens-oldTokens,oldCost,cost,
+      costChange:costChange != null && Math.abs(costChange) < 1e-12 ? 0 : costChange};
+  });
+}
+
+function series(rows, start, end, capacity = 55) {
+  // Bound the number of chart marks, including for sparse multi-year logs.
+  const span = end - start + 1;
+  const step = span <= capacity ? 1 : span <= capacity * 7 ? 7 : Math.ceil(span / capacity);
+  const n = Math.ceil(span / step);
+  const bins = Array.from({length:n}, (_, i) => ({
+    start: start + i * step, end: Math.min(end, start + (i + 1) * step - 1), rows:[]
+  }));
+  for (const row of rows) {
+    if (row.day >= start && row.day <= end) bins[Math.floor((row.day - start) / step)].rows.push(row);
+  }
+  return bins.map(bin => ({ ...bin, ...summarize(bin.rows), parts:groupBy(bin.rows, "agent") }));
+}
+
+function quote(value) {
+  if (value == null) return "";
+  if (typeof value === "number") return String(value);
+  const safe = /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(value) ? "'" + value : value;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+function changesCsv(groups, key, prior, current, withCost) {
+  const header = ["previous_start","previous_end","current_start","current_end",key,
+    "previous_tokens","current_tokens","change_tokens"];
+  if (withCost) header.push("previous_usd","current_usd","change_usd");
+  const dates = [prior.start,prior.end,current.start,current.end].map(iso);
+  return [header.join(","),...groups.map(row => [
+    ...dates,row.name,row.oldTokens,row.tokens,row.tokenChange,
+    ...(withCost ? [row.oldCost,row.cost,row.costChange] : [])
+  ].map(quote).join(","))].join("\r\n") + "\r\n";
+}
+
+function csv(rows) {
+  const header = "date,device,agent,model,input,cache_write,cache_read,output,other,total_tokens,estimated_usd,price_status";
+  return [header, ...rows.map(row => [
+    iso(row.day), row.device, row.agent, row.model, ...quantities.map(k => row[k]), row.tokens,
+    row.cost, row.cost == null ? "omitted" : row.partial ? "partial" : row.cost === 0 ? "zero or unpriced" : "estimate"
+  ].map(quote).join(","))].join("\r\n") + "\r\n";
+}
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const integer = new Intl.NumberFormat("en-US");
+const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
+const compact = new Intl.NumberFormat("en-US", {notation:"compact", maximumFractionDigits:1});
+const shortDate = new Intl.DateTimeFormat("en-US", {timeZone:"UTC", month:"short", day:"numeric"});
+const fullDate = new Intl.DateTimeFormat("en-US", {timeZone:"UTC", month:"short", day:"numeric", year:"numeric"});
+const usd = n => n == null ? "—" : n > 0 && n < .01 ? "<$0.01" : money.format(n);
+const percent = n => n == null ? "—" : (100 * n).toFixed(1) + "%";
+const tokens = n => integer.format(n);
+const period = (a,b) => a === b ? fullDate.format(a * DAY)
+  : (iso(a).slice(0,4) === iso(b).slice(0,4) ? shortDate : fullDate).format(a * DAY) + " – " + fullDate.format(b * DAY);
+const palette = ["#70efb3", "#86aaff", "#f9bb72", "#d79cff", "#ff939a", "#61d6e3", "#cae980", "#c6b3a4"];
+const text = (tag, content, className = "") => {
+  const element = document.createElement(tag);
+  element.textContent = content;
+  if (className) element.className = className;
+  return element;
+};
+const svg = (tag, attrs, parent, content) => {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+  if (content != null) element.textContent = content;
+  parent.append(element);
+  return element;
+};
+function swatch(name) {
+  const marker = text("span", "", "swatch");
+  marker.style.backgroundColor = colors.get(name);
+  return marker;
+}
+function showError(error) {
+  $("error").hidden = !error;
+  $("error").textContent = error ? error.message : "";
+}
+function term(title, value) {
+  const block = text("div", "");
+  block.append(text("dt", title), text("dd", value));
+  return block;
+}
+const state = {metric:"tokens", window:"all", group:"agent", sort:"tokens", asc:false, pin:null};
+let data = [], selected = [], bins = [], span, extent, colors, demo, zone, hover, plots, previous;
+
+function load(rows, example, report = {}) {
+  const range = coverage(rows, report);
+  data = rows;
+  selected = [];
+  bins = [];
+  $("measure").value = "tokens";
+  span = range;
+  zone = example ? "UTC" : report.timezone || "";
+  demo = example;
+  colors = new Map(unique(data,"agent").map((name,i) => [name, palette[i % palette.length]]));
+  state.window = example ? "30" : "all";
+  state.metric = "tokens";
+  state.group = "agent";
+  state.sort = "tokens";
+  state.asc = false;
+  state.pin = null;
+  $("source").textContent = example ? "Sample data" : "Local report";
+  $("source").classList.toggle("demo", example);
+  for (const key of kinds) {
+    const field = $(key);
+    field.replaceChildren(new Option("All " + key + "s", ""));
+    for (const name of unique(data, key)) field.add(new Option(display(key, name), name));
+  }
+  showError(null);
+  draw();
+}
+
+function view() {
+  const filters = kinds.filter(key => $(key).value);
+  const start = state.window === "all" ? span.start : Math.max(span.start, span.end - Number(state.window) + 1);
+  const matching = data.filter(row => filters.every(key => row[key] === $(key).value));
+  const scope = matching.filter(row => row.day >= start);
+  bins = series(scope, start, span.end);
+  if (state.pin != null && !bins[state.pin]) state.pin = null;
+  const pinned = bins[state.pin];
+  selected = pinned ? pinned.rows : scope;
+  extent = pinned || {start, end:span.end};
+  previous = previousPeriod(matching, extent.start, extent.end, span.start);
+  return summarize(selected);
+}
+
+function explain(summary) {
+  const insight = $("insight");
+  insight.replaceChildren();
+  const key = state.metric;
+  const format = key === "cost" ? usd : tokens;
+  const unit = key === "cost" ? "" : " tokens";
+  const before = previous?.[key];
+  const now = summary[key];
+  if (before != null && now != null && (key !== "cost" || !(previous.partial || summary.partial))) {
+    const change = now - before;
+    const amount = format(Math.abs(change)) + unit;
+    const delta = before ? " (" + percent(Math.abs(change)/before) + ")" : "";
+    const trend = change === 0 ? "Unchanged" : amount + (change > 0 ? " more" : " fewer") + delta;
+    insight.append(text("strong", trend.replace(" fewer", key === "cost" ? " less" : " fewer")),
+      " compared with " + period(previous.start,previous.end) + ".");
+    if ($("measure").value !== "changes") {
+      const link = text("button","What changed?","plain");
+      link.onclick = () => {
+        $("measure").value = "changes";
+        chooseMeasure();
+        $("measure").focus();
+        $("breakdown").scrollIntoView({block:"nearest"});
+      };
+      insight.append(" ",link);
+    }
+    return;
+  }
+  const agents = groupBy(selected,"agent");
+  if (agents.length > 1 && summary.cost && !summary.partial) {
+    const leader = agents.sort((a,b)=>b.cost-a.cost)[0];
+    insight.append(text("strong",display("agent",leader.name)),
+      " accounted for " + percent(leader.tokens/summary.tokens) + " of tokens and " + percent(leader.cost/summary.cost) + " of estimated cost.");
+  } else if (selected.length && now != null) {
+    const peak = groupBy(selected,"day").sort((a,b)=>b[key]-a[key])[0];
+    insight.append("Peak day · ", text("strong",fullDate.format(peak.name * DAY)), " · " + format(peak[key]) + unit);
+  }
+}
+
+function draw() {
+  const available = Boolean(span);
+  const summary = available ? view() : summarize([]);
+  const {cost:amount, partial, active, cache, perK, unpriced} = summary;
+  const hasPrices = data.some(row => row.cost > 0);
+  if (!hasPrices) state.metric = "tokens";
+  const byCost = state.metric === "cost";
+  $("metric").hidden = !hasPrices;
+  $("window").hidden = !available;
+  $("chart").hidden = !available;
+  $("kpis").hidden = !available;
+  $("breakdown").hidden = !available;
+  $("legend").hidden = !available;
+  $("insight").hidden = !available || !selected.length;
+  $("empty").hidden = !!selected.length && available;
+  $("empty").textContent = available ? "No records match this selection. Clear the date or reset the filters."
+    : "No usage found. Run turbotokens doctor to locate logs, widen the date range, or import a daily report.";
+  $("share").disabled = $("csv").disabled = !selected.length || !available;
+  $("headline").textContent = byCost ? "Estimated cost" : "Total tokens";
+  $("total").textContent = byCost ? usd(amount) : tokens(summary.tokens);
+  $("dates").textContent = available ? period(extent.start, extent.end) + (zone ? " · " + zone : "") : "";
+  $("clear").hidden = state.pin == null;
+  $("notice").hidden = !available || !selected.length || !partial;
+  $("notice").textContent = !hasPrices && selected.every(row => row.cost == null)
+    ? "Costs were omitted from this report."
+    : tokens(unpriced) + " tokens are in rows with zero, missing or incomplete pricing. Estimates may be low.";
+  if (!available) return;
+
+  for (const id of ["metric","window","group"]) {
+    for (const button of $(id).querySelectorAll("button"))
+      button.setAttribute("aria-pressed", String(button.dataset.value === state[id]));
+  }
+  for (const key of kinds) $(key).classList.toggle("active", Boolean($(key).value));
+  $("reset").hidden = !kinds.some(key => $(key).value);
+  const days = extent.end - extent.start + 1;
+  const daily = byCost ? (amount == null ? "—" : usd(amount / days)) : tokens(Math.round(summary.tokens / days));
+  $("kpis").replaceChildren(
+    hasPrices ? term(byCost ? "Total tokens" : "Est. cost", byCost ? tokens(summary.tokens) : usd(amount))
+      : term("Output tokens", tokens(summary.output)),
+    term(byCost ? "Avg. cost / day" : "Avg. tokens / day", daily),
+    term("Cache read share", percent(cache)),
+    hasPrices ? term("Cost / 1K output", usd(perK)) : term("Active days", tokens(active))
+  );
+  const suffix = selected.some(row => row.model === "Unattributed") ? " Some usage could only be assigned to an agent." : "";
+  $("note").textContent = active + (active === 1 ? " active day" : " active days")
+    + (hasPrices ? " · USD estimates can differ from your bill." : "") + suffix;
+  explain(summary);
+  drawPlot();
+  drawTable();
+}
+
+function drawPlot() {
+  if (!span) return;
+  const plot = $("plot");
+  const width = Math.max(200, Math.floor($("chart").clientWidth));
+  const small = width < 550;
+  const h = small ? 182 : 234;
+  const inset = small ? 45 : 62;
+  const step = (width - inset - 4) / bins.length;
+  const byCost = state.metric === "cost";
+  const value = item => item[state.metric] || 0;
+  const top = Math.max(1, ...bins.map(value));
+  const unit = Math.pow(10, Math.floor(Math.log10(top))) / 2;
+  const ceiling = Math.ceil(top / unit) * unit;
+  const format = byCost ? usd : tokens;
+  plot.replaceChildren();
+  hover = null;
+  $("tip").hidden = true;
+  plot.setAttribute("viewBox", "0 0 " + width + " " + (h + 35));
+  plot.setAttribute("aria-label", (byCost ? "Estimated cost" : "Token counts") + " by date and agent. " +
+    period(bins[0].start, bins.at(-1).end));
+  for (let n = 0; n <= 4; n++) {
+    const y = 7 + (4 - n) * h / 4;
+    svg("path", { d:"M" + inset + " " + y + " H" + width, class:"guide" }, plot);
+    svg("text", {x:inset - 9, y:y + 4, "text-anchor":"end"}, plot, (byCost ? "$" : "") + compact.format(ceiling * n / 4));
+  }
+  const ticks = Math.min(small ? 4 : 7, bins.length, Math.max(1, Math.floor((width - inset) / 60)));
+  const axis = new Set(Array.from({length:ticks}, (_,i)=>Math.round(i*(bins.length-1)/Math.max(1,ticks-1))));
+  plots = [];
+  for (let i = 0; i < bins.length; i++) {
+    const bin = bins[i];
+    const x = inset + i * step;
+    const bar = Math.min(76, Math.max(1.2, step * (small ? .78 : .76)));
+    const cx = x + step / 2;
+    const group = svg("g", {"data-index":i, class:"mark", "aria-label":period(bin.start, bin.end) + " " + format(bin[state.metric])}, plot);
+    const cursor = svg("rect", {x, y:0, width:step, height:h+7, class:"cursor"}, group);
+    let y = h + 7;
+    for (const part of bin.parts.sort((a,b) => a.name.localeCompare(b.name))) {
+      const height = h * value(part) / ceiling;
+      y -= height;
+      if (height > 0) svg("rect", { x:cx-bar/2, y, width:bar, height, rx:Math.min(height/2,bar/8,1.8), fill:colors.get(part.name) },group);
+    }
+    if (!value(bin) && bin.tokens > 0)
+      svg("path", {d:"M" + (cx-bar/2) + " " + (y-1) + " h" + bar, stroke:"#dda969","stroke-dasharray":"2 2"},group);
+    svg("rect", {x, y:0, width:step, height:h+8, fill:"transparent"}, group);
+    plots.push({group,cursor,cx});
+    if (axis.has(i)) {
+      const anchor = ticks === 1 ? "middle" : i === 0 ? "start" : i === bins.length-1 ? "end" : "middle";
+      const labelX = anchor === "start" ? inset : anchor === "end" ? width-2 : cx;
+      svg("text", {x:labelX, y:h+31, "text-anchor":anchor}, plot, shortDate.format(bin.start * DAY));
+    }
+  }
+  highlight(state.pin);
+  const items = groupBy(bins.flatMap(b=>b.rows),"agent").sort((a,b)=>a.name.localeCompare(b.name));
+  const total = items.reduce((n,item)=>n+value(item),0);
+  $("legend").replaceChildren();
+  for (const item of items) {
+    const button = text("button","","plain");
+    button.setAttribute("aria-pressed", String($("agent").value === item.name));
+    button.append(swatch(item.name), text("span",display("agent",item.name)),
+      text("span",percent(total ? value(item)/total : null),"percent"));
+    button.onclick = () => { $("agent").value = $("agent").value ? "" : item.name; state.pin=null; draw(); };
+    $("legend").append(button);
+  }
+}
+
+function highlight(index) {
+  plots.forEach(({group,cursor}, i) => {
+    group.classList.toggle("dim", index != null && i !== index);
+    cursor.setAttribute("visibility", index === i ? "visible" : "hidden");
+  });
+}
+
+function inspect(index) {
+  if (index === hover) return;
+  hover = index;
+  const tip = $("tip");
+  tip.hidden = index == null;
+  highlight(index ?? state.pin);
+  if (index == null) return;
+  const bin = bins[index];
+  const byCost = state.metric === "cost";
+  const summary = item => byCost ? usd(item.cost) : tokens(item.tokens);
+  const title = period(bin.start,bin.end);
+  tip.replaceChildren(text("strong",title));
+  const speech = [title];
+  for (const part of bin.parts) {
+    const line = text("div","","row");
+    const agent = display("agent",part.name);
+    line.append(swatch(part.name), text("span",agent), text("span",summary(part),"num"));
+    tip.append(line);
+    speech.push(agent + " " + summary(part));
+  }
+  const total = text("div","","sub");
+  total.append(text("span",byCost ? "Est. cost" : "Total tokens"), text("strong",summary(bin),"num"));
+  tip.append(total);
+  $("spoken").textContent = speech.join(", ") + ". Total " + summary(bin);
+  const cx = plots[index].cx;
+  const width = $("chart").clientWidth;
+  tip.style.left = Math.max(0,Math.min(width-tip.offsetWidth,cx > width/2 ? cx-tip.offsetWidth-12 : cx+12)) + "px";
+}
+
+function choose(index) {
+  state.pin = index === state.pin ? null : index;
+  draw();
+}
+const indexAt = event => event.target.closest("[data-index]")?.dataset.index;
+$("plot").onpointermove = event => {
+  if (event.pointerType !== "touch") {
+    const index = indexAt(event);
+    inspect(index == null ? null : Number(index));
+  }
+};
+$("plot").onpointerleave = $("plot").onblur = () => inspect(null);
+$("plot").onclick = event => {
+  const index = indexAt(event);
+  if (index != null) choose(Number(index));
+};
+$("plot").onkeydown = event => {
+  let i = hover ?? state.pin ?? bins.length-1;
+  switch (event.key) {
+    case "ArrowLeft": i = Math.max(0, i-1); break;
+    case "ArrowRight": i = Math.min(bins.length-1,i+1); break;
+    case "Home": i = 0; break;
+    case "End": i = bins.length-1; break;
+    case "Enter": case " ": event.preventDefault(); choose(i); return;
+    case "Escape": choose(null); return;
+    default: return;
+  }
+  event.preventDefault();
+  inspect(i);
+};
+
+function chooseMeasure() {
+  state.asc = false;
+  state.sort = $("measure").value === "changes"
+    ? state.metric === "cost" ? "costChange" : "tokenChange"
+    : state.metric;
+  draw();
+}
+
+function comparisonCaption(groups, hasPrices) {
+  const caption = $("compare");
+  caption.replaceChildren();
+  if (!previous) {
+    caption.append("The data doesn’t cover an earlier period of equal length. ");
+    if (span.end - span.start >= 13) {
+      const button = text("button","Compare the last 7 days","plain");
+      button.onclick = () => {
+        state.window = "7";
+        state.pin = null;
+        chooseMeasure();
+        $("measure").focus({preventScroll:true});
+      };
+      caption.append(button);
+    } else {
+      caption.append("Select a later bar or import a longer history.");
+    }
+    return;
+  }
+  caption.append("Earlier ",text("strong",period(previous.start,previous.end)),
+    " · Current ",text("strong",period(extent.start,extent.end)), ". Missing days count as zero.");
+  if (hasPrices && groups.some(group=>group.costChange == null))
+    caption.append(" A dash means pricing is incomplete.");
+}
+
+function drawTable() {
+  const table = $("table");
+  const title = state.group[0].toUpperCase() + state.group.slice(1);
+  const efficiency = $("measure").value === "efficiency";
+  const changes = $("measure").value === "changes";
+  const hasPrices = data.some(row => row.cost > 0);
+  const groups = changes ? (previous ? periodChanges(previous.rows,selected,state.group) : []) : groupBy(selected,state.group);
+  $("compare").hidden = !changes;
+  $("csv").disabled = !groups.length;
+  $("csv").title = changes ? "Export changes as CSV" : "Export selected rows as CSV";
+  $("csv").setAttribute("aria-label",$("csv").title);
+  table.hidden = changes && !previous;
+  table.setAttribute("aria-label", changes ? "Changes from previous period" : "Usage breakdown");
+  if (changes) comparisonCaption(groups,hasPrices);
+  if (table.hidden) return;
+  const fields = [["name",title]];
+  if (changes) {
+    fields.push(["oldTokens","Earlier tokens"],["tokens","Current tokens"],["tokenChange","Δ tokens"]);
+    if (hasPrices) fields.push(["oldCost","Earlier cost"],["cost","Current cost"],["costChange","Δ cost"]);
+  } else {
+    if (efficiency) fields.push(["active","Active days"],["cache","Cache read %"],["ratio","Input / output"],["output","Output"]);
+    else fields.push(["input","Input"],["write","Cache writes"],["read","Cache reads"],["output","Output"]);
+    if (!efficiency && selected.some(row => row.extra > 0)) fields.push(["extra","Other"]);
+    fields.push(["tokens","Total tokens"]);
+    if (hasPrices) fields.push(["cost","Est. cost"], ["perK","$/1K out"]);
+  }
+  const required = changes ? ["name","tokenChange","costChange"]
+    : efficiency ? ["name","cache","perK"] : ["name","tokens","cost"];
+  const signed = (n, format) => n == null ? "—" : (n < 0 ? "−" : n > 0 ? "+" : "") + format(Math.abs(n));
+  const fmt = (row,key) => key === "name" ? display(state.group,row.name)
+    : key === "cache" ? percent(row[key]) : key === "ratio" ? row[key]?.toFixed(1) ?? "—"
+    : key === "tokenChange" ? signed(row[key],tokens) : key === "costChange" ? signed(row[key],usd)
+    : ["cost","oldCost","perK"].includes(key) ? usd(row[key]) : tokens(row[key]);
+  const maxima = {};
+  if (changes) {
+    for (const id of ["tokenChange","costChange"])
+      maxima[id] = groups.reduce((m,item)=>Math.max(m,Math.abs(item[id] ?? 0)),0);
+  }
+  if (!fields.some(([key])=>key===state.sort)) state.sort="tokens";
+  const key = state.sort;
+  groups.sort((a,b) => {
+    if (a[key] == null || b[key] == null) return Number(a[key] == null) - Number(b[key] == null);
+    return (state.asc ? 1 : -1) * (key === "name" ? a[key].localeCompare(b[key]) : a[key] - b[key]);
+  });
+  table.tHead.replaceChildren();
+  table.tBodies[0].replaceChildren();
+  const header = table.tHead.insertRow();
+  for (const [id, name] of fields) {
+    const th = text("th","","");
+    const button = text("button",name);
+    if (key === id) {
+      th.setAttribute("aria-sort",state.asc ? "ascending" : "descending");
+      button.textContent += state.asc ? " ↑" : " ↓";
+    }
+    if (!required.includes(id)) th.className = "secondary";
+    button.onclick = () => {
+      state.asc = state.sort === id ? !state.asc : id === "name";
+      state.sort = id;
+      drawTable();
+      table.querySelector("[aria-sort] button")?.focus({preventScroll:true});
+    };
+    th.scope = "col";
+    th.append(button);
+    header.append(th);
+  }
+  for (const item of groups) {
+    const tr = table.tBodies[0].insertRow();
+    let open;
+    for (const [id] of fields) {
+      const td = tr.insertCell();
+      const value = fmt(item, id);
+      if (id === "name") {
+        const full = text("span","","row name");
+        if (state.group === "agent") full.append(swatch(item.name));
+        full.append(text("span",value));
+        open = text("button",value,"open");
+        open.setAttribute("aria-expanded","false");
+        td.append(full,open);
+      } else {
+        td.textContent = value;
+        td.className = required.includes(id) ? "total" : "secondary";
+        if (maxima[id] && item[id] != null) {
+          td.classList.add("delta");
+          const track = text("div","","diverge");
+          track.setAttribute("aria-hidden","true");
+          const bar = text("span","",item[id] < 0 ? "less" : "");
+          bar.style.width = (50 * Math.abs(item[id]) / maxima[id]) + "%";
+          track.append(bar);
+          td.append(track);
+        }
+      }
+    }
+    const details = table.tBodies[0].insertRow();
+    details.hidden = true;
+    const cell = details.insertCell();
+    cell.className = "detail";
+    cell.colSpan = fields.length;
+    const list = text("dl","");
+    for (const [id,name] of fields) {
+      if (!required.includes(id)) list.append(term(name,fmt(item,id)));
+    }
+    cell.append(list);
+    open.onclick = () => {
+      details.hidden = !details.hidden;
+      details.classList.toggle("expanded",!details.hidden);
+      open.setAttribute("aria-expanded",String(!details.hidden));
+    };
+  }
+  fitTable();
+}
+
+// Resizing changes the columns that fit. Keep the current sort, focus
+// and expanded rows intact when a phone's address bar changes height.
+function fitTable() {
+  const table = $("table");
+  table.classList.remove("compact");
+  if (table.parentNode.clientWidth < 860 || table.offsetWidth > table.parentNode.clientWidth)
+    table.classList.add("compact");
+}
+
+for (const name of ["window","metric","group"]) $(name).onclick = event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  state[name] = button.dataset.value;
+  if (name === "window") state.pin = null;
+  if (name === "metric") return chooseMeasure();
+  draw();
+};
+for (const key of kinds) $(key).onchange = () => { state.pin = null; draw(); };
+$("measure").onchange = chooseMeasure;
+$("reset").onclick = () => {
+  for (const key of kinds) $(key).value = "";
+  choose(null);
+};
+$("clear").onclick = () => choose(null);
+
+function download(blob, filename) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+$("csv").onclick = () => {
+  const changes = $("measure").value === "changes";
+  const contents = changes
+    ? changesCsv(periodChanges(previous.rows,selected,state.group),state.group,previous,extent,data.some(row=>row.cost>0))
+    : csv(selected);
+  download(new Blob([contents],{type:"text/csv;charset=utf-8"}),changes ? "turbotokens-changes.csv" : "turbotokens.csv");
+};
+
+// Build a new SVG from aggregates only. Never serialize the interactive
+// chart, because its accessibility labels can contain model and device IDs.
+function cardSvg(rows, start, end, example) {
+  const summary = summarize(rows);
+  const points = series(rows,start,end,70);
+  const max = Math.max(1,...points.map(b=>b.tokens));
+  const step = 1080 / points.length;
+  const root = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  root.setAttribute("viewBox","0 0 1200 630");
+  root.setAttribute("width","1200");
+  root.setAttribute("height","630");
+  const title = tokens(summary.tokens) + " tokens";
+  svg("title",{},root, title + " · " + period(start,end));
+  svg("rect",{width:1200,height:630,fill:"#0a0e0f"},root);
+  const labelAt = (x,y,size,value,fill="#ecf9f3",weight=500,anchor="start") => svg("text",{
+    x,y,fill,"font-family":"system-ui, sans-serif","font-size":size,"font-weight":weight,"text-anchor":anchor
+  },root,value);
+  labelAt(60,87,38,"turbotokens", "#70ffbb",800);
+  labelAt(1140,87,28,(example ? "Sample  ·  " : "") + period(start,end),"#b6c3c3",500,"end");
+  labelAt(54,225,Math.min(104,Math.floor(1580/title.length)),title,"#f6fefb",700);
+  points.forEach((bin,i)=>{
+    const height = Math.round(185 * bin.tokens / max);
+    const width = Math.min(72,step*.77);
+    svg("rect",{x:60+step*(i+.5)-width/2,y:478-Math.max(3,height),width,height:Math.max(3,height),
+      rx:2,fill:height ? "#70efb3" : "#34433f"},root);
+  });
+  labelAt(60,565,28,summary.active + (summary.active === 1 ? " active day" : " active days"));
+  labelAt(1140,565,26,"github.com/commits-sh/turbotokens","#b6c3c3",500,"end");
+  return new XMLSerializer().serializeToString(root);
+}
+let card;
+$("share").onclick = () => {
+  card = new Blob([cardSvg(selected,extent.start,extent.end,demo)],{type:"image/svg+xml"});
+  $("card").src = URL.createObjectURL(card);
+  $("sharing").showModal();
+};
+$("sharing").onclose = () => URL.revokeObjectURL($("card").src);
+$("save").onclick = () => { download(card,"turbotokens.svg"); $("sharing").close(); };
+$("math").onclick = () => $("definitions").showModal();
+$("import").onclick = () => $("importer").showModal();
+$("choose").onclick = () => $("files").click();
+for (const button of document.querySelectorAll("[data-close]"))
+  button.onclick = () => button.closest("dialog").close();
+
+async function readFiles(list) {
+  const files = [...list];
+  if (!files.length) return;
+  $("importer").close();
+  try {
+    if (sum(files,"size") > 32*1024*1024) throw Error("Choose at most 32 MB of daily JSON at once.");
+    const reports = [];
+    for (const file of files) {
+      try {
+        reports.push({name:file.name,report:JSON.parse((await file.text()).replace(/^\uFEFF/,""))});
+      } catch {
+        throw Error(file.name + " is not readable as JSON. Select the output of daily --by-agent --json.");
+      }
+    }
+    const rows = combine(reports);
+    load(rows,false);
+  } catch (error) {
+    showError(error);
+  }
+}
+$("files").onchange = () => {
+  readFiles($("files").files);
+  $("files").value = "";
+};
+document.ondragover = event => { event.preventDefault(); document.body.classList.add("drop"); };
+document.ondragleave = () => document.body.classList.remove("drop");
+document.ondrop = event => {
+  event.preventDefault();
+  document.body.classList.remove("drop");
+  readFiles(event.dataTransfer.files);
+};
+let resize;
+window.onresize = () => {
+  cancelAnimationFrame(resize);
+  resize = requestAnimationFrame(() => { if (span) { drawPlot(); fitTable(); } });
+};
+try {
+  const report = JSON.parse($("report-data").textContent);
+  if (report === null) load(sampleRows(JSON.parse($("sample-data").textContent)),true);
+  else load(parseReport(report,"This device"),false,report);
+} catch (error) {
+  showError(error);
+  $("csv").disabled = $("share").disabled = true;
+}
+</script>
+</body>
+</html>

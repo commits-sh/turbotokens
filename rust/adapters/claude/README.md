@@ -22,6 +22,15 @@ Record shapes, token mapping, and cost rules are documented in [`src/README.md`]
 Reads plain files through `turbotokens-adapter-common`, which handles walking, size-balanced
 chunking, and ordered parallel reads.
 
+## Watching active logs
+
+Live readers check both default directories even if your first session starts
+after the collector. For a log that grows during the first read, the collector
+checks the opening bytes again, reports that history and consumes the suffix
+on its next pass. If a file is temporarily unreadable at startup, the first
+successful read adds its history without raising the live token rate.
+The stream processes a JSONL record when its terminating newline arrives.
+
 ## Parse cache
 
 Unchanged files reuse cached records; changed files are rescanned. The default

@@ -1,14 +1,23 @@
 # Install and upgrade
 
 Choose [macOS](#macos), [Windows](#windows), or [Linux](#linux). Release binaries
-are available for x64 and ARM64. The native install runs without Node.js; npm
-downloads the same executable and launches it through Node.
+are available for x64 and ARM64. The native install runs without Node.js.
+The npm wrapper downloads the binary matching its own version.
 
-**Native downloads and Homebrew: v1.2.1.** npm currently installs v1.1.5 while
-its package update awaits publication (`1.2.1` wrapper is prepared in `npm/`). Use the Windows ZIP for v1.2.1 on Windows.
-The npm pin below names its currently available version.
+Versions checked December 12, 2026 UTC.
+
+| Channel | Version | Agent reports | Live readers |
+| --- | --- | ---: | --- |
+| Native downloads and Homebrew | v1.2.1 | 19 | Claude Code, Codex, Grok Build, Gemini CLI, Antigravity |
+| npm and npx | v1.1.5 | 18, excluding Muse | Claude Code, Codex, Grok Build |
+
+Run `turbotokens --version` to identify your installed binary. The npm pin below
+names its currently available version. For `dashboard` and `stream --totals`,
+use a [source build](../README.md#build-from-source).
 
 ## macOS
+
+For menu-bar tracking on Apple silicon with macOS 14 or newer, [Commits for Mac](https://commits.sh/download/mac) includes its own copy of Turbo Tokens. Pairing links aggregate usage to your GitHub profile on Commits. [Review the data sent by the Mac app](https://commits.sh/docs/mac-app). Install the separate CLI below for local shell commands and scripting.
 
 With [Homebrew](https://brew.sh) installed:
 

@@ -26,20 +26,48 @@ function download(url, destination, redirects = 5) {
       if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
         response.resume();
         if (!redirects) return reject(new Error("too many download redirects"));
-        const next = new URL(response.headers.location, url);
+        let next;
+        try { next = new URL(response.headers.location, url); }
+        catch { return reject(new Error("invalid download redirect")); }
         if (next.protocol !== "https:") return reject(new Error("download redirect must use HTTPS"));
         download(next, destination, redirects - 1).then(resolve, reject);
         return;
       }
       if (response.statusCode !== 200) {
         response.resume();
-        return reject(new Error(`download failed: HTTP ${response.statusCode}`));
+        const error = new Error(`download failed: HTTP ${response.statusCode}`);
+        error.statusCode = response.statusCode;
+        return reject(error);
       }
       promisify(pipeline)(response, fs.createWriteStream(destination)).then(resolve, reject);
     });
-    request.setTimeout(30000, () => request.destroy(new Error("download timed out")));
+    request.setTimeout(30000, () => {
+      const error = new Error("download timed out");
+      error.code = "ETIMEDOUT";
+      request.destroy(error);
+    });
     request.on("error", reject);
   });
+}
+
+async function downloadRelease(url, temporary) {
+  // Start each retry at the original release URL so expired redirects and
+  // partially written archives are never reused.
+  const temporaryErrors = new Set(["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "ERR_STREAM_PREMATURE_CLOSE"]);
+  const temporaryStatuses = new Set([408, 500, 502, 503, 504]);
+  for (let attempt = 1; ; attempt++) {
+    const archive = path.join(temporary, `${attempt}-${asset}`);
+    try {
+      await download(url, archive);
+      return archive;
+    } catch (error) {
+      if (attempt >= 3 || !(temporaryErrors.has(error.code) || temporaryStatuses.has(error.statusCode))) {
+        throw error;
+      }
+      console.warn(`turbotokens: retrying download (attempt ${attempt + 1} of 3)`);
+      await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+    }
+  }
 }
 
 async function install() {
@@ -48,10 +76,9 @@ async function install() {
   }
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "turbotokens-"));
   try {
-    const archive = path.join(temporary, asset);
     const url = `https://github.com/${REPO}/releases/download/v${pkg.version}/${asset}`;
     console.log(`turbotokens: downloading v${pkg.version} for ${platform}-${arch}`);
-    await download(url, archive);
+    const archive = await downloadRelease(url, temporary);
     const digest = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
     if (digest !== checksums[asset]) throw new Error(`checksum mismatch for ${asset}`);
     const binary = process.platform === "win32" ? "turbotokens.exe" : "turbotokens";

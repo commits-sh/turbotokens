@@ -1,0 +1,277 @@
+{
+  "status": "passed",
+  "seed": 42,
+  "steps_requested": 600,
+  "duration_seconds": null,
+  "steps_completed": 600,
+  "current_step": 600,
+  "checkpoints_passed": 752,
+  "child_processes": 2257,
+  "elapsed_seconds": 35.99865016702097,
+  "measured_at": "2026-12-12T04:26:59.807206+00:00",
+  "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
+  "python": "3.14.7",
+  "harness_sha256": "36cbc6f3075f9081bafc07a852b282d3483eed335cd8444bd783557cdb8aa5c1",
+  "binary": {
+    "sha256": "476cd79df59ee7c70e6b35a1889e3bdd266ebdb53c5aea73231f9343ef9c15c8",
+    "version": "turbotokens 1.2.1"
+  },
+  "arguments": [
+    "claude",
+    "daily",
+    "--json",
+    "--offline",
+    "--mode",
+    "display",
+    "--timezone",
+    "UTC",
+    "--config",
+    "<isolated neutral.json>"
+  ],
+  "scope": "Synthetic Claude daily reports only; independent current-record oracle for all four token categories and recorded cost; cached/warm/uncached byte parity. No live, daemon, or performance claims.",
+  "max_records_per_file": 64,
+  "report_cache": {
+    "files": 246,
+    "bytes": 287567,
+    "peak_sampled_files": 246
+  },
+  "max_report_cache_files": null,
+  "operations": {
+    "delete_restore": 75,
+    "rewrite_larger": 75,
+    "rewrite_same_size": 75,
+    "duplicate_across_files": 75,
+    "partial_completion": 75,
+    "truncate": 75,
+    "append": 75,
+    "append_whitespace": 75
+  },
+  "recent_checkpoints": [
+    {
+      "step": 575,
+      "phase": "restored",
+      "file": "home/.claude/projects/project-2/session-2.jsonl"
+    },
+    {
+      "step": 576,
+      "phase": "append",
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 577,
+      "phase": "duplicate_across_files",
+      "duplicated_id": 1307,
+      "file": "home/.claude/projects/project-1/session-1.jsonl"
+    },
+    {
+      "step": 578,
+      "phase": "partial_line",
+      "cut": 124,
+      "file": "home/.claude/projects/project-0/session-0.jsonl"
+    },
+    {
+      "step": 578,
+      "phase": "partial_completion",
+      "file": "home/.claude/projects/project-0/session-0.jsonl"
+    },
+    {
+      "step": 579,
+      "phase": "rewrite_same_size",
+      "old_size": 3260,
+      "new_size": 3260,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 580,
+      "phase": "truncate",
+      "kept_records": 1,
+      "file": "home/.claude/projects/project-0/session-0.jsonl"
+    },
+    {
+      "step": 581,
+      "phase": "rewrite_larger",
+      "old_size": 3260,
+      "new_size": 3632,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 582,
+      "phase": "deleted",
+      "file": "home/.claude/projects/project-1/session-4.jsonl"
+    },
+    {
+      "step": 582,
+      "phase": "restored",
+      "file": "home/.claude/projects/project-1/session-4.jsonl"
+    },
+    {
+      "step": 583,
+      "phase": "append",
+      "file": "home/.claude/projects/project-1/session-4.jsonl"
+    },
+    {
+      "step": 584,
+      "phase": "append_whitespace",
+      "file": "home/.claude/projects/project-0/session-0.jsonl"
+    },
+    {
+      "step": 585,
+      "phase": "rewrite_same_size",
+      "old_size": 3632,
+      "new_size": 3632,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 586,
+      "phase": "partial_line",
+      "cut": 128,
+      "file": "home/.claude/projects/project-1/session-1.jsonl"
+    },
+    {
+      "step": 586,
+      "phase": "partial_completion",
+      "file": "home/.claude/projects/project-1/session-1.jsonl"
+    },
+    {
+      "step": 587,
+      "phase": "deleted",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 587,
+      "phase": "restored",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 588,
+      "phase": "append",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 589,
+      "phase": "append_whitespace",
+      "file": "home/.claude/projects/project-1/session-4.jsonl"
+    },
+    {
+      "step": 590,
+      "phase": "truncate",
+      "kept_records": 5,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 591,
+      "phase": "duplicate_across_files",
+      "duplicated_id": 1414,
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 592,
+      "phase": "rewrite_larger",
+      "old_size": 1093,
+      "new_size": 1468,
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 593,
+      "phase": "truncate",
+      "kept_records": 3,
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 594,
+      "phase": "duplicate_across_files",
+      "duplicated_id": 1415,
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 595,
+      "phase": "append",
+      "file": "home/.claude/projects/project-1/session-1.jsonl"
+    },
+    {
+      "step": 596,
+      "phase": "deleted",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 596,
+      "phase": "restored",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 597,
+      "phase": "append_whitespace",
+      "file": "home/.claude/projects/project-2/session-5.jsonl"
+    },
+    {
+      "step": 598,
+      "phase": "rewrite_same_size",
+      "old_size": 2195,
+      "new_size": 2195,
+      "file": "home/.claude/projects/project-1/session-4.jsonl"
+    },
+    {
+      "step": 599,
+      "phase": "rewrite_larger",
+      "old_size": 1843,
+      "new_size": 2220,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 600,
+      "phase": "partial_line",
+      "cut": 155,
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    },
+    {
+      "step": 600,
+      "phase": "partial_completion",
+      "file": "home/.claude/projects/project-0/session-3.jsonl"
+    }
+  ],
+  "last_oracle": {
+    "daily": {
+      "2025-01-06": {
+        "inputTokens": 65071,
+        "outputTokens": 65911,
+        "cacheCreationTokens": 78840,
+        "cacheReadTokens": 38139,
+        "totalTokens": 247961,
+        "totalCost": 4.5
+      },
+      "2025-01-07": {
+        "inputTokens": 51049,
+        "outputTokens": 58386,
+        "cacheCreationTokens": 45690,
+        "cacheReadTokens": 70286,
+        "totalTokens": 225411,
+        "totalCost": 5.640625
+      },
+      "2025-01-08": {
+        "inputTokens": 35307,
+        "outputTokens": 21030,
+        "cacheCreationTokens": 41972,
+        "cacheReadTokens": 26915,
+        "totalTokens": 125224,
+        "totalCost": 2.65625
+      },
+      "2025-01-09": {
+        "inputTokens": 1724,
+        "outputTokens": 19691,
+        "cacheCreationTokens": 19540,
+        "cacheReadTokens": 25964,
+        "totalTokens": 66919,
+        "totalCost": 3.578125
+      }
+    },
+    "totals": {
+      "inputTokens": 153151,
+      "outputTokens": 165018,
+      "cacheCreationTokens": 186042,
+      "cacheReadTokens": 161304,
+      "totalTokens": 665515,
+      "totalCost": 16.375
+    },
+    "unique_records": 34
+  }
+}

@@ -1,0 +1,138 @@
+# Build with Turbo Tokens
+
+| Start with | You'll get | Requires |
+| --- | --- | --- |
+| [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus the v1.2.1 CLI for personal exports |
+| [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
+| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [source build](../README.md#build-from-source) on each machine |
+| [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and a source build |
+
+## Open the chart
+
+Download the raw [HTML file](dashboard.html) and open it locally. The [sample generator](../demo/dashboard.py) uses two synthetic machines with separate histories. The report loads no remote scripts, fonts or analytics.
+
+1. Choose **Est. cost** to compare spending with token volume.
+2. Choose **7D** to compare with the previous seven calendar days. Select a bar to inspect that period. On the keyboard, use the arrow keys, Enter and Escape.
+3. Group by **Model** or **Device**. Use the filters to compare a single agent on both machines. On a phone, expand a table row to see additional columns.
+4. Choose **Efficiency** from the table heading. **CSV** exports the filtered daily rows, or both sets of values when comparing periods. **Save card** creates a separate summary SVG without agent, device, model, session or project names.
+
+### Trace a change in spending
+
+Open [the sample report](dashboard.html). The week of December 5–11 used **844,674 more tokens** than November 28–December 4, but its estimated cost fell by **$3.74**. Find out where the difference came from.
+
+1. Select **7D**, then **What changed?** under the summary. You can also select **Period changes** in the table heading. The comparison uses the immediately preceding window with the same number of calendar days.
+2. Choose **Est. cost** and group by **Model**. The largest decrease is `gpt-6.3-astra`, down **$5.83**. Higher spend on four other models offsets part of that decrease.
+3. Switch to **Device**. The workstation estimate fell **$5.58** and the laptop estimate rose **$1.84**. This is another way to group the same change. Adding the two views would count the difference twice.
+4. Filter by an agent, model or device to apply the same selection to both periods. Select a bar to narrow the comparison. Export **CSV** for the two windows, values and signed changes. The export includes the chosen group labels.
+
+Change is current minus earlier, calculated before rounding. A missing group inside the covered dates contributes zero for that period. Gaps in log collection can look like a decrease. A dash in a cost column means pricing is missing or incomplete. Bars point left for decreases and right for increases, scaled independently within each column.
+
+### Bring your own history
+
+Run the following with the [native release](https://github.com/commits-sh/turbotokens/releases/latest). Use a new filename for every machine.
+
+```sh
+turbotokens daily --last 30 --timezone UTC --offline --by-agent --json > laptop.json
+```
+
+Transfer these JSON files the same way you would transfer other private reports. Drop them together into the page or select **Import JSON**. A successful import replaces the previous view. The filename supplies the device label. Choose a neutral filename if you plan to share the CSV.
+
+Use the same dates, timezone and pricing settings on each machine. Export one copy of each history. The page rejects duplicate labels and identical usage, but cannot infer whether two different exports share a subset of sessions. Daily JSON usually omits the timezone. The chart cannot convert a local day to UTC after aggregation.
+
+With the source build you can generate a self-contained report in one step.
+
+```sh
+turbotokens dashboard --last 30 --timezone UTC --out report.html
+turbotokens dashboard --last 7 --no-cost --out counts.html
+turbotokens dashboard --demo --out sample.html
+```
+
+The command uses offline prices and creates a new file with owner-only permissions on Unix. Use `--out -` for standard output. The HTML with your data contains usage patterns, model names and dates. Keep it private. A card still discloses aggregate usage and dates.
+
+### Interpret the numbers
+
+| Measure | Calculation | How to use it |
+| --- | --- | --- |
+| Total tokens | Uncached input + cache writes + cache reads + output + reported extras | Reconcile the full count before comparing models. `Unattributed` retains amounts without a reliable model breakdown. |
+| Cache read share | Cache reads / (input + cache writes + cache reads) | See how much of the input came from cache. The dollar discount depends on the model. |
+| Input per output | (Input + cache writes + cache reads) / output | Compare context load on similar tasks. Long sessions often reuse earlier context. |
+| Cost per 1K output | Total estimated USD × 1,000 / output | Includes the price of input. Missing prices or zero output prevent a useful comparison. |
+| Average per day | Selected total / calendar days | Days without recorded usage inside the window count as zero. Logs may have gaps. |
+
+Ranges end at the last reported day. All ratios use sums over the selection. The dashboard flags zero, incomplete or absent prices and suppresses affected cost comparisons. Free models can legitimately have zero cost. A price refresh, time zone change or missing day can shift a trend even when work is unchanged.
+
+## Read the live feed
+
+```sh
+turbotokens stream --totals --agent codex --offline --timezone UTC
+```
+
+Each line is a complete snapshot. This example uses the Codex subtotal from the [December 12 fixture](../demo/fixtures/daily.json).
+
+```json
+{
+  "type": "totals",
+  "agent": "codex",
+  "date": "2026-12-12",
+  "observedAt": "2026-12-12T03:17:31.697Z",
+  "inputTokens": 141379,
+  "outputTokens": 34153,
+  "cacheCreationTokens": 0,
+  "cacheReadTokens": 40000,
+  "totalTokens": 215532,
+  "cost": 2.513152,
+  "tokensPerMinute": 0
+}
+```
+
+- Store the latest row per **device, agent and date**. Supply the device identifier at the reader. Upsert on receipt, including after a restart. A correction may reduce a daily value. Keep past dates separate.
+- The first row includes today's history. A row follows a change, date rollover or 15 seconds of silence, subject to the file check interval. `observedAt` is the collector's UTC observation time. An idle heartbeat says the reader is running. It says nothing about when the agent last wrote a record.
+- `tokensPerMinute` tracks new observed tokens in a trailing five-minute window. It divides by elapsed minutes since the oldest remaining observation with a one-minute minimum. A fresh process starts at zero. This is usage throughput, which can include cached input and batched writes.
+- `cost` is estimated USD. When present, `zeroCostTokens` counts tokens in records with a zero estimate. They may be free or missing a price. Check the relevant model rates before using costs in a budget. `--no-cost` omits both fields.
+- The totals feed excludes prompts, session identifiers, file paths, projects and model names. Diagnostic output goes to stderr. Review it separately before sharing.
+- The original [event feed](../docs/usage.md#stream-token-events) starts with a snapshot and can replay history. Use it for per-event details. Avoid summing that snapshot and the replay.
+
+## Watch more than one machine
+
+Run from the repository root with the source binary on `PATH`. If the binary is only in the build directory, set `TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"` in the local environment.
+
+```sh
+export TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"
+node examples/live.mjs --once --json claude codex
+node examples/live.mjs --web claude codex
+node examples/live.mjs claude codex gemini
+node examples/live.mjs --no-cost claude buildbox:codex
+```
+
+The first command after `export` prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
+
+Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. Relaunch the example to retry a disconnected host.
+
+With `--once`, an incomplete report exits with status 1, including when startup takes over 30 seconds. With `--json`, each update is one object. A pipe also selects JSON automatically. The output includes the host aliases you provided.
+
+### Open the live chart
+
+```sh
+node examples/live.mjs --web claude codex buildbox:codex
+```
+
+Open the URL printed in the terminal on the computer running Node. The [viewer](monitor.mjs) listens only on `127.0.0.1`, on a random port, with a random path. Keep the URL private. Anyone who can access that local URL can see the usage and device labels until you stop the process. Ctrl-C stops the server and the readers.
+
+The [page](monitor.html) receives server-sent events. It displays today's counters immediately and keeps up to five minutes of rate readings in the tab. Hover or use the arrow keys to inspect a reading. Choose a source to isolate one reader. Gaps mark incomplete combined readings. Refreshing the page clears the chart history. No usage database is needed.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="../assets/monitor-mobile.png">
+  <img src="../assets/monitor.png" width="100%" alt="A synthetic live run across five readers. Combined tokens, input, output, cache use and estimated cost appear above a rate history and a table of sources.">
+</picture>
+
+The screenshot uses synthetic histories for two machines and a local SSH stand-in. The rate is observed log activity, including cache reads and bursts of buffered records.
+
+## Test your integration
+
+```sh
+TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens" node --test examples/*.test.mjs
+python3 rust/bench/live-replay.py --turbotokens rust/target/release/turbotokens \
+  --samples 20 --output replay.json
+```
+
+These tests use generated data and temporary homes. The SSH test uses a local stand-in with its own home. The [accounting replay](../rust/bench/live-replay.md) checks the event stream against independently specified counts. For new log formats, start with the [adapter guide](../rust/adapters/README.md).

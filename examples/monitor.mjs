@@ -1,0 +1,54 @@
+// Optional local viewer for live.mjs. It follows reader updates, never polls
+// a database, and only retains the latest aggregate for a newly opened tab.
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+
+export async function startMonitor() {
+  const page = readFileSync(new URL("./monitor.html",import.meta.url));
+  const path = "/" + randomBytes(24).toString("hex") + "/";
+  const viewers = new Set();
+  let address, latest;
+  const server = createServer((req,res) => {
+    res.setHeader("Cache-Control","no-store");
+    res.setHeader("Referrer-Policy","no-referrer");
+    res.setHeader("X-Content-Type-Options","nosniff");
+    res.setHeader("Cross-Origin-Resource-Policy","same-origin");
+    res.setHeader("Content-Security-Policy","default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:");
+    if (req.method !== "GET" || req.headers.host !== address ||
+        (req.headers.origin && req.headers.origin !== "http://" + address) ||
+        (req.url !== path && req.url !== path + "events")) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.url === path) {
+      res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"}).end(page);
+      return;
+    }
+    res.writeHead(200,{"Content-Type":"text/event-stream; charset=utf-8"});
+    res.flushHeaders();
+    viewers.add(res);
+    res.on("close",()=>viewers.delete(res));
+    if (latest) res.write(latest);
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  address = "127.0.0.1:" + server.address().port;
+
+  return {
+    url:"http://" + address + path,
+    publish(report,at) {
+      latest = "data: " + JSON.stringify({at,report}) + "\n\n";
+      for (const tab of viewers) {
+        // A slow tab must not delay the collectors or queue an unbounded history.
+        if (!tab.writableNeedDrain) tab.write(latest);
+      }
+    },
+    close() {
+      for (const tab of viewers) tab.end();
+      server.close();
+      server.closeAllConnections();
+    }
+  };
+}

@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="380" viewBox="0 0 720 380">
+<title>Turbo Tokens by commits.sh. Sample daily report of 1,508,190 tokens across Claude Code and Codex.</title>
+
+<defs>
+
+<radialGradient id="aura">
+  <stop stop-color="#00775b"/><stop offset=".47" stop-color="#0a513d"/>
+  <stop offset=".69" stop-color="#06251f"/><stop offset="1" stop-color="#030807" stop-opacity="0"/>
+</radialGradient>
+<linearGradient id="rim" x1=".17" y1="0" x2=".85" y2="1">
+  <stop stop-color="#e0ffec"/><stop offset=".13" stop-color="#55ebaf"/>
+  <stop offset=".37" stop-color="#095c4f"/><stop offset=".57" stop-color="#102f2a"/>
+  <stop offset=".78" stop-color="#40efab"/><stop offset="1" stop-color="#edfff1"/>
+</linearGradient>
+<linearGradient id="metal" x1=".13" y1=".03" x2=".87" y2=".94">
+  <stop stop-color="#1c8a6a"/><stop offset=".14" stop-color="#86ffd1"/>
+  <stop offset=".24" stop-color="#dcffee"/><stop offset=".4" stop-color="#1ca273"/>
+  <stop offset=".56" stop-color="#087d5b"/><stop offset=".78" stop-color="#6dffc1"/>
+  <stop offset=".98" stop-color="#006349"/>
+</linearGradient>
+<linearGradient id="face" gradientUnits="userSpaceOnUse" x1="120" y1="0" x2="158" y2="69">
+  <stop stop-color="#fff"/><stop offset=".21" stop-color="#cecece"/>
+  <stop offset=".7" stop-color="#565656"/><stop offset="1" stop-color="#121212"/>
+</linearGradient>
+<radialGradient id="depth">
+  <stop offset=".22" stop-color="#001410"/><stop offset=".36" stop-color="#041813" stop-opacity=".08"/>
+  <stop offset=".62" stop-color="#0a4536" stop-opacity=".01"/>
+  <stop offset=".95" stop-color="#000c07" stop-opacity=".78"/>
+</radialGradient>
+<linearGradient id="ray">
+  <stop stop-color="#14d88b" stop-opacity="0"/><stop offset=".8" stop-color="#15f38d"/>
+  <stop offset="1" stop-color="#d8fff6"/>
+</linearGradient>
+
+<path id="fin" d="M44 -13 Q90 -65 181 4 Q180 15 176 30 Q110 -38 46 -7Z"
+  fill="url(#face)" stroke="#151515" stroke-width="1.2"/>
+<path id="edge" d="M44 -13 Q90 -65 181 4 L178 4 Q93 -60 44 -13" fill="#fff"/>
+
+<mask id="blades" maskUnits="userSpaceOnUse" x="-200" y="-200" width="400" height="400">
+<g class="rotor">
+<use xlink:href="#fin" transform="rotate(0)"/>
+<use xlink:href="#fin" transform="rotate(15)"/>
+<use xlink:href="#fin" transform="rotate(30)"/>
+<use xlink:href="#fin" transform="rotate(45)"/>
+<use xlink:href="#fin" transform="rotate(60)"/>
+<use xlink:href="#fin" transform="rotate(75)"/>
+<use xlink:href="#fin" transform="rotate(90)"/>
+<use xlink:href="#fin" transform="rotate(105)"/>
+<use xlink:href="#fin" transform="rotate(120)"/>
+<use xlink:href="#fin" transform="rotate(135)"/>
+<use xlink:href="#fin" transform="rotate(150)"/>
+<use xlink:href="#fin" transform="rotate(165)"/>
+<use xlink:href="#fin" transform="rotate(180)"/>
+<use xlink:href="#fin" transform="rotate(195)"/>
+<use xlink:href="#fin" transform="rotate(210)"/>
+<use xlink:href="#fin" transform="rotate(225)"/>
+<use xlink:href="#fin" transform="rotate(240)"/>
+<use xlink:href="#fin" transform="rotate(255)"/>
+<use xlink:href="#fin" transform="rotate(270)"/>
+<use xlink:href="#fin" transform="rotate(285)"/>
+<use xlink:href="#fin" transform="rotate(300)"/>
+<use xlink:href="#fin" transform="rotate(315)"/>
+<use xlink:href="#fin" transform="rotate(330)"/>
+<use xlink:href="#fin" transform="rotate(345)"/>
+<use xlink:href="#edge" transform="rotate(0)"/>
+<use xlink:href="#edge" transform="rotate(15)"/>
+<use xlink:href="#edge" transform="rotate(30)"/>
+<use xlink:href="#edge" transform="rotate(45)"/>
+<use xlink:href="#edge" transform="rotate(60)"/>
+<use xlink:href="#edge" transform="rotate(75)"/>
+<use xlink:href="#edge" transform="rotate(90)"/>
+<use xlink:href="#edge" transform="rotate(105)"/>
+<use xlink:href="#edge" transform="rotate(120)"/>
+<use xlink:href="#edge" transform="rotate(135)"/>
+<use xlink:href="#edge" transform="rotate(150)"/>
+<use xlink:href="#edge" transform="rotate(165)"/>
+<use xlink:href="#edge" transform="rotate(180)"/>
+<use xlink:href="#edge" transform="rotate(195)"/>
+<use xlink:href="#edge" transform="rotate(210)"/>
+<use xlink:href="#edge" transform="rotate(225)"/>
+<use xlink:href="#edge" transform="rotate(240)"/>
+<use xlink:href="#edge" transform="rotate(255)"/>
+<use xlink:href="#edge" transform="rotate(270)"/>
+<use xlink:href="#edge" transform="rotate(285)"/>
+<use xlink:href="#edge" transform="rotate(300)"/>
+<use xlink:href="#edge" transform="rotate(315)"/>
+<use xlink:href="#edge" transform="rotate(330)"/>
+<use xlink:href="#edge" transform="rotate(345)"/>
+</g>
+</mask>
+<linearGradient id="ink"><stop offset=".38" stop-color="#000"/><stop offset=".68" stop-color="#fff"/></linearGradient>
+<mask id="fade" maskUnits="userSpaceOnUse" x="0" y="0" width="720" height="380">
+<rect width="720" height="380" fill="url(#ink)"/>
+</mask>
+<clipPath id="window"><rect x="-33" y="-4" width="225" height="40"/></clipPath>
+</defs>
+<rect width="720" height="380" fill="#030807"/>
+<g mask="url(#fade)">
+<path d="M80 353h332v1h-332Z" fill="url(#ray)" opacity="0.18"/>
+<rect class="trail" x="230" y="353" width="166" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.00s"/>
+<path d="M230 340h213v1h-213Z" fill="url(#ray)" opacity="0.05"/>
+<rect class="trail" x="380" y="340" width="106" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.06s"/>
+<path d="M356 394h78v1h-78Z" fill="url(#ray)" opacity="0.16"/>
+<rect class="trail" x="506" y="394" width="39" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.12s"/>
+<path d="M154 454h279v1h-279Z" fill="url(#ray)" opacity="0.16"/>
+<rect class="trail" x="304" y="454" width="139" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.18s"/>
+<path d="M178 229h270v1h-270Z" fill="url(#ray)" opacity="0.06"/>
+<rect class="trail" x="328" y="229" width="135" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.24s"/>
+<path d="M281 305h165v1h-165Z" fill="url(#ray)" opacity="0.09"/>
+<rect class="trail" x="431" y="305" width="82" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.30s"/>
+<path d="M246 233h128v1h-128Z" fill="url(#ray)" opacity="0.08"/>
+<rect class="trail" x="396" y="233" width="64" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.36s"/>
+<path d="M295 440h106v1h-106Z" fill="url(#ray)" opacity="0.13"/>
+<rect class="trail" x="445" y="440" width="53" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.42s"/>
+<path d="M75 407h372v1h-372Z" fill="url(#ray)" opacity="0.16"/>
+<rect class="trail" x="225" y="407" width="186" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.48s"/>
+<path d="M226 419h237v1h-237Z" fill="url(#ray)" opacity="0.09"/>
+<rect class="trail" x="376" y="419" width="118" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.54s"/>
+<path d="M278 379h91v1h-91Z" fill="url(#ray)" opacity="0.04"/>
+<rect class="trail" x="428" y="379" width="45" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.60s"/>
+<path d="M109 200h309v1h-309Z" fill="url(#ray)" opacity="0.17"/>
+<rect class="trail" x="259" y="200" width="154" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.66s"/>
+<path d="M264 307h187v1h-187Z" fill="url(#ray)" opacity="0.18"/>
+<rect class="trail" x="414" y="307" width="93" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.72s"/>
+<path d="M85 227h334v1h-334Z" fill="url(#ray)" opacity="0.08"/>
+<rect class="trail" x="235" y="227" width="167" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.78s"/>
+<path d="M235 264h206v1h-206Z" fill="url(#ray)" opacity="0.07"/>
+<rect class="trail" x="385" y="264" width="103" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.84s"/>
+<path d="M199 361h222v1h-222Z" fill="url(#ray)" opacity="0.06"/>
+<rect class="trail" x="349" y="361" width="111" height="2" fill="url(#ray)" opacity="0" style="animation-delay:0.90s"/>
+<path d="M279 337h113v1h-113Z" fill="url(#ray)" opacity="0.09"/>
+<path d="M279 376h90v1h-90Z" fill="url(#ray)" opacity="0.04"/>
+<path d="M201 225h204v1h-204Z" fill="url(#ray)" opacity="0.15"/>
+<path d="M209 236h223v1h-223Z" fill="url(#ray)" opacity="0.15"/>
+<path d="M150 268h313v1h-313Z" fill="url(#ray)" opacity="0.10"/>
+<path d="M-6 398h367v1h-367Z" fill="url(#ray)" opacity="0.06"/>
+<path d="M253 254h193v1h-193Z" fill="url(#ray)" opacity="0.18"/>
+<path d="M307 354h90v1h-90Z" fill="url(#ray)" opacity="0.16"/>
+<path d="M136 359h226v1h-226Z" fill="url(#ray)" opacity="0.04"/>
+<path d="M175 357h279v1h-279Z" fill="url(#ray)" opacity="0.17"/>
+<path d="M133 236h271v1h-271Z" fill="url(#ray)" opacity="0.12"/>
+<path d="M41 321h343v1h-343Z" fill="url(#ray)" opacity="0.07"/>
+<path d="M192 281h200v1h-200Z" fill="url(#ray)" opacity="0.16"/>
+<path d="M283 447h90v1h-90Z" fill="url(#ray)" opacity="0.13"/>
+<path d="M123 406h314v1h-314Z" fill="url(#ray)" opacity="0.11"/>
+<path d="M164 433h292v1h-292Z" fill="url(#ray)" opacity="0.15"/>
+<path d="M222 360h182v1h-182Z" fill="url(#ray)" opacity="0.16"/>
+<path d="M138 212h251v1h-251Z" fill="url(#ray)" opacity="0.18"/>
+<path d="M33 414h360v1h-360Z" fill="url(#ray)" opacity="0.04"/>
+<path d="M158 284h233v1h-233Z" fill="url(#ray)" opacity="0.18"/>
+<path d="M87 358h349v1h-349Z" fill="url(#ray)" opacity="0.09"/>
+<path d="M254 420h173v1h-173Z" fill="url(#ray)" opacity="0.09"/>
+<path d="M87 252h367v1h-367Z" fill="url(#ray)" opacity="0.12"/>
+<path d="M229 289h163v1h-163Z" fill="url(#ray)" opacity="0.10"/>
+<path d="M108 268h293v1h-293Z" fill="url(#ray)" opacity="0.12"/>
+<path d="M100 204h308v1h-308Z" fill="url(#ray)" opacity="0.08"/>
+<path d="M305 437h159v1h-159Z" fill="url(#ray)" opacity="0.09"/>
+<path d="M205 224h233v1h-233Z" fill="url(#ray)" opacity="0.08"/>
+<path d="M50 205h330v1h-330Z" fill="url(#ray)" opacity="0.04"/>
+<path d="M69 352h306v1h-306Z" fill="url(#ray)" opacity="0.13"/>
+<path d="M251 211h115v1h-115Z" fill="url(#ray)" opacity="0.11"/>
+<path d="M204 213h178v1h-178Z" fill="url(#ray)" opacity="0.17"/>
+</g>
+<g transform="translate(610 331) scale(0.8) skewX(-12) scale(.93 1)">
+<circle r="365" fill="url(#aura)" class="flash"/>
+<g fill="none" stroke="#39876b">
+<circle r="278" stroke-width=".65" opacity=".52"/>
+<circle r="253" stroke-dasharray="1 12.247" stroke-width="7" opacity=".57"/>
+<circle r="236" stroke-width=".65"/>
+<circle r="217" stroke-width="18" stroke-dasharray="1.7 5.4" opacity=".54"/>
+<circle r="217" stroke-width="18" stroke-dasharray="3 167.43" stroke="#a0ffd2"/>
+<circle r="201" stroke-width="1" stroke="#44bc91"/>
+</g>
+<circle r="188" fill="#020a08" stroke="url(#rim)" stroke-width="6"/>
+<circle r="196" class="ring" fill="none" stroke="#64ffc0" stroke-width="4" stroke-dasharray="1232"
+  transform="rotate(150)" opacity="0"/>
+<g mask="url(#blades)">
+<circle r="183" fill="url(#metal)"/>
+<circle r="183" fill="url(#depth)"/>
+</g>
+<g stroke="url(#rim)" fill="none">
+<circle r="182" stroke-width="2"/><circle r="175" stroke-width=".8"/>
+<circle r="53" stroke-width="1.6"/><circle r="47" stroke-width="2" fill="#061914"/>
+<circle r="39" stroke-width=".8" opacity=".7"/>
+</g>
+<path d="M-25 -16H-12L3 0L-12 16H-25L-10 0ZM-4 -16H9L24 0L9 16H-4L11 0Z" fill="#91ffd0"/>
+</g>
+
+<g transform="translate(36 42) skewX(-16)" fill="#64ffb3">
+<path d="M0 0H11V20H0Z" opacity=".32"/><path d="M16 0H27V20H16Z" opacity=".66"/><path d="M32 0H43V20H32Z"/>
+</g>
+<g transform="translate(0 0)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" fill="#b1c8c0">
+<text x="94" y="61" font-size="26" font-weight="600">commits<tspan fill="#70ffbb">.sh</tspan></text>
+<g transform="translate(32 87) scale(0.88051) translate(16) skewX(-12)" fill-rule="evenodd">
+<path fill="#f5fcf9" transform="translate(0)" d="M7 5H29V20H46V37H29V58Q29 63 34 63H45V80H25Q7 80 7 63V37H0V20H7Z"/>
+<path fill="#f5fcf9" transform="translate(49)" d="M2 20H24V56Q24 63 31 63H34Q41 63 41 55V20H63V80H42V73Q37 81 22 81Q2 81 2 61Z"/>
+<path fill="#f5fcf9" transform="translate(116)" d="M2 20H23V29Q27 19 39 19H45V40H34Q24 40 24 51V80H2Z"/>
+<path fill="#f5fcf9" transform="translate(163)" d="M2 0H24V26Q30 19 42 19Q66 19 66 46V54Q66 81 41 81Q29 81 23 74V80H2ZM24 46V55Q24 64 33 64H35Q44 64 44 54V46Q44 36 35 36H33Q24 36 24 46Z"/>
+<path fill="#f5fcf9" transform="translate(233)" d="M1 47Q1 19 31 19H37Q67 19 67 47V53Q67 81 37 81H31Q1 81 1 53ZM24 46V54Q24 64 33 64H35Q44 64 44 54V46Q44 36 35 36H33Q24 36 24 46Z"/>
+<path fill="#70ffbb" transform="translate(303)" d="M7 5H29V20H46V37H29V58Q29 63 34 63H45V80H25Q7 80 7 63V37H0V20H7Z"/>
+<path fill="#70ffbb" transform="translate(352)" d="M1 47Q1 19 31 19H37Q67 19 67 47V53Q67 81 37 81H31Q1 81 1 53ZM24 46V54Q24 64 33 64H35Q44 64 44 54V46Q44 36 35 36H33Q24 36 24 46Z"/>
+<path fill="#70ffbb" transform="translate(422)" d="M2 0H24V41L39 20H65L43 47L66 80H40L28 61L24 66V80H2Z"/>
+<path fill="#70ffbb" transform="translate(489)" d="M65 55H23Q23 65 34 65Q41 65 43 61H64Q61 81 34 81Q1 81 1 53V47Q1 19 33 19Q65 19 65 47ZM23 43H43Q43 34 33 34Q23 34 23 43Z"/>
+<path fill="#70ffbb" transform="translate(557)" d="M2 20H23V27Q29 19 43 19Q63 19 63 39V80H41V44Q41 37 34 37H31Q24 37 24 45V80H2Z"/>
+<path fill="#70ffbb" transform="translate(624)" d="M59 39H38Q38 33 30 33Q23 33 23 37Q23 40 30 41L42 43Q60 45 60 61Q60 81 30 81Q1 81 1 60H23Q23 67 31 67Q39 67 39 63Q39 60 31 59L19 57Q2 54 2 39Q2 19 30 19Q59 19 59 39Z"/>
+</g>
+<g transform="translate(43 239) scale(1.75)" fill="#d9ffec" font-weight="600" font-size="33" text-anchor="end" clip-path="url(#window)">
+<g class="roll"><text x="170" y="27">1,508,190</text></g></g>
+<text x="38" y="333" font-size="22" letter-spacing="2">TOKENS · SAMPLE</text>
+</g>
+</svg>

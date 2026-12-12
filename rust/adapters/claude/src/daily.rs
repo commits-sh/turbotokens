@@ -134,6 +134,40 @@ pub(super) fn load_daily_summaries_inner(
     Ok(summaries)
 }
 
+/// Both period reports bucket the same unfiltered days. Their original
+/// full-entry parser differs from the daily fast path for agent-progress
+/// wrappers, so the two caches must never share an entry.
+pub(super) fn load_period_days(
+    shared: &SharedArgs,
+    files: &[PathBuf],
+) -> Result<Vec<UsageSummary>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    const KIND: &str = "claude-periods";
+    let tz = parse_tz(shared.timezone.as_deref()).unwrap_or_else(JiffTimeZone::system);
+    let key = daily_report_key(shared, files, None, false, &tz);
+    if let Some(key) = key
+        && let Some(days) =
+            cache::read_report_blob(KIND, key).and_then(|bytes| decode_summaries(&bytes))
+    {
+        return Ok(days);
+    }
+
+    let entries = super::load_entries_from_files(shared, None, files)?;
+    let days = crate::summarize_by_key(
+        &entries,
+        |entry| entry.date.clone(),
+        |date| (date.to_string(), None),
+    )?;
+    if let Some(key) = key
+        && daily_report_key(shared, files, None, false, &tz) == Some(key)
+    {
+        cache::write_report_blob(KIND, key, &encode_summaries(&days));
+    }
+    Ok(days)
+}
+
 /// Folds everything that can change the daily report into one hash. Returns
 /// `None` when the report may depend on network-fetched pricing (online
 /// mode), which a cached report cannot track.
@@ -675,21 +709,6 @@ pub(super) fn scan_daily_line(
         is_sidechain: data.is_sidechain,
         advisors,
     });
-}
-
-pub(super) fn finish_daily_raw_entry(
-    raw: &DailyRawEntry,
-    project: &Arc<str>,
-    tz: Option<&JiffTimeZone>,
-    mode: CostMode,
-    pricing: Option<&PricingMap>,
-    out: &mut Vec<DailyLoadedEntry>,
-) {
-    // Watch/live paths handle a handful of entries per poll, so the clone is
-    // irrelevant there; the bulk report path consumes the raw entries and
-    // moves their strings into the loaded entries instead.
-    let mut interner = DateInterner::new();
-    finish_daily_raw_entry_owned(raw.clone(), project, tz, mode, pricing, &mut interner, out);
 }
 
 #[allow(clippy::too_many_arguments)]

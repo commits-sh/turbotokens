@@ -6,16 +6,26 @@ Deterministic (seed 42). Lines are cache-read-heavy like real Claude Code
 logs: ~31.5K recorded tokens per ~2.3 KB line. Timestamps spread over 30 days
 across 3 projects x 2 sessions.
 """
-import json, random, sys, os
+import argparse
+import json, random, os
 from datetime import datetime, timezone
 
-out_dir, billions = sys.argv[1], float(sys.argv[2])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("out_dir")
+parser.add_argument("billions", type=float)
+parser.add_argument("--models", nargs="+", help="Rotate these model IDs in order")
+parser.add_argument("--day", help="Put every event on this UTC date (YYYY-MM-DD) for live replay")
+args = parser.parse_args()
+out_dir, billions = args.out_dir, args.billions
 target = int(billions * 1_000_000_000)
 rng = random.Random(42)
 
-MODELS = ["claude-opus-5", "claude-fable-5", "claude-opus-4-8"]
+# Preserve historical comparisons when no explicit model IDs are supplied.
+MODELS = args.models or ["claude-opus-5", "claude-fable-5", "claude-opus-4-8"]
 PROJECTS = ["webapp", "api", "infra"]
 DAY = 86400_000  # ms
+start = (datetime.strptime(args.day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+         if args.day else None)
 
 # realistic fat transcripts: ~2 KB of message content per line, like real
 # Claude Code logs (prompts/tool results make real logs ~1-2 tokens/byte,
@@ -41,6 +51,8 @@ files = [
 total = 0
 i = 0
 base_ms = 1_780_000_000_000  # fixed epoch, ~2026-06
+if start:
+    base_ms = int(start.timestamp() * 1000)
 while total < target:
     f = files[i % len(files)]
     inp = rng.randint(200, 600)
@@ -48,7 +60,7 @@ while total < target:
     cc = rng.randint(500, 1500)
     cr = rng.randint(20_000, 40_000)
     total += inp + outp + cc + cr
-    ts = base_ms + (i * 97_000) % (30 * DAY)
+    ts = base_ms + (i * 97_000) % (DAY if start else 30 * DAY)
     iso = datetime.fromtimestamp(ts / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     line = {
         "timestamp": iso,

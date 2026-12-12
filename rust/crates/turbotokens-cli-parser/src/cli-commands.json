@@ -69,6 +69,10 @@
 				"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report"
 			},
 			{
+				"name": "dashboard",
+				"description": "Explore token usage and estimated cost in a local HTML file"
+			},
+			{
 				"name": "heatmap",
 				"description": "Show a GitHub-style token usage heatmap for the last year"
 			},
@@ -203,7 +207,7 @@
 		},
 		{
 			"path": ["stream"],
-			"description": "Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON. Each line is one usage event. This is `turbotokens live --json`.",
+			"description": "Stream a snapshot and usage events as newline-delimited JSON. Use --totals for current totals without replaying history.",
 			"usage": "turbotokens stream <OPTIONS>",
 			"options": "claude_live_options"
 		},
@@ -230,6 +234,12 @@
 			"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report",
 			"usage": "turbotokens import <FILE> <OPTIONS>",
 			"options": "import_options"
+		},
+		{
+			"path": ["dashboard"],
+			"description": "Write a self-contained HTML report using offline pricing. Open the file in your browser. Existing files are never overwritten.",
+			"usage": "turbotokens dashboard [--out report.html] [--last 30] [--demo]",
+			"options": "dashboard_options"
 		},
 		{
 			"path": ["heatmap"],

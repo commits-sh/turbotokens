@@ -33,6 +33,7 @@ pub enum Command {
     OpenClaw(AgentCommandArgs),
     Limits(LimitsArgs),
     Import(ImportArgs),
+    Dashboard(DashboardArgs),
     Heatmap(HeatmapArgs),
     Wrapped(WrappedArgs),
     ZCode(AgentCommandArgs),
@@ -115,6 +116,7 @@ pub struct BlocksArgs {
 #[derive(Clone)]
 pub struct LiveArgs {
     pub shared: SharedArgs,
+    pub totals: bool,
     pub interval_ms: u64,
     pub alert_cost: Option<f64>,
     pub alert_tokens: Option<u64>,
@@ -182,6 +184,13 @@ pub enum LimitsScope {
 pub struct ImportArgs {
     pub shared: SharedArgs,
     pub file: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct DashboardArgs {
+    pub shared: SharedArgs,
+    pub out: PathBuf,
+    pub demo: bool,
 }
 
 #[derive(Clone)]

@@ -132,7 +132,10 @@ def compile_commits(repo, root):
     target = root / "commits-reader"
     target.mkdir()
     hashes = {}
-    for name in SOURCES:
+    sources = list(SOURCES)
+    if "ModelCanonicalizer." in (source / "UsageCostEstimator.swift").read_text():
+        sources.append("ModelCanonicalizer.swift")
+    for name in sources:
         text = (source / name).read_text()
         if name == "CodexAccount.swift":
             # The path-discovery declarations precede unrelated quota/account
@@ -169,7 +172,7 @@ def claude(stamp, identity, vector):
     i, o, w, r = vector
     return {"type": "assistant", "timestamp": stamp, "sessionId": "replay-claude",
             "requestId": "req-" + identity, "message": {
-                "id": identity, "role": "assistant", "model": "claude-sonnet-4-5",
+                "id": identity, "role": "assistant", "model": "claude-opus-5-5",
                 "usage": {"input_tokens": i, "output_tokens": o,
                           "cache_creation_input_tokens": w, "cache_read_input_tokens": r}}}
 
@@ -225,7 +228,7 @@ def scenarios(stamp, samples):
     meta = encode({"type": "session_meta", "timestamp": stamp,
                    "payload": {"id": "replay-codex", "timestamp": stamp, "cwd": "/synthetic/replay"}})
     meta += encode({"type": "turn_context", "timestamp": stamp,
-                    "payload": {"model": "gpt-5", "cwd": "/synthetic/replay"}})
+                    "payload": {"model": "gpt-6.3-astra", "cwd": "/synthetic/replay"}})
     first, growing, reset, final = (60, 20, 0, 40), (140, 35, 0, 60), (20, 5, 0, 10), (28, 8, 0, 12)
     last = encode(codex(stamp, final))
     yield "codex-cumulative", "codex", {cp: meta}, [

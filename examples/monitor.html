@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Live usage · Turbo Tokens</title>
+<style>
+:root {
+  color-scheme:dark;
+  --ink:#f2f5f5; --muted:#a5b3b1; --line:#27302f; --mint:#70ffbb; --amber:#ffd080;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+  background:#0a0e0f; color:var(--ink);
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { max-width:1112px; margin:auto; padding:0 clamp(16px,5vw,56px) 32px }
+header,footer,.row { display:flex; gap:14px; align-items:center; justify-content:space-between }
+header,footer { color:var(--muted); font-size:14px; padding:21px 0 }
+header,section { border-bottom:1px solid var(--line) }
+.brand { display:inline-flex; gap:9px; align-items:center; font-size:23px; font-weight:850; font-style:italic; line-height:1; letter-spacing:-1.2px; color:var(--ink) }
+.brand span span,.live { color:var(--mint) }
+.brand svg { width:25px; fill:var(--mint) }
+#status,td small { display:block; font-size:14px; font-weight:500 }
+#status::before,td small::before,i { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-right:7px; vertical-align:2px }
+.warn,#notice { color:var(--amber) }
+#notice { font-size:14px; margin:16px 0 0 }
+h1,h2,dl,dd { margin:0 }
+h1,dt,label { font-size:15px; color:var(--muted); font-weight:500 }
+h2 { font-size:20px; line-height:1.2; letter-spacing:-.4px }
+section { padding:26px 0 }
+summary,select,button { font:inherit; color:inherit; cursor:pointer }
+select { max-width:58%; text-overflow:ellipsis; background:#111718; border:1px solid #36403f; border-radius:8px; padding:7px 12px }
+:focus-visible { outline:2px solid var(--mint); outline-offset:4px }
+#cards { display:flex; align-items:baseline; flex-wrap:wrap; gap:14px 48px; padding:7px 0 22px }
+#total { margin-right:auto; font-size:clamp(36px,5.6vw,60px); font-weight:650; letter-spacing:-.045em; line-height:1.06; overflow-wrap:anywhere }
+#cards dd { font-size:28px; font-weight:600; letter-spacing:-1px }
+#cards dl { display:flex; flex-direction:column-reverse; gap:3px }
+#categories { display:flex; height:13px; border-radius:4px; overflow:hidden; gap:2px; background:#0a0e0f }
+#categories:empty { background:var(--line) }
+#breakdown { display:grid; gap:15px; grid-template-columns:repeat(4,1fr); margin-top:18px }
+i { border-radius:2px; width:10px; height:10px; vertical-align:0 }
+#breakdown dd { font-size:21px; font-weight:550; letter-spacing:-.3px; overflow-wrap:anywhere }
+#peak,figcaption,th { color:var(--muted); font-size:13px; font-weight:500 }
+figure { position:relative; margin:20px 0 0; touch-action:pan-y }
+figure[tabindex] { cursor:crosshair }
+#cursor { position:absolute; top:0; bottom:29px; width:1px; background:#e8fffcb8; pointer-events:none }
+#curve { width:100%; height:155px; display:block; overflow:visible }
+#grid { stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke }
+#trace { stroke:var(--mint); stroke-width:2.5; stroke-linejoin:round; vector-effect:non-scaling-stroke; fill:none }
+#tip { position:absolute; inset:1px 0 24px; display:grid; place-items:center; text-align:center; color:var(--muted); background:#0a0e0fa6 }
+figcaption { padding-top:10px }
+table { border-collapse:collapse; width:100%; margin-top:14px; text-align:right; table-layout:fixed }
+th,td { padding:14px 0 14px 10px; overflow-wrap:anywhere; vertical-align:middle }
+th:first-child,td:first-child { text-align:left; padding-left:0; width:31% }
+td { border-top:1px solid var(--line); font-weight:550 }
+td small { font-size:12px; color:var(--muted); text-transform:capitalize }
+td small.live { color:var(--mint) }
+#rows tr:last-child td { padding-bottom:0 }
+button { max-width:100%; padding:4px 0; border:0; text-align:left; background:none; overflow-wrap:anywhere; font-weight:600 }
+button:hover,button[aria-pressed="true"] { color:var(--mint); text-decoration:underline; text-underline-offset:4px }
+footer { flex-wrap:wrap; font-size:13px }
+@media(max-width:680px) {
+  header { padding:18px 0 }
+  .brand { font-size:20px }
+  header .row { gap:9px }
+  #stamp { display:none }
+  section { padding:20px 0 }
+  #cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px 8px; padding:4px 0 17px }
+  #total { grid-column:1/-1; font-size:clamp(32px,10vw,48px) }
+  #cards dd { font-size:23px; overflow-wrap:anywhere }
+  #cards dl { flex-direction:column; gap:0 }
+  #breakdown { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+  h1,dt { font-size:14px }
+  #breakdown dd { font-size:18px }
+  #curve { height:115px }
+  th,td { font-size:12px; padding:12px 0 12px 4px }
+  th:first-child,td:first-child { width:33% }
+  td:nth-child(2) { font-weight:650 }
+  th:last-child,td:last-child { width:18% }
+  .row { gap:7px }
+  h2 { font-size:18px }
+  footer { gap:6px }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" viewBox="0 0 31 22"><path d="M6 1H13L7 21H0Z" opacity=".38"/><path d="M15 1H22L16 21H9Z" opacity=".68"/><path d="M24 1H31L25 21H18Z"/></svg><span>turbo<span>tokens</span></span></div>
+  <div class="row"><span id="stamp"></span><span id="status" role="status">Connecting</span></div>
+</header>
+<main>
+  <section>
+    <div class="row">
+      <h1>Tokens today · UTC</h1>
+      <select id="focus" aria-label="Inspect a source"><option value="">All sources</option></select>
+    </div>
+    <div id="cards">
+      <div id="total">—</div>
+      <dl><dt>Tokens / min</dt><dd id="rate">—</dd></dl>
+      <dl id="cost-card"><dt>Est. cost</dt><dd id="cost">—</dd></dl>
+    </div>
+    <div id="categories" aria-hidden="true"></div>
+    <dl id="breakdown"></dl>
+    <p id="notice" role="status" hidden></p>
+  </section>
+  <section>
+    <div class="row"><h2>Token rate</h2><span id="peak"></span></div>
+    <figure id="plot" aria-label="Observed tokens per minute">
+      <svg id="curve" aria-hidden="true" viewBox="0 0 1000 160" preserveAspectRatio="none">
+        <defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#70ffbb" stop-opacity=".24"/><stop offset="1" stop-color="#70ffbb" stop-opacity=".01"/></linearGradient></defs>
+        <path id="grid" d="M0 0H1000 M0 80H1000 M0 160H1000"/>
+        <path id="area" fill="url(#fade)"/><path id="trace"/>
+      </svg>
+      <div id="tip">Waiting for the first reading</div>
+      <div id="cursor" hidden></div>
+      <figcaption class="row"><span id="start"></span><span id="end"></span></figcaption>
+    </figure>
+  </section>
+  <section>
+    <div class="row"><h2>Sources</h2><span id="date"></span></div>
+    <table aria-label="All monitored sources">
+      <thead><tr><th>Device / agent</th><th>Tokens</th><th>Tok/min</th><th id="cost-head">Est. cost</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+</main>
+<footer><span>Local monitor · Last five minutes of observed rates</span><span id="update"></span></footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const number = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
+const usd = item => item.cost == null || item.zeroCostTokens === item.totalTokens ? "—" :
+  (item.cost > 0 && item.cost < .01 ? "<$0.01" : "$" + item.cost.toFixed(2)) + (item.zeroCostTokens ? "*" : "");
+const clock = ms => new Date(ms).toISOString().slice(11,19);
+const fields = [
+  ["inputTokens","Input","#8eacfa"],["cacheCreationTokens","Cache writes","#edbc77"],
+  ["cacheReadTokens","Cache reads","#8aebbc"],["outputTokens","Output","#c7a2fa"]
+];
+let readings = [], current, expiry, feed, requestedFrame, disconnected = false;
+let samples = [], inspectAt = null;
+const focus = $("focus");
+const selected = r => focus.value ? r.sources.find(s=>s.id === focus.value) : r;
+function element(name,value) {
+  const el = document.createElement(name);
+  if (value != null) el.textContent = value;
+  return el;
+}
+const plot = $("plot");
+function inspect(at) {
+  if (!samples.length) return;
+  const first = samples[0][0], last = samples.at(-1)[0];
+  inspectAt = at == null || at < first || at > last ? null : at;
+  // The step chart holds each reading until replaced.
+  const index = samples.findLastIndex(([time])=>time <= (inspectAt ?? last));
+  const [time,rate] = samples[index];
+  const label = clock(time) + " · " + (rate == null ? "Partial" : number(rate) + " tok/min");
+  $("cursor").hidden = inspectAt == null;
+  $("cursor").style.left = (time-first)*100/Math.max(last-first,1) + "%";
+  $("peak").textContent = inspectAt == null ? plot.dataset.peak : label;
+  plot.setAttribute("aria-valuenow",index);
+  plot.setAttribute("aria-valuetext",label);
+}
+plot.onpointermove = plot.onpointerdown = e=>{
+  if (plot.tabIndex !== 0) return;
+  const bounds = plot.getBoundingClientRect();
+  const fraction = Math.min(1,Math.max(0,(e.clientX-bounds.left)/bounds.width));
+  inspect(samples[0][0]+fraction*(samples.at(-1)[0]-samples[0][0]));
+};
+plot.onpointerleave = plot.onblur = ()=>inspect(null);
+plot.onkeydown = e=>{
+  const last = samples.length-1;
+  const index = Number(plot.getAttribute("aria-valuenow"));
+  const next = {Home:0,End:last,ArrowLeft:index-1,ArrowRight:index+1,ArrowDown:index-1,ArrowUp:index+1};
+  if (e.key === "Escape") inspect(null);
+  if (!Object.hasOwn(next,e.key)) return;
+  e.preventDefault();
+  inspect(samples[Math.max(0,Math.min(last,next[e.key]))][0]);
+};
+function drawRate() {
+  samples = readings.map(({at,report:r})=>[at, !focus.value && !r.complete ? null : selected(r)?.tokensPerMinute]);
+  const high = Math.max(0,...samples.map(p=>p[1] ?? 0));
+  const first = samples[0][0], last = samples.at(-1)[0];
+  const span = Math.max(1,last-first);
+  let trace = "", area = "", prev;
+  for (const [at,rate] of samples) {
+    const x = Math.round((at-first)*1000/span);
+    if (rate == null) { prev = null; continue; }
+    const y = 160 - Math.round(152*rate/(high || 1));
+    if (prev) {
+      trace += "M"+prev.x+" "+prev.y+"H"+x+"V"+y;
+      area += "M"+prev.x+" 160V"+prev.y+"H"+x+"V160Z";
+    }
+    prev = {x,y};
+  }
+  $("area").setAttribute("d",area);
+  $("trace").setAttribute("d",trace);
+  plot.dataset.peak = high ? "Peak " + number(high) + " tok/min" : "";
+  plot.setAttribute("role","slider");
+  plot.setAttribute("aria-valuemin",0);
+  plot.setAttribute("aria-valuemax",samples.length-1);
+  plot.tabIndex = trace && high ? 0 : -1;
+  inspect(inspectAt);
+  $("start").textContent = clock(first);
+  $("end").textContent = clock(last) + " UTC";
+  $("tip").hidden = !!(trace && high);
+  $("tip").textContent = disconnected ? "Connection lost" : !prev ? "Waiting for fresh readings" :
+    high ? "Collecting rate history" : "Waiting for new usage";
+}
+function draw() {
+  if (!current) return;
+  const {report:r,at} = current;
+  const row = selected(r);
+  const count = r.sources.filter(s=>s.status === "live").length;
+  const status = disconnected ? "Disconnected" : count + " of " + r.sources.length + " live";
+  if ($("status").textContent !== status) $("status").textContent = status;
+  $("status").className = r.complete && !disconnected ? "live" : "warn";
+  $("stamp").textContent = clock(at) + " UTC";
+  $("date").textContent = r.date;
+  $("update").textContent = "Last reading " + clock(at) + " UTC";
+  $("total").textContent = number(row.totalTokens);
+  $("rate").textContent = disconnected ? "—" : number(row.tokensPerMinute);
+  $("cost-card").hidden = row.cost == null;
+  $("cost").textContent = usd(row);
+  const notes = [];
+  if (disconnected) notes.push("Connection lost. Last known counts are frozen. Reopen the terminal link to reconnect.");
+  else if (focus.value ? row.status !== "live" : !r.complete)
+    notes.push("Partial data. Totals retain today’s last readings. Only live sources contribute to the rate.");
+  if (row.zeroCostTokens) notes.push("* " + number(row.zeroCostTokens) + " tokens are free or missing a price. Estimates may be low.");
+  $("notice").hidden = !notes.length;
+  if ($("notice").textContent !== notes.join(" ")) $("notice").textContent = notes.join(" ");
+  $("categories").replaceChildren();
+  $("breakdown").replaceChildren();
+  for (const [key,label,color] of fields) {
+    const segment = element("span");
+    segment.style.background = color;
+    segment.style.flex = String(row[key] || 0);
+    if (row[key]) $("categories").append(segment);
+    const name = element("dt",label);
+    const swatch = element("i");
+    swatch.style.background = color;
+    name.prepend(swatch);
+    const group = element("div");
+    group.append(name,element("dd",number(row[key])));
+    $("breakdown").append(group);
+  }
+  const prices = r.sources.some(s=>s.cost != null);
+  $("cost-head").hidden = !prices;
+  r.sources.forEach((s,i)=>{
+    const tr = $("rows").rows[i];
+    const badge = tr.querySelector("small");
+    badge.textContent = disconnected ? "offline" : s.status;
+    badge.className = badge.textContent;
+    tr.querySelector("button").setAttribute("aria-pressed",String(s.id === focus.value));
+    tr.cells[1].textContent = number(s.totalTokens);
+    tr.cells[2].textContent = disconnected ? "—" : number(s.tokensPerMinute);
+    tr.cells[3].hidden = !prices;
+    tr.cells[3].textContent = usd(s);
+  });
+  drawRate();
+}
+function initialize(sources) {
+  for (const {id} of sources) {
+    const label = id.split(":").join(" / ");
+    focus.add(new Option(label,id));
+    const tr = $("rows").insertRow();
+    const button = element("button",label);
+    button.onclick = ()=>{ focus.value = focus.value === id ? "" : id; inspectAt = null; draw(); };
+    tr.insertCell().append(button,element("small"));
+    for (let i=0; i<3; i++) tr.insertCell();
+  }
+}
+function lost() {
+  feed?.close();
+  clearTimeout(expiry);
+  disconnected = true;
+  if (current) draw();
+  else $("status").textContent = "Disconnected";
+}
+function connect() {
+  feed = new EventSource("events");
+  feed.onmessage = e=>{
+    const next = JSON.parse(e.data);
+    if (!current) initialize(next.report.sources);
+    if (current?.report.date !== next.report.date || next.at < current.at) readings = [];
+    current = next;
+    disconnected = false;
+    // Retain at most one reading per second in the chart. The counters use every update.
+    if (readings.length && Math.floor(readings.at(-1).at/1000) === Math.floor(next.at/1000)) readings.pop();
+    readings.push(next);
+    while (readings[0].at < next.at-300000) readings.shift();
+    clearTimeout(expiry);
+    expiry = setTimeout(lost,Math.max(0,next.at + 90000 - Date.now()));
+    if (!document.hidden && requestedFrame == null)
+      requestedFrame = requestAnimationFrame(()=>{requestedFrame = null; draw();});
+  };
+  feed.onerror = lost;
+}
+focus.onchange = ()=>{ inspectAt = null; draw(); };
+document.addEventListener("visibilitychange",()=>{ if (!document.hidden) draw(); });
+window.addEventListener("pagehide",()=>{ feed?.close(); clearTimeout(expiry); });
+window.addEventListener("pageshow",e=>{ if (e.persisted) connect(); });
+if (location.protocol === "http:" && location.hostname === "127.0.0.1") connect();
+else {
+  $("status").textContent = "Offline";
+  $("tip").textContent = "Run node examples/live.mjs --web claude codex and open its local URL.";
+}
+</script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native monthly JSON reports on identical synthetic Claude logs.
+"""Compare native daily or monthly JSON reports on identical synthetic Claude logs.
 
 All tools get a warm-up before interleaved measurements. No package manager
 or network pricing warm-up is included. Checks all four token categories on
@@ -27,10 +27,30 @@ def counters(tool, output):
             ('inputTokens', 'outputTokens', 'cacheCreationTokens', 'cacheReadTokens')]
 
 
+def fixture_counters(data):
+    # Check each column against the original synthetic records as well as
+    # the generator's total. No tool gets to define the expected answer.
+    keys = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
+    counts = [0] * len(keys)
+    for path in data.rglob('*.jsonl'):
+        with path.open() as lines:
+            for line in lines:
+                usage = json.loads(line)['message']['usage']
+                for index, key in enumerate(keys):
+                    counts[index] += usage[key]
+    if sum(counts) != int((data / 'TOTAL_TOKENS').read_text()):
+        raise RuntimeError('Generator total differs from original records')
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for tool in ('turbotokens', 'ccusage', 'tokscale'):
+    for tool in ('turbotokens', 'ccusage'):
         parser.add_argument('--' + tool, type=Path, required=True)
+    parser.add_argument('--baseline', type=Path, help='Second Turbo Tokens build with a separate cache')
+    parser.add_argument('--tokscale', type=Path, help='Required for the monthly comparison')
+    parser.add_argument('--tokscale-offline', action='store_true',
+                        help='Pass --offline to recent Tokscale releases')
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--sizes', nargs='+', type=int, default=[1, 5, 10, 25, 50])
@@ -39,7 +59,13 @@ def main():
     args = parser.parse_args()
     if args.runs < 3:
         parser.error('Use at least three runs')
-    names = ('turbotokens', 'ccusage', 'tokscale') if args.report == 'monthly' else ('turbotokens', 'ccusage')
+    if args.report == 'monthly' and not args.tokscale:
+        parser.error('--tokscale is required for monthly reports')
+    names = ['turbotokens', 'ccusage']
+    if args.baseline:
+        names.insert(0, 'baseline')
+    if args.report == 'monthly':
+        names.append('tokscale')
     binaries = {name: getattr(args, name).resolve() for name in names}
     tools = {name: {
         'version': subprocess.check_output([str(path), '--version'], text=True).strip(),
@@ -54,43 +80,48 @@ def main():
             home = root / str(size)
             home.mkdir()
             (home / '.claude').symlink_to(data, target_is_directory=True)
-            env = dict(os.environ, CLAUDE_CONFIG_DIR=str(data),
-                       TURBOTOKENS_CACHE_DIR=str(home / 'tt-cache'),
+            system = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'WINDIR', 'TMPDIR') if k in os.environ}
+            env = dict(system, HOME=str(home), USERPROFILE=str(home),
+                       XDG_CACHE_HOME=str(home / '.cache'), XDG_CONFIG_HOME=str(home / '.config'),
+                       DO_NOT_TRACK='1', CCUSAGE_TELEMETRY_DISABLED='1', TOKSCALE_TELEMETRY_DISABLED='1',
+                       CLAUDE_CONFIG_DIR=str(data),
                        TURBOTOKENS_CACHE='on',
-                       TOKSCALE_CONFIG_DIR=str(root / 'tokscale-config'),
+                       TOKSCALE_CONFIG_DIR=str(home / 'tokscale-config'),
                        TZ='UTC', NO_COLOR='1')
+            environments = {name: dict(env, TURBOTOKENS_CACHE_DIR=str(home / (name + '-cache')))
+                            for name in names}
             commands = {
                 name: [str(binaries[name]), 'claude', args.report, '--offline', '--json']
-                for name in ('turbotokens', 'ccusage')
+                for name in names if name != 'tokscale'
             }
             if 'tokscale' in names:
                 commands['tokscale'] = [str(binaries['tokscale']), 'monthly', '--client',
                                         'claude', '--home', str(home), '--json', '--no-spinner']
-            expected = None
+                if args.tokscale_offline:
+                    commands['tokscale'].append('--offline')
+            expected = fixture_counters(data)
 
             def run(name):
                 start = time.perf_counter()
-                result = subprocess.run(commands[name], env=env, check=True,
+                result = subprocess.run(commands[name], env=environments[name], cwd=home, check=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         timeout=300)
                 elapsed = time.perf_counter() - start
                 counts = counters(name, result.stdout)
-                if sum(counts) != int((data / 'TOTAL_TOKENS').read_text()):
-                    raise RuntimeError('%s total differs from fixture' % name)
-                if expected is not None and counts != expected:
+                if counts != expected:
                     raise RuntimeError('%s token categories differ: %r != %r' %
                                        (name, counts, expected))
-                return elapsed, counts
+                return elapsed
 
             for name in names:
-                _, expected = run(name)
+                run(name)
             samples = {name: [] for name in names}
             for repetition in range(args.runs):
                 # Rotate the first tool to reduce systematic order effects.
                 offset = repetition % len(names)
                 order = names[offset:] + names[:offset]
                 for name in order:
-                    elapsed, _ = run(name)
+                    elapsed = run(name)
                     samples[name].append(elapsed)
                     print('%sB / %s / run %s: %.3fs' %
                           (size, name, repetition + 1, elapsed), flush=True)
@@ -106,8 +137,9 @@ def main():
               if platform.system() == 'Darwin' else platform.processor(),
               'tools': tools, 'runs': args.runs,
               'report': args.report,
-              'method': 'Native JSON reports, warm application and OS caches, rotating tool order, subprocess wall time including output. Pricing is primed before timing. Four token categories match on every run. Identical synthetic source files per tool; file count is recorded per dataset. No daemon.',
-              'commands': {name: command[1:] for name, command in commands.items()},
+              'method': 'Native JSON reports with separate warm application caches, warm OS reads and rotating tool order. Subprocess wall time includes output. Each trial checks all four token categories against the identical synthetic files. No daemon.',
+              'commands': {name: ['<isolated-home>' if arg == str(home) else arg
+                                  for arg in command[1:]] for name, command in commands.items()},
               'datasets': rows}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')

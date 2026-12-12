@@ -80,6 +80,25 @@ pub fn load_daily_aggregates(shared: &SharedArgs) -> Result<Vec<DailyAggregate>>
     Ok(result.rows.iter().map(daily_aggregate).collect())
 }
 
+/// Daily counts for the offline HTML report. Only pass aggregate fields to
+/// the browser. In particular, a row's metadata can identify a project.
+pub fn load_dashboard_report(shared: &SharedArgs) -> Result<serde_json::Value> {
+    let result = loader::load_rows(AgentReportKind::Daily, shared)?;
+    let mut report = report::dashboard_json(&result.rows);
+    if shared.no_cost {
+        output::strip_cost_json(&mut report);
+    }
+    report["timezone"] = serde_json::json!(shared.timezone);
+    report["since"] = serde_json::json!(shared.since);
+    report["until"] = serde_json::json!(
+        shared
+            .until
+            .clone()
+            .unwrap_or_else(|| { format_date(utc_now(), shared.timezone.as_deref()) })
+    );
+    Ok(report)
+}
+
 /// Loads per-project aggregates from the unified session rows. Agents without
 /// a real project path (most non-directory agents) contribute no rows.
 pub fn load_project_aggregates(shared: &SharedArgs) -> Result<Vec<ProjectAggregate>> {
