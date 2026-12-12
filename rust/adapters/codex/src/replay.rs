@@ -245,17 +245,18 @@ fn read_codex_session_metadata(path: &Path) -> CodexSessionMetadata {
             .and_then(|payload| payload.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string),
-        parent_id: payload
-            .and_then(|payload| payload.get("forked_from_id"))
-            .and_then(Value::as_str)
-            .or_else(|| {
-                payload
-                    .and_then(|payload| {
-                        payload.pointer("/source/subagent/thread_spawn/parent_thread_id")
-                    })
-                    .and_then(Value::as_str)
-            })
-            .filter(|parent_id| !parent_id.is_empty())
-            .map(str::to_string),
+        parent_id: payload.and_then(parent_session_id).map(str::to_owned),
     }
+}
+
+pub(super) fn parent_session_id(payload: &Value) -> Option<&str> {
+    payload
+        .get("forked_from_id")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                .and_then(Value::as_str)
+        })
+        .filter(|id| !id.is_empty())
 }

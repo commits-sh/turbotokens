@@ -21,7 +21,7 @@ use crate::{
 use super::{parser, paths, replay::CodexReplayPlan};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-struct CodexEventKey {
+pub(super) struct CodexEventKey {
     session_hash: u64,
     session_len: usize,
     timestamp: crate::TimestampMs,
@@ -539,7 +539,7 @@ fn insert_dedupe_record(
     true
 }
 
-fn codex_event_key(
+pub(super) fn codex_event_key(
     event: &CodexTokenUsageEvent,
     timestamp: crate::TimestampMs,
     model: &str,

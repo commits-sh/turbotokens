@@ -1,6 +1,8 @@
 use std::{
+    borrow::Cow,
+    cell::OnceCell,
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -13,25 +15,29 @@ use serde_json::json;
 use turbotokens_adapter_common::live::{
     Alert, AlertState, AlertThresholds, Burn, ByteCursor, Dashboard, DashboardView, LiveBook,
     LiveEvent, LiveMetrics, LiveOutput, MetricsServer, TokenTotals, TotalsStream, detect_output,
-    map_stream_result, read_appended, write_human_line, write_json_line,
+    map_stream_result, write_human_line, write_json_line,
 };
 
 use crate::{
     PricingMap, Result, TokenUsageRaw,
-    cli::{CodexSpeed, CostMode, LiveArgs, SharedArgs},
+    cli::{AgentReportKind, CodexSpeed, CostMode, LiveArgs, SharedArgs},
     format_date_tz, json_float, log_level, non_cached_input_tokens, parse_ts_timestamp, parse_tz,
     utc_now,
 };
 
 use super::parser::{
-    CodexLineKind, add_codex_exec_event, add_codex_exec_event_from_value, codex_line_usage_kind,
-    codex_session_id, file_modified_timestamp, visit_codex_session_entry,
+    CodexLineKind, CodexReplayState, add_codex_exec_event, add_codex_exec_event_from_value,
+    codex_line_usage_kind, codex_session_id, file_modified_timestamp, visit_codex_session_entry,
 };
-use super::paths::{CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files};
+use super::paths::{
+    CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
+};
+use super::replay::{CodexReplayPlan, parent_session_id};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
     CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
-    aggregate::add_model_usage, calculate_codex_model_cost, resolve_codex_speed,
+    aggregate::{CodexEventKey, add_model_usage, codex_event_key},
+    calculate_codex_model_cost, merge_codex_service_tiers, resolve_codex_speed,
 };
 
 const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
@@ -50,6 +56,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             tokens: args.alert_tokens,
         },
     );
+    state.totals_only = args.totals;
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
         Some(addr) => Some(MetricsServer::start(addr)?),
@@ -58,13 +65,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
 
     // Seed from the existing logs, then only appended bytes are scanned.
     let mut events = Vec::new();
-    for group in collect_deduped_codex_usage_files(&sources) {
-        for file in &group.files {
-            if let Ok(bytes) = fs::read(file) {
-                state.feed_bytes(&group.dir, file, &bytes, &mut events);
-            }
-        }
-    }
+    state.scan_sources(&sources, shared.single_thread, &mut events);
     state.live = true;
 
     let stdout = io::stdout();
@@ -102,14 +103,8 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
         thread::sleep(interval);
         state.refresh_today();
         events.clear();
-        for group in collect_deduped_codex_usage_files(&sources) {
-            for file in &group.files {
-                let Ok(metadata) = fs::metadata(file) else {
-                    continue;
-                };
-                state.poll_file(&group.dir, file, &metadata, &mut events);
-            }
-        }
+        let sources = codex_usage_sources()?;
+        state.scan_sources(&sources, shared.single_thread, &mut events);
         deliver_alerts(
             output_mode,
             &state.check_alerts(),
@@ -249,11 +244,40 @@ fn emit_tick(
 
 /// Per-file tail state: the byte cursor plus the running parser context a
 /// token_count delta is resolved against.
+/// Resolve parent usage at most once per scan, only when a newly
+/// encountered session identifies itself as a fork. Normal polls need no
+/// metadata pass over the contents of unchanged logs.
+#[derive(Default)]
+struct LiveScan<'a> {
+    groups: &'a [CodexUsageFileGroup],
+    single_thread: bool,
+    replay: OnceCell<CodexReplayPlan>,
+}
+
+impl LiveScan<'_> {
+    fn fork(&self, path: &Path) -> CodexReplayState<'static> {
+        let plan = self.replay.get_or_init(|| {
+            CodexReplayPlan::new(
+                self.groups
+                    .iter()
+                    .map(|group| (group.dir.as_path(), group.files.as_slice())),
+                self.single_thread,
+            )
+        });
+        CodexReplayState::new(
+            plan.replay_prefix(path)
+                .map(|slice| Cow::Owned(slice.to_vec())),
+        )
+    }
+}
+
 #[derive(Default)]
 struct CodexFileState {
+    file_id: usize,
     cursor: ByteCursor,
     session_id: String,
     logical_session_id: Option<String>,
+    fork: CodexReplayState<'static>,
     project: Arc<str>,
     previous_totals: Option<CodexRawUsage>,
     current_model: Option<String>,
@@ -333,8 +357,16 @@ impl CounterCheckpoint {
     }
 }
 
+struct LiveContribution {
+    file_id: usize,
+    index: usize,
+    tier: Option<CodexServiceTier>,
+}
+
 struct CodexLiveState {
     tz: Option<JiffTimeZone>,
+    totals_only: bool,
+    sources_by_event: crate::fast::FxHashMap<CodexEventKey, LiveContribution>,
     speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
@@ -366,6 +398,8 @@ impl CodexLiveState {
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
             tz,
+            totals_only: false,
+            sources_by_event: crate::fast::FxHashMap::default(),
             speed: resolve_codex_speed(CodexSpeed::Auto),
             pricing,
             cursors: crate::fast::FxHashMap::default(),
@@ -378,23 +412,53 @@ impl CodexLiveState {
         }
     }
 
-    fn feed_bytes(&mut self, dir: &Path, path: &Path, bytes: &[u8], events: &mut Vec<LiveEvent>) {
-        let mut parsed = Vec::new();
-        let project = {
-            let file = self
-                .cursors
-                .entry(path.to_path_buf())
-                .or_insert_with(|| codex_file_state(dir, path));
-            feed_file(file, bytes, &mut parsed);
-            Arc::clone(&file.project)
+    fn scan_sources(
+        &mut self,
+        sources: &[CodexUsageSource],
+        single_thread: bool,
+        events: &mut Vec<LiveEvent>,
+    ) {
+        let groups = collect_deduped_codex_usage_files(sources);
+        let scan = LiveScan {
+            groups: &groups,
+            single_thread,
+            replay: OnceCell::new(),
         };
-        for event in parsed {
-            self.accept_event(event, &project, events);
+        for group in &groups {
+            for path in &group.files {
+                if let Ok(metadata) = fs::metadata(path) {
+                    self.poll_scan_file(&scan, &group.dir, path, &metadata, events);
+                }
+            }
         }
     }
 
-    fn poll_file(
+    fn feed_scan_bytes(
         &mut self,
+        scan: &LiveScan<'_>,
+        dir: &Path,
+        path: &Path,
+        bytes: &[u8],
+        events: &mut Vec<LiveEvent>,
+    ) {
+        let mut parsed = Vec::new();
+        let next_id = self.cursors.len();
+        let (project, file_id) = {
+            let file = self
+                .cursors
+                .entry(path.to_path_buf())
+                .or_insert_with(|| codex_file_state(dir, path, next_id));
+            feed_file(file, path, scan, bytes, &mut parsed);
+            (Arc::clone(&file.project), file.file_id)
+        };
+        for event in parsed {
+            self.accept_event(event, &project, file_id, events);
+        }
+    }
+
+    fn poll_scan_file(
+        &mut self,
+        scan: &LiveScan<'_>,
         dir: &Path,
         path: &Path,
         metadata: &fs::Metadata,
@@ -408,32 +472,57 @@ impl CodexLiveState {
                 .as_ref()
                 .is_some_and(|previous| previous != &identity)
         });
-        match position {
-            // New session file: scan it from the start.
-            None => {
-                if let Ok(bytes) = fs::read(path) {
-                    self.feed_bytes(dir, path, &bytes, events);
-                }
+        let rewind = replaced || position.is_some_and(|p| p > size);
+        if !rewind && position == Some(size) {
+            return;
+        }
+        let Ok(mut handle) = fs::File::open(path) else {
+            return;
+        };
+        // A replacement between enumeration and open belongs to the next
+        // poll. Never combine its suffix with the previous generation.
+        if handle
+            .metadata()
+            .is_ok_and(|m| FileIdentity::from_metadata(&m) != identity)
+        {
+            return;
+        }
+        let start = if rewind {
+            0
+        } else {
+            position.unwrap_or_default()
+        };
+        if start > 0 && handle.seek(SeekFrom::Start(start)).is_err() {
+            return;
+        }
+        if rewind && let Some(file) = self.cursors.get_mut(path) {
+            file.cursor = ByteCursor::default();
+            file.identity = Some(identity);
+            file.replaying = true;
+            file.replay_headless.clear();
+        }
+
+        // Limit this pass to the size at discovery. Even a continuously
+        // growing transcript cannot keep another source waiting for EOF.
+        let mut remaining = size - start;
+        let mut block = vec![0; remaining.min(256 * 1024) as usize];
+        if remaining == 0 && position.is_none() {
+            self.feed_scan_bytes(scan, dir, path, &[], events);
+        }
+        while remaining > 0 {
+            let n = remaining.min(block.len() as u64) as usize;
+            if handle.read_exact(&mut block[..n]).is_err() {
+                return;
             }
-            // Rewind bytes, not accounting. Retained cumulative observations
-            // have already contributed to the book and the event stream.
-            Some(position) if replaced || size < position => {
-                if let Ok(bytes) = fs::read(path) {
-                    if let Some(file) = self.cursors.get_mut(path) {
-                        file.cursor = ByteCursor::default();
-                        file.identity = Some(identity);
-                        file.replaying = true;
-                        file.replay_headless.clear();
-                    }
-                    self.feed_bytes(dir, path, &bytes, events);
-                }
-            }
-            Some(position) if size > position => {
-                if let Some(bytes) = read_appended(path, position) {
-                    self.feed_bytes(dir, path, &bytes, events);
-                }
-            }
-            _ => {}
+            self.feed_scan_bytes(scan, dir, path, &block[..n], events);
+            remaining -= n as u64;
+        }
+        if start < size
+            && let Some(file) = self.cursors.get_mut(path)
+            && file.cursor.tail.is_empty()
+        {
+            file.replaying = false;
+            file.replay_headless.clear();
         }
     }
 
@@ -442,12 +531,45 @@ impl CodexLiveState {
     /// output with reasoning already included.
     fn accept_event(
         &mut self,
-        event: CodexTokenUsageEvent,
+        mut event: CodexTokenUsageEvent,
         project: &Arc<str>,
+        file_id: usize,
         events: &mut Vec<LiveEvent>,
     ) {
         let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
             return;
+        };
+        if let Some(model) = &mut event.model
+            && let Cow::Owned(name) = crate::model_aliases::resolve_model_name(model)
+        {
+            *model = name;
+        }
+        let key = codex_event_key(
+            &event,
+            timestamp,
+            event.model.as_deref().unwrap_or_default(),
+            AgentReportKind::Daily,
+        );
+        let source = self
+            .sources_by_event
+            .entry(key)
+            .or_insert(LiveContribution {
+                file_id,
+                index: self.accepted.len(),
+                tier: event.service_tier,
+            });
+        // A copied or archived log has a new cursor but represents the same
+        // spend. The per-file checkpoints still own same-file multiplicity.
+        let correction = if source.file_id != file_id {
+            let tier = merge_codex_service_tiers(source.tier, event.service_tier);
+            if tier == source.tier {
+                return;
+            }
+            source.tier = tier;
+            event.service_tier = tier;
+            Some(source.index)
+        } else {
+            None
         };
         let usage = TokenUsageRaw {
             input_tokens: non_cached_input_tokens(event.input_tokens, event.cached_input_tokens),
@@ -465,6 +587,22 @@ impl CodexLiveState {
             }
             _ => 0.0,
         };
+        if let Some(index) = correction {
+            // A copy can supply missing tier metadata. Correct the stored
+            // contribution without emitting another record or rate spike.
+            let previous = &mut self.accepted[index];
+            self.book.subtract_contribution(previous);
+            previous.cost = cost;
+            self.book.add_contribution(previous);
+            let offset = self.accepted.len() - index;
+            if let Some(pending) = events.iter_mut().rev().nth(offset - 1) {
+                pending.cost = cost;
+            }
+            if let Some(recent) = self.book.recent.iter_mut().rev().nth(offset - 1) {
+                recent.cost = cost;
+            }
+            return;
+        }
         let live_event = LiveEvent {
             timestamp_ms: timestamp.as_millis(),
             date: format_date_tz(timestamp, self.tz.as_ref()),
@@ -480,8 +618,10 @@ impl CodexLiveState {
             self.burn.push(live_event.total_tokens());
         }
         self.book.push_recent(live_event.clone());
-        self.accepted.push(live_event.clone());
-        events.push(live_event);
+        if !self.totals_only {
+            events.push(live_event.clone());
+        }
+        self.accepted.push(live_event);
     }
 
     /// Edge-triggered threshold alerts against today's totals.
@@ -586,11 +726,18 @@ impl CodexLiveState {
 
 /// Splits a file into complete lines and runs the session/headless token_count
 /// parsers over them, keeping the per-file parser context between feeds.
-fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexTokenUsageEvent>) {
+fn feed_file(
+    file: &mut CodexFileState,
+    path: &Path,
+    scan: &LiveScan<'_>,
+    bytes: &[u8],
+    parsed: &mut Vec<CodexTokenUsageEvent>,
+) {
     let CodexFileState {
         cursor,
         session_id,
         logical_session_id,
+        fork,
         previous_totals,
         current_model,
         current_model_is_fallback,
@@ -603,9 +750,7 @@ fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexToke
         ..
     } = file;
     cursor.feed(bytes, |line| {
-        if line
-            .windows(b"\"session_meta\"".len())
-            .any(|part| part == b"\"session_meta\"")
+        if memchr::memmem::find(line, br#""session_meta""#).is_some()
             && let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
             && value["type"] == "session_meta"
             && let Some(id) = value["payload"]["id"].as_str()
@@ -621,6 +766,13 @@ fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexToke
                 seen_counters.clear();
                 seen_headless.clear();
                 replay_headless.clear();
+            }
+            if logical_session_id.as_deref() != Some(id) {
+                *fork = if parent_session_id(&value["payload"]).is_some() {
+                    scan.fork(path)
+                } else {
+                    CodexReplayState::default()
+                };
             }
             *logical_session_id = Some(id.to_string());
         }
@@ -653,7 +805,9 @@ fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexToke
                         current_model_is_fallback,
                         current_service_tier,
                         &mut |event| {
-                            parsed.push(event);
+                            if !fork.skip(path, &event) {
+                                parsed.push(event);
+                            }
                             Ok(())
                         },
                     );
@@ -680,7 +834,9 @@ fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexToke
                         }
                     }
                     *seen += 1;
-                    parsed.push(event);
+                    if !fork.skip(path, &event) {
+                        parsed.push(event);
+                    }
                     Ok(())
                 };
                 if let Ok(value) = serde_json::from_slice::<CodexLogEntry<'_>>(line) {
@@ -706,22 +862,20 @@ fn feed_file(file: &mut CodexFileState, bytes: &[u8], parsed: &mut Vec<CodexToke
             None => {}
         }
     });
-    if cursor.tail.is_empty() {
-        *replaying = false;
-        replay_headless.clear();
-    }
 }
 
-fn codex_file_state(dir: &Path, path: &Path) -> CodexFileState {
+fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
     let session_id = codex_session_id(dir, path);
     let project = session_id
         .rfind('/')
         .map(|index| session_id[..index].to_string())
         .unwrap_or_else(|| "codex".to_string());
     CodexFileState {
+        file_id,
         cursor: ByteCursor::default(),
         session_id,
         logical_session_id: None,
+        fork: CodexReplayState::default(),
         project: Arc::from(project),
         previous_totals: None,
         current_model: None,
@@ -746,6 +900,28 @@ mod tests {
     use turbotokens_test_support::fs_fixture;
 
     use super::*;
+
+    impl CodexLiveState {
+        fn feed_bytes(
+            &mut self,
+            dir: &Path,
+            path: &Path,
+            bytes: &[u8],
+            events: &mut Vec<LiveEvent>,
+        ) {
+            self.feed_scan_bytes(&LiveScan::default(), dir, path, bytes, events);
+        }
+
+        fn poll_file(
+            &mut self,
+            dir: &Path,
+            path: &Path,
+            metadata: &fs::Metadata,
+            events: &mut Vec<LiveEvent>,
+        ) {
+            self.poll_scan_file(&LiveScan::default(), dir, path, metadata, events);
+        }
+    }
 
     fn live_state() -> CodexLiveState {
         let mut state = CodexLiveState::new(
@@ -1081,6 +1257,25 @@ mod tests {
         state.poll_file(&dir, &path, &fs::metadata(&path).unwrap(), &mut events);
         assert_eq!(events.len(), 4);
         assert_eq!(events.iter().map(LiveEvent::total_tokens).sum::<u64>(), 480);
+    }
+
+    #[test]
+    fn headless_replay_retains_occurrence_counts_across_aligned_chunks() {
+        let line = r#"{"timestamp":"2026-07-27T18:00:00.000Z","type":"turn.completed","model":"gpt-6.3-astra","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}"#;
+        let chunk = format!("{}{}\n", line, " ".repeat(256 * 1024 - line.len() - 1));
+        let fixture = fs_fixture!({"sessions/session-a.jsonl": chunk.repeat(2)});
+        let dir = fixture.path("sessions");
+        let path = fixture.path("sessions/session-a.jsonl");
+        let mut state = live_state();
+        let mut events = Vec::new();
+        state.poll_file(&dir, &path, &fs::metadata(&path).unwrap(), &mut events);
+        assert_eq!(events.len(), 2);
+        fs::write(&path, "").unwrap();
+        state.poll_file(&dir, &path, &fs::metadata(&path).unwrap(), &mut events);
+        fs::write(&path, chunk.repeat(3)).unwrap();
+        state.poll_file(&dir, &path, &fs::metadata(&path).unwrap(), &mut events);
+        assert_eq!(state.book.today_totals.total(), 360);
+        assert_eq!(events.len(), 3);
     }
 
     #[test]

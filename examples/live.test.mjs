@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -153,6 +153,45 @@ test("Codex stream uses the recorded tier and full context size including cached
     {model,tier:"default",input:272001,cached:100000,output:4000}
   ]);
   compareCodex(fixture,662001,2.096 + 1.576 + 3.072016);
+});
+
+const codexTurn = {model:"gpt-6.3-astra",tier:"default",input:100000,cached:20000,output:10000};
+const newTurn = {...codexTurn,input:500,cached:0,output:100};
+
+test("a timestamp-shifted Codex fork and a second copy of its parent contribute only unique usage", native, t => {
+  const fixture = setup(t);
+  const time = sec => new Date().toISOString().slice(0,11)+"00:00:"+sec+".000Z";
+  codexSession(fixture.home,"parent",[codexTurn],undefined,time("01"));
+  codexSession(fixture.home,"copy",[codexTurn],undefined,time("01"));
+  // The child's name sorts before its parent. Only the last 600 tokens are new.
+  codexSession(fixture.home,"child",[codexTurn,{...newTurn,timestamp:time("25")}],"parent",time("06"));
+  compareCodex(fixture,110600,1.048 + .008);
+});
+
+test("creating an archive and moving a Codex log does not replay history into the rate", native, async t => {
+  const {home,env} = setup(t);
+  const parent = codexSession(home,"parent",[codexTurn]);
+  const child = spawn(executable,["stream","--totals","--offline","--agent","codex","--timezone","UTC"],{env,cwd:home});
+  const lines = createInterface({input:child.stdout});
+  t.after(()=>{lines.close();child.kill()});
+  const next = async () => JSON.parse((await once(lines,"line"))[0]);
+  assert.equal((await next()).totalTokens,110000);
+  const update = next();
+  const archive = join(home,".codex","archived_sessions");
+  mkdirSync(archive);
+  renameSync(parent,join(archive,"parent.jsonl"));
+  codexSession(home,"child",[codexTurn,newTurn],"parent");
+  const total = await update;
+  assert.equal(total.totalTokens,110600);
+  assert.equal(total.tokensPerMinute,600);
+});
+
+test("a second Codex log can supply a missing tier without doubling cost or tokens", native, t => {
+  const fixture = setup(t);
+  const stamp = new Date().toISOString();
+  codexSession(fixture.home,"a",[{...codexTurn,tier:undefined}],undefined,stamp);
+  codexSession(fixture.home,"b",[{...codexTurn,tier:"priority"}],undefined,stamp);
+  compareCodex(fixture,110000,2.096);
 });
 
 test("daily, cached and live totals agree on microsecond records, including unknown prices", native, t => {

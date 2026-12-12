@@ -62,10 +62,11 @@ struct CodexExecTimestamps {
 
 /// Tracks how far a forked session's leading events still match the history it
 /// replayed from its parent.
-enum CodexReplayState<'a> {
+#[derive(Default)]
+pub(super) enum CodexReplayState<'a> {
     /// Comparing the child's leading usage against the parent's usage prefix.
     MatchingParent {
-        prefix: &'a [CodexRawUsage],
+        prefix: Cow<'a, [CodexRawUsage]>,
         index: usize,
     },
     /// The parent stream could not anchor the replay, so skip the leading burst
@@ -73,7 +74,60 @@ enum CodexReplayState<'a> {
     /// the run can be followed however long it takes to write.
     SkippingRewrittenBurst(TimestampMs),
     /// Past the replayed history: every remaining event is the child's own usage.
+    #[default]
     Done,
+}
+
+impl<'a> CodexReplayState<'a> {
+    pub(super) fn new(prefix: Option<Cow<'a, [CodexRawUsage]>>) -> Self {
+        match prefix {
+            Some(prefix) => Self::MatchingParent { prefix, index: 0 },
+            None => Self::Done,
+        }
+    }
+
+    /// Apply the same parent match and rewritten burst rule to batch reads
+    /// and streaming chunks. The live reader owns only the unmatched prefix
+    /// until the child's first independent turn.
+    pub(super) fn skip(&mut self, path: &Path, event: &CodexTokenUsageEvent) -> bool {
+        loop {
+            match self {
+                Self::MatchingParent { prefix, index } => {
+                    let usage = CodexRawUsage {
+                        input_tokens: event.input_tokens,
+                        cached_input_tokens: event.cached_input_tokens,
+                        output_tokens: event.output_tokens,
+                        reasoning_output_tokens: event.reasoning_output_tokens,
+                        total_tokens: event.total_tokens,
+                    };
+                    if prefix.get(*index) == Some(&usage) {
+                        *index += 1;
+                        if *index == prefix.len() {
+                            *self = Self::Done;
+                        }
+                        return true;
+                    }
+                    // If the child did not copy even the first request, check
+                    // for a rewritten burst at the instant the child forked.
+                    *self = (*index == 0)
+                        .then(|| detect_rewritten_burst(path))
+                        .flatten()
+                        .map_or(Self::Done, Self::SkippingRewrittenBurst);
+                }
+                Self::SkippingRewrittenBurst(previous) => {
+                    if let Some(timestamp) = parse_ts_timestamp(&event.timestamp)
+                        && (0..=CODEX_REWRITTEN_BURST_PAUSE_MS)
+                            .contains(&(timestamp.as_millis() - previous.as_millis()))
+                    {
+                        *previous = timestamp;
+                        return true;
+                    }
+                    *self = Self::Done;
+                }
+                Self::Done => return false,
+            }
+        }
+    }
 }
 
 /// Longest pause tolerated inside a burst of replayed usage.
@@ -165,54 +219,12 @@ pub(super) fn visit_codex_session_file(
     let mut current_model_is_fallback = false;
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
-    let mut replay = match replayed_prefix {
-        Some(prefix) => CodexReplayState::MatchingParent { prefix, index: 0 },
-        None => CodexReplayState::Done,
-    };
+    let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
     let mut visit_filtered = |event: CodexTokenUsageEvent| {
-        // Each arm either returns or advances the state toward `Done`, so this
-        // loop only re-runs to apply the event to the state it switched to.
-        loop {
-            match replay {
-                CodexReplayState::MatchingParent { prefix, index } => {
-                    let usage = CodexRawUsage {
-                        input_tokens: event.input_tokens,
-                        cached_input_tokens: event.cached_input_tokens,
-                        output_tokens: event.output_tokens,
-                        reasoning_output_tokens: event.reasoning_output_tokens,
-                        total_tokens: event.total_tokens,
-                    };
-                    if prefix.get(index) == Some(&usage) {
-                        replay = CodexReplayState::MatchingParent {
-                            prefix,
-                            index: index + 1,
-                        };
-                        return Ok(());
-                    }
-                    // Nothing matched, so the parent stream cannot anchor this
-                    // replay: the log is unavailable, or Codex rewrote the copied
-                    // history. Fall back to the rewritten burst instead.
-                    replay = (index == 0)
-                        .then(|| detect_rewritten_burst(path))
-                        .flatten()
-                        .map_or(
-                            CodexReplayState::Done,
-                            CodexReplayState::SkippingRewrittenBurst,
-                        );
-                }
-                CodexReplayState::SkippingRewrittenBurst(previous) => {
-                    if let Some(timestamp) = parse_ts_timestamp(&event.timestamp)
-                        && (0..=CODEX_REWRITTEN_BURST_PAUSE_MS)
-                            .contains(&(timestamp.as_millis() - previous.as_millis()))
-                    {
-                        replay = CodexReplayState::SkippingRewrittenBurst(timestamp);
-                        return Ok(());
-                    }
-                    replay = CodexReplayState::Done;
-                }
-                CodexReplayState::Done => return visit(event),
-            }
+        if replay.skip(path, &event) {
+            return Ok(());
         }
+        visit(event)
     };
 
     loop {
