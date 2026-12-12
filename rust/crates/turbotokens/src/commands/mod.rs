@@ -33,7 +33,7 @@ use crate::{
     cli::{
         BlocksArgs, CompletionsArgs, CostSource, DaemonArgs, DailyArgs, HeatmapArgs, ImportArgs,
         LimitsArgs, LiveAgent, LiveArgs, SessionArgs, SharedArgs, SortOrder, StatuslineArgs,
-        VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
+        VisualBurnRate, WeekDay, WrappedArgs,
     },
     color,
     fast::FxHashMap,
@@ -41,8 +41,8 @@ use crate::{
     format_remaining_time, format_rfc3339_millis, group_project_output, identify_session_blocks,
     load_daily_summaries, load_entries, print_active_block_detail, print_blocks_table,
     print_json_or_jq, print_usage_table, session_summary_json, sort_blocks, sort_summaries,
-    summarize_by_key, summarize_summaries_by_bucket, summary_json, total_usage_tokens, totals_json,
-    utc_now, wants_json,
+    summarize_summaries_by_bucket, summary_json, total_usage_tokens, totals_json, utc_now,
+    wants_json,
 };
 
 pub(crate) fn run_daily(args: DailyArgs) -> Result<()> {
@@ -109,18 +109,17 @@ fn render_daily_once(args: &DailyArgs) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run_bucket(shared: SharedArgs, kind: BucketKind) -> Result<()> {
-    let entries = load_entries(&shared, None)?;
-    let mut daily = summarize_by_key(
-        &entries,
-        |entry| entry.date.clone(),
-        |key| (key.to_string(), None),
-    )?;
+pub(crate) fn run_bucket(
+    shared: SharedArgs,
+    kind: BucketKind,
+    start_of_week: WeekDay,
+) -> Result<()> {
+    let mut daily = crate::adapter::claude::load_period_days(&shared)?;
     filter_and_sort_summaries(&mut daily, &shared, |row| {
         row.date.as_deref().unwrap_or_default()
     });
 
-    let mut buckets = summarize_summaries_by_bucket(&daily, kind, WeekDay::Sunday);
+    let mut buckets = summarize_summaries_by_bucket(&daily, kind, start_of_week);
     sort_summaries(&mut buckets, &shared.order, |row| match kind {
         BucketKind::Monthly => row.month.as_deref().unwrap_or_default(),
         BucketKind::Weekly => row.week.as_deref().unwrap_or_default(),
@@ -144,42 +143,6 @@ pub(crate) fn run_bucket(shared: SharedArgs, kind: BucketKind) -> Result<()> {
         BucketKind::Weekly => ("Claude Code Token Usage Report - Weekly", "Week"),
     };
     print_usage_table(title, col, &buckets, &shared, false, None)?;
-    Ok(())
-}
-
-pub(crate) fn run_weekly(args: WeeklyArgs) -> Result<()> {
-    let shared = args.shared.clone();
-    let entries = load_entries(&shared, None)?;
-    let mut daily = summarize_by_key(
-        &entries,
-        |entry| entry.date.clone(),
-        |key| (key.to_string(), None),
-    )?;
-    filter_and_sort_summaries(&mut daily, &shared, |row| {
-        row.date.as_deref().unwrap_or_default()
-    });
-    let mut weekly = summarize_summaries_by_bucket(&daily, BucketKind::Weekly, args.start_of_week);
-    sort_summaries(&mut weekly, &shared.order, |row| {
-        row.week.as_deref().unwrap_or_default()
-    });
-
-    if wants_json(&shared) {
-        let output = json!({
-            "weekly": weekly.iter().map(summary_json).collect::<Vec<_>>(),
-            "totals": totals_json(&weekly),
-        });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
-        return Ok(());
-    }
-
-    print_usage_table(
-        "Claude Code Token Usage Report - Weekly",
-        "Week",
-        &weekly,
-        &shared,
-        false,
-        None,
-    )?;
     Ok(())
 }
 

@@ -28,8 +28,12 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Command::All(args)) => adapter::all::run(args),
         Some(Command::Daily(args)) => commands::run_daily(args),
-        Some(Command::Monthly(shared)) => commands::run_bucket(shared, BucketKind::Monthly),
-        Some(Command::Weekly(args)) => commands::run_weekly(args),
+        Some(Command::Monthly(shared)) => {
+            commands::run_bucket(shared, BucketKind::Monthly, cli::WeekDay::Sunday)
+        }
+        Some(Command::Weekly(args)) => {
+            commands::run_bucket(args.shared, BucketKind::Weekly, args.start_of_week)
+        }
         Some(Command::Session(args)) => commands::run_session(args),
         Some(Command::Blocks(args)) => commands::run_blocks(args),
         Some(Command::Statusline(args)) => commands::run_statusline(args),

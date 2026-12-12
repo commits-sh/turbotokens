@@ -12,7 +12,7 @@ mod windows_change_time;
 
 use std::{
     hash::{Hash, Hasher},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -54,6 +54,15 @@ pub fn load_daily_summaries(
     })
 }
 
+/// Daily inputs to the dedicated weekly and monthly Claude reports.
+/// Keep the full-entry parser for compatibility with previous releases.
+pub fn load_period_days(shared: &SharedArgs) -> Result<Vec<UsageSummary>> {
+    progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
+        let files = usage_files(&claude_paths()?, None);
+        daily::load_period_days(shared, &files)
+    })
+}
+
 fn load_entries_inner(
     shared: &SharedArgs,
     project_filter: Option<&str>,
@@ -72,6 +81,14 @@ fn load_entries_inner(
     );
     let files = usage_files(&paths, project_filter);
     debug_log(shared, format!("Found {} JSONL usage files", files.len()));
+    load_entries_from_files(shared, project_filter, &files)
+}
+
+fn load_entries_from_files(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+    files: &[PathBuf],
+) -> Result<Vec<LoadedEntry>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -87,7 +104,7 @@ fn load_entries_inner(
     };
     let tz = parse_tz(shared.timezone.as_deref());
     let mode = shared.mode;
-    let loaded_files = read_files_parallel(&files, shared.single_thread, |file| {
+    let loaded_files = read_files_parallel(files, shared.single_thread, |file| {
         read_usage_file(file, tz.as_ref(), mode, pricing.as_ref())
     });
     let loaded_entry_count = loaded_files
