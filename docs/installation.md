@@ -31,15 +31,19 @@ If you see **binary is missing**, the download step may have been skipped. To in
 
 For menu-bar tracking on Apple silicon with macOS 14 or newer, [Commits for Mac](https://commits.sh/download/mac) includes its own copy of Turbo Tokens. Pairing links aggregate usage to your GitHub profile on Commits. [Review the data sent by the Mac app](https://commits.sh/docs/mac-app). Install the separate CLI below for local shell commands and scripting.
 
-With [Homebrew](https://brew.sh) installed:
+### Homebrew
+
+On macOS or Linux, add this repository as a [Homebrew tap](https://docs.brew.sh/Taps) once. The explicit URL points Homebrew at the same source you can review on GitHub. If you already installed Turbo Tokens with Homebrew, [upgrade your existing install](#upgrade-or-pin-a-version) instead.
 
 ```sh
-brew install maxmoneycash/tap/turbotokens
+brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
+brew install commits-sh/tap/turbotokens
 turbotokens --version
 ```
 
-Homebrew selects the Apple Silicon or Intel build. To install directly into your
-home directory instead:
+### Install without Homebrew
+
+Install the matching macOS binary in your home directory.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
@@ -168,7 +172,7 @@ Ubuntu 22.04, Debian 12, and Alpine 3.22 for x64 and ARM64. See
 [Linux release validation](../packaging/linux.md) for the checks and build
 instructions.
 
-Older v1.1.2 Linux binaries require **glibc 2.39**. Homebrew and the standalone
+Older v1.1.2 Linux binaries require **glibc 2.39**. [Homebrew](#homebrew) and the standalone
 installer below download the static v1.3.0 release.
 
 On x64 or ARM64, install into your home directory:

@@ -20,8 +20,8 @@ turbotokens is a Rust workspace under `rust/`. The binary is the product;
   `plot_scaling.py` (matplotlib chart)
 - `npm/` — npm wrapper package (`npx turbotokens`): postinstall downloads the
   matching GitHub release binary
-- `packaging/` — Homebrew formula template + publishing docs for external
-  install channels (brew tap, npm, Scoop)
+- `Formula/turbotokens.rb` — Homebrew tap for the native releases
+- `packaging/` — publishing guides, checks and tests for the install channels
 
 ## Commands
 

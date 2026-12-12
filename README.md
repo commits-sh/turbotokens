@@ -65,9 +65,16 @@ Compare devices, switch the table to **Efficiency** for cost per 1,000 output to
 
 | Platform | Native CLI |
 | --- | --- |
-| macOS | `brew install maxmoneycash/tap/turbotokens` or [standalone binary](docs/installation.md#macos) |
+| macOS | [Apple silicon](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-macos-arm64.tar.gz) · [Intel](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-macos-x64.tar.gz) · [Homebrew](docs/installation.md#homebrew) |
 | Linux | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-x64.tar.gz) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-arm64.tar.gz) · [Install script](docs/installation.md#linux) |
 | Windows | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip) · [PowerShell and WSL](docs/installation.md#windows) |
+
+**Homebrew on macOS or Linux** uses the [formula in this repository](Formula/turbotokens.rb).
+
+```sh
+brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
+brew install commits-sh/tap/turbotokens
+```
 
 **Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.3.0**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5** and lacks Muse reports, Gemini CLI streaming and Antigravity streaming.
 
