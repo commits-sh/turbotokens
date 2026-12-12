@@ -29,8 +29,25 @@ arguments to see daily usage across detected agents. Add `--json` for scripts.
 To run the command from any folder, add the extracted folder to your PATH.
 The installation guide below includes steps for each platform and WSL.
 
+## Explore your usage
+
+Try the offline report with synthetic data first. Open `sample.html` locally
+and choose **7D → What changed? → Model** to compare two weeks.
+
+```sh
+turbotokens dashboard --demo --out sample.html
+turbotokens dashboard --last 30 --timezone UTC --out report.html
+turbotokens stream --agent codex --totals --offline
+```
+
+Keep `report.html` private. It contains your usage, dates and model names.
+The stream reports updated daily totals and a recent token rate. Replace
+the previous value for each agent, device and day with each new snapshot.
+Press Ctrl-C to stop.
+
 ## Guides for this release
 
+- [Combine devices or build a live chart](https://github.com/commits-sh/turbotokens/blob/@REVISION@/examples/README.md)
 - [Install, verify checksums, and configure PATH](https://github.com/commits-sh/turbotokens/blob/@REVISION@/docs/installation.md)
 - [Migrate an existing ccusage integration](https://github.com/commits-sh/turbotokens/blob/@REVISION@/docs/migrating-from-ccusage.md)
 - [Reports, live monitoring, and other commands](https://github.com/commits-sh/turbotokens/blob/@REVISION@/docs/usage.md)
