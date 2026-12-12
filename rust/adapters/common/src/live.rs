@@ -369,6 +369,60 @@ pub fn write_json_line(out: &mut impl Write, value: &serde_json::Value) -> io::R
     out.flush()
 }
 
+/// A replacement snapshot for consumers that need accurate totals, including
+/// corrections and midnight rollover. No per-event replay or source labels.
+pub struct TotalsStream {
+    agent: &'static str,
+    no_cost: bool,
+    last: Option<(Instant, String, TokenTotals)>,
+}
+
+const TOTALS_HEARTBEAT: Duration = Duration::from_secs(15);
+
+impl TotalsStream {
+    pub fn new(agent: &'static str, no_cost: bool) -> Self {
+        Self {
+            agent,
+            no_cost,
+            last: None,
+        }
+    }
+
+    pub fn write(
+        &mut self,
+        out: &mut impl Write,
+        book: &LiveBook,
+        burn: &mut Burn,
+    ) -> io::Result<()> {
+        let totals = &book.today_totals;
+        if let Some((sent, date, previous)) = &self.last
+            && date == &book.today
+            && previous == totals
+            && sent.elapsed() < TOTALS_HEARTBEAT
+        {
+            return Ok(());
+        }
+        let mut value = json!({
+            "type": "totals",
+            "agent": self.agent,
+            "date": book.today,
+            "observedAt": format_rfc3339_millis(utc_now()),
+            "inputTokens": totals.input_tokens,
+            "outputTokens": totals.output_tokens,
+            "cacheCreationTokens": totals.cache_creation_tokens,
+            "cacheReadTokens": totals.cache_read_tokens,
+            "totalTokens": totals.total(),
+            "tokensPerMinute": json_float(burn.rate()),
+        });
+        if !self.no_cost {
+            value["cost"] = json!(json_float(totals.cost));
+        }
+        write_json_line(out, &value)?;
+        self.last = Some((Instant::now(), book.today.clone(), totals.clone()));
+        Ok(())
+    }
+}
+
 pub fn write_human_line(out: &mut impl Write, event: &LiveEvent) -> io::Result<()> {
     writeln!(
         out,
@@ -908,6 +962,54 @@ mod tests {
             cost: 0.01,
             agent: "claude",
         }
+    }
+
+    #[test]
+    fn totals_replace_on_corrections_and_rollover_and_heartbeat_while_idle() {
+        let mut out = Vec::new();
+        let mut book = LiveBook::new("2026-07-27".into());
+        let mut burn = Burn::default();
+        let mut stream = TotalsStream::new("claude", false);
+        let event = event_with_control_labels();
+        book.add_contribution(&event);
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        stream.write(&mut out, &book, &mut burn).unwrap(); // idle, before heartbeat
+        book.subtract_contribution(&event);
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        book.today = "2026-07-28".to_string();
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        stream.last.as_mut().unwrap().0 -= TOTALS_HEARTBEAT;
+        stream.write(&mut out, &book, &mut burn).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["type"], "totals");
+        assert_eq!(rows[0]["agent"], "claude");
+        assert_eq!(rows[0]["totalTokens"], 100);
+        assert_eq!(rows[0]["cost"], 0.01);
+        assert!(rows[0]["observedAt"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(rows[0]["tokensPerMinute"].as_f64(), Some(0.0));
+        assert_eq!(rows[1]["totalTokens"], 0);
+        assert_eq!(rows[2]["date"], "2026-07-28");
+        assert_eq!(rows[3]["date"], "2026-07-28");
+        for key in ["model", "project", "sessionId", "files"] {
+            assert!(rows[0].get(key).is_none());
+        }
+    }
+
+    #[test]
+    fn totals_include_rate_and_respect_no_cost() {
+        let mut out = Vec::new();
+        let mut burn = Burn::default();
+        burn.push(50);
+        TotalsStream::new("codex", true)
+            .write(&mut out, &LiveBook::default(), &mut burn)
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(record["tokensPerMinute"].as_f64(), Some(50.0));
+        assert!(record.get("cost").is_none());
     }
 
     #[test]

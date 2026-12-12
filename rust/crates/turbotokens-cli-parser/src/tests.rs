@@ -295,6 +295,30 @@ fn parses_live_command_with_default_interval() {
 }
 
 #[test]
+fn totals_is_opt_in_and_always_machine_readable() {
+    for command in ["live", "stream"] {
+        let Some(Command::Live(default)) = parse(&["turbotokens", command]).command else {
+            panic!("expected live command");
+        };
+        assert!(!default.totals);
+        let Some(Command::Live(args)) = parse(&[
+            "turbotokens",
+            command,
+            "--agent",
+            "codex",
+            "--totals",
+            "--no-cost",
+        ])
+        .command
+        else {
+            panic!("expected live command");
+        };
+        assert!(args.totals && args.shared.json && args.shared.no_cost);
+        assert_eq!(args.agent, LiveAgent::Codex);
+    }
+}
+
+#[test]
 fn stream_is_live_with_json_forced() {
     let cli = parse(&["turbotokens", "stream"]);
     let Some(Command::Live(args)) = cli.command else {

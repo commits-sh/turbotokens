@@ -26,9 +26,11 @@ OPTIONS:
   --compact                            Force compact mode for narrow displays (better for screenshots) (default: false)
   -h, --help                           Display this help message
   -v, --version                        Display this version
+  --totals                             Stream today's totals and tokens/min as NDJSON, without history or session identifiers
+  --no-cost                            Omit the cost field from --totals
   --interval <interval>                Poll interval in milliseconds (default: 100)
   --agent <agent>                      Agent to watch (choices: claude | codex | grok | antigravity | gemini) (default: claude)
-  --alert-cost <alert-cost>            Alert when today's cost exceeds this many USD (requires --webhook)
-  --alert-tokens <alert-tokens>        Alert when today's tokens exceed this count (requires --webhook)
+  --alert-cost <alert-cost>            Alert when today's cost exceeds this many USD
+  --alert-tokens <alert-tokens>        Alert when today's tokens exceed this count
   --webhook <webhook>                  URL to POST alert events to as JSON
   --serve <serve>                      Serve Prometheus text metrics at this address (GET /metrics), e.g. 127.0.0.1:9090

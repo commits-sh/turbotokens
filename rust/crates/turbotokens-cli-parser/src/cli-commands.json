@@ -203,7 +203,7 @@
 		},
 		{
 			"path": ["stream"],
-			"description": "Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON. Each line is one usage event. This is `turbotokens live --json`.",
+			"description": "Stream a snapshot and usage events as newline-delimited JSON. Use --totals for current totals without replaying history.",
 			"usage": "turbotokens stream <OPTIONS>",
 			"options": "claude_live_options"
 		},

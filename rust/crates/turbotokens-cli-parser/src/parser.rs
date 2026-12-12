@@ -225,6 +225,7 @@ fn parse_command(
         "live" | "stream" => {
             let mut args = LiveArgs {
                 shared,
+                totals: false,
                 interval_ms: 100,
                 alert_cost: None,
                 alert_tokens: None,
@@ -240,6 +241,10 @@ fn parse_command(
                     continue;
                 }
                 match parser.next_flag()?.as_str() {
+                    "--totals" => {
+                        args.totals = true;
+                        args.shared.json = true;
+                    }
                     "--interval" => {
                         args.interval_ms = parser
                             .value_for("--interval")?

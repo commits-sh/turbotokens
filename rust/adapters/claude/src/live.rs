@@ -10,8 +10,8 @@ use serde_json::json;
 
 use turbotokens_adapter_common::live::{
     Alert, AlertState, AlertThresholds, Burn, Dashboard, DashboardView, LiveBook, LiveEvent,
-    LiveMetrics, LiveOutput, MetricsServer, TokenTotals, detect_output, map_stream_result,
-    render_prometheus, write_human_line, write_json_line,
+    LiveMetrics, LiveOutput, MetricsServer, TokenTotals, TotalsStream, detect_output,
+    map_stream_result, render_prometheus, write_human_line, write_json_line,
 };
 use turbotokens_core::{Result, TokenUsageRaw, json_float};
 
@@ -54,17 +54,22 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut dashboard = Dashboard::default();
-    let startup = emit_startup(
-        output_mode,
-        shared,
-        &mut state,
-        &paths,
-        args.interval_ms,
-        &events,
-        files.len(),
-        &mut dashboard,
-        &mut out,
-    );
+    let mut totals = TotalsStream::new("claude", shared.no_cost);
+    let startup = if args.totals {
+        totals.write(&mut out, &state.book, &mut state.burn)
+    } else {
+        emit_startup(
+            output_mode,
+            shared,
+            &mut state,
+            &paths,
+            args.interval_ms,
+            &events,
+            files.len(),
+            &mut dashboard,
+            &mut out,
+        )
+    };
     if !map_stream_result(startup)? {
         return Ok(());
     }
@@ -90,16 +95,20 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             &mut state,
             &mut out,
         )?;
-        let tick = emit_tick(
-            output_mode,
-            shared,
-            &mut state,
-            &paths,
-            args.interval_ms,
-            &events,
-            &mut dashboard,
-            &mut out,
-        );
+        let tick = if args.totals {
+            totals.write(&mut out, &state.book, &mut state.burn)
+        } else {
+            emit_tick(
+                output_mode,
+                shared,
+                &mut state,
+                &paths,
+                args.interval_ms,
+                &events,
+                &mut dashboard,
+                &mut out,
+            )
+        };
         if !map_stream_result(tick)? {
             return Ok(());
         }

@@ -143,6 +143,14 @@
 	],
 	"live_options": [
 		{
+			"flags": "--totals",
+			"description": "Stream today's totals and tokens/min as NDJSON, without history or session identifiers"
+		},
+		{
+			"flags": "--no-cost",
+			"description": "Omit the cost field from --totals"
+		},
+		{
 			"flags": "--interval <interval>",
 			"description": "Poll interval in milliseconds",
 			"default": "100"
@@ -154,11 +162,11 @@
 		},
 		{
 			"flags": "--alert-cost <alert-cost>",
-			"description": "Alert when today's cost exceeds this many USD (requires --webhook)"
+			"description": "Alert when today's cost exceeds this many USD"
 		},
 		{
 			"flags": "--alert-tokens <alert-tokens>",
-			"description": "Alert when today's tokens exceed this count (requires --webhook)"
+			"description": "Alert when today's tokens exceed this count"
 		},
 		{
 			"flags": "--webhook <webhook>",

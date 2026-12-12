@@ -115,6 +115,7 @@ pub struct BlocksArgs {
 #[derive(Clone)]
 pub struct LiveArgs {
     pub shared: SharedArgs,
+    pub totals: bool,
     pub interval_ms: u64,
     pub alert_cost: Option<f64>,
     pub alert_tokens: Option<u64>,
