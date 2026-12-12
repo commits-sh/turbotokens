@@ -115,6 +115,10 @@ struct LiteLlmPricing {
     output_cost_per_token_above_200k_tokens: Option<f64>,
     cache_creation_input_token_cost_above_200k_tokens: Option<f64>,
     cache_read_input_token_cost_above_200k_tokens: Option<f64>,
+    input_cost_per_token_above_272k_tokens: Option<f64>,
+    output_cost_per_token_above_272k_tokens: Option<f64>,
+    cache_creation_input_token_cost_above_272k_tokens: Option<f64>,
+    cache_read_input_token_cost_above_272k_tokens: Option<f64>,
     max_input_tokens: Option<u64>,
     provider_specific_entry: Option<ProviderSpecificEntry>,
 }
@@ -134,6 +138,10 @@ struct CompactLiteLlmPricing {
     oa: Option<f64>,
     cca: Option<f64>,
     cra: Option<f64>,
+    i272: Option<f64>,
+    o272: Option<f64>,
+    cc272: Option<f64>,
+    cr272: Option<f64>,
     ctx: Option<u64>,
     fast: Option<f64>,
 }
@@ -320,6 +328,25 @@ impl PricingMap {
                 continue;
             };
             let context_limit = pricing.max_input_tokens;
+            // Keep a complete tier together. Combining fields from the 200K and
+            // 272K tables would charge some tokens at the wrong boundary.
+            let tier = if pricing.input_cost_per_token_above_272k_tokens.is_some() {
+                LongContextRates {
+                    threshold: OPENAI_LONG_CONTEXT_THRESHOLD_TOKENS,
+                    input: pricing.input_cost_per_token_above_272k_tokens,
+                    output: pricing.output_cost_per_token_above_272k_tokens,
+                    cache_create: pricing.cache_creation_input_token_cost_above_272k_tokens,
+                    cache_read: pricing.cache_read_input_token_cost_above_272k_tokens,
+                }
+            } else {
+                LongContextRates {
+                    threshold: DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS,
+                    input: pricing.input_cost_per_token_above_200k_tokens,
+                    output: pricing.output_cost_per_token_above_200k_tokens,
+                    cache_create: pricing.cache_creation_input_token_cost_above_200k_tokens,
+                    cache_read: pricing.cache_read_input_token_cost_above_200k_tokens,
+                }
+            };
             let cache_read_explicit = pricing.cache_read_input_token_cost.is_some();
             let fast_multiplier = pricing
                 .provider_specific_entry
@@ -336,12 +363,13 @@ impl PricingMap {
                         .unwrap_or(input * 1.25),
                     cache_read: pricing.cache_read_input_token_cost.unwrap_or(input * 0.1),
                     cache_read_explicit,
-                    input_above_200k: pricing.input_cost_per_token_above_200k_tokens,
-                    output_above_200k: pricing.output_cost_per_token_above_200k_tokens,
-                    cache_create_above_200k: pricing
-                        .cache_creation_input_token_cost_above_200k_tokens,
-                    cache_read_above_200k: pricing.cache_read_input_token_cost_above_200k_tokens,
-                    long_context_threshold: None,
+                    input_above_200k: tier.input,
+                    output_above_200k: tier.output,
+                    cache_create_above_200k: tier.cache_create,
+                    cache_read_above_200k: tier.cache_read,
+                    long_context_threshold: (tier.threshold
+                        != DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS)
+                        .then_some(tier.threshold),
                     fast_multiplier,
                 },
             );
@@ -1356,6 +1384,33 @@ impl PricingMap {
             self.context_limits.insert(model.to_string(), 200_000);
         }
 
+        // Standard per-token rates for snapshots that predate these models.
+        // Checked 2026-12-12 against https://developers.openai.com/api/docs/pricing/
+        // and https://platform.claude.com/docs/en/about-claude/pricing.
+        for (model, input, output, cache_create, cache_read, context) in [
+            ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6, 922_000),
+            ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6, 922_000),
+            ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6, 922_000),
+            ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6, 1_000_000),
+        ] {
+            self.entries
+                .entry(model.to_string())
+                .or_insert_with(|| Pricing {
+                    input,
+                    output,
+                    cache_create,
+                    cache_read,
+                    cache_read_explicit: true,
+                    fast_multiplier: fast_multiplier_overrides
+                        .multiplier_for(model)
+                        .unwrap_or(1.0),
+                    ..Pricing::empty()
+                });
+            self.context_limits
+                .entry(model.to_string())
+                .or_insert(context);
+        }
+
         // Built-in Claude 5.5 fallbacks for offline snapshots that predate them.
         // Preserve richer embedded LiteLLM metadata (such as `fast`) when present.
         self.entries
@@ -1542,6 +1597,10 @@ fn parse_litellm_pricing(value: Value) -> Option<LiteLlmPricing> {
             output_cost_per_token_above_200k_tokens: compact.oa,
             cache_creation_input_token_cost_above_200k_tokens: compact.cca,
             cache_read_input_token_cost_above_200k_tokens: compact.cra,
+            input_cost_per_token_above_272k_tokens: compact.i272,
+            output_cost_per_token_above_272k_tokens: compact.o272,
+            cache_creation_input_token_cost_above_272k_tokens: compact.cc272,
+            cache_read_input_token_cost_above_272k_tokens: compact.cr272,
             max_input_tokens: compact.ctx,
             provider_specific_entry: compact
                 .fast
@@ -1699,7 +1758,7 @@ struct LongContextRates {
     cache_read: Option<f64>,
 }
 
-/// Built-in two-stage rates that upstream pricing sources do not publish.
+/// Fallback two-stage rates for older pricing snapshots.
 /// Source: https://platform.openai.com/docs/pricing (Standard tier); OpenAI
 /// bills requests with more than 272K input tokens at long-context rates.
 fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
@@ -1718,6 +1777,9 @@ fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
     // alias on flat pricing.
     let base_model = pricing_alias(base_model).unwrap_or(base_model);
     match base_model {
+        "gpt-6.3-astra" => Some(openai(16e-6, 60e-6, Some(20e-6), Some(0.8e-6))),
+        "gpt-6.2-sol" => Some(openai(4e-6, 15e-6, Some(5e-6), Some(0.2e-6))),
+        "gpt-6.1-terra" => Some(openai(2e-6, 7.5e-6, Some(2.5e-6), Some(0.1e-6))),
         "gpt-5.6-sol" => Some(openai(10e-6, 45e-6, Some(12.5e-6), Some(1e-6))),
         "gpt-5.6-terra" => Some(openai(5e-6, 22.5e-6, Some(6.25e-6), Some(0.5e-6))),
         "gpt-5.6-luna" => Some(openai(2e-6, 9e-6, Some(2.5e-6), Some(0.2e-6))),
@@ -1740,7 +1802,16 @@ fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
 /// `Pricing::long_context_threshold`, and falls back to the default 200K
 /// boundary used for LiteLLM `*_above_200k_tokens` data.
 pub fn long_context_split_threshold(model: &str) -> u64 {
-    builtin_long_context_rates(model_without_date_suffix(model))
+    let model = model_without_date_suffix(model);
+    // Codex can group events before it loads the pricing map.
+    if model.starts_with("gpt-6.")
+        || model.starts_with("gpt-6-")
+        || model.starts_with("gpt-daybreak-")
+        || model == "gpt-5.6-cyber"
+    {
+        return OPENAI_LONG_CONTEXT_THRESHOLD_TOKENS;
+    }
+    builtin_long_context_rates(model)
         .map(|rates| rates.threshold)
         .unwrap_or(DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS)
 }
@@ -1782,6 +1853,7 @@ fn pricing_alias(model: &str) -> Option<&'static str> {
         "gemini-pro-orchestrator-neon" => Some("gemini-4-neon"),
         "model_placeholder_m318" | "MODEL_PLACEHOLDER_M318" => Some("gemini-3.8-flash"),
         "claude-opus-5.5" => Some("claude-opus-5-5"),
+        "claude-fable-5.2" => Some("claude-fable-5-2"),
         "claude-sonnet-5.5" => Some("claude-sonnet-5-5"),
         _ => None,
     }
@@ -2684,6 +2756,61 @@ mod tests {
             pricing.find("claude-3-5-haiku-20241022").unwrap().input,
             0.8e-6,
         );
+    }
+
+    #[test]
+    fn current_models_still_have_prices_with_an_older_offline_snapshot() {
+        let mut pricing = PricingMap::default();
+        pricing.put_builtin_pricing(&super::FastMultiplierOverrides::load());
+        pricing.apply_builtin_long_context_rates();
+        for (model, input, output, write, read) in [
+            ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6),
+            ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6),
+            ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6),
+            ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6),
+            ("claude-opus-5-5", 4e-6, 20e-6, 5e-6, 0.2e-6),
+        ] {
+            let rate = pricing
+                .find(model)
+                .unwrap_or_else(|| panic!("missing {model}"));
+            assert_eq!((rate.input, rate.output), (input, output), "{model}");
+            assert_eq!(
+                (rate.cache_create, rate.cache_read),
+                (write, read),
+                "{model}"
+            );
+            assert_eq!(rate.fast_multiplier, 2.0, "{model}");
+            if model.starts_with("gpt") {
+                assert_eq!(long_context_split_threshold(model), 272_000);
+                assert_eq!(rate.input_above_200k, Some(2.0 * input));
+                assert_eq!(rate.cache_read_above_200k, Some(2.0 * read));
+                assert_eq!(rate.cache_create_above_200k, Some(2.0 * write));
+                assert!((rate.output_above_200k.unwrap() - 1.5 * output).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn published_long_context_rates_survive_both_pricing_formats() {
+        for json in [
+            r#"{"gpt-6.3-astra":{"i":0.001,"o":0.002,"i272":0.003,"o272":0.004,"cc272":0.005,"cr272":0.006}}"#,
+            r#"{"gpt-6.3-astra":{"input_cost_per_token":0.001,"output_cost_per_token":0.002,
+                "input_cost_per_token_above_272k_tokens":0.003,"output_cost_per_token_above_272k_tokens":0.004,
+                "cache_creation_input_token_cost_above_272k_tokens":0.005,
+                "cache_read_input_token_cost_above_272k_tokens":0.006}}"#,
+        ] {
+            let mut pricing = PricingMap::default();
+            assert_eq!(pricing.load_json(json), 1);
+            pricing.put_builtin_pricing(&super::FastMultiplierOverrides::load());
+            pricing.apply_builtin_long_context_rates();
+            let rate = pricing.find("gpt-6.3-astra").unwrap();
+            assert_eq!(rate.input, 0.001);
+            assert_eq!(rate.long_context_threshold, Some(272_000));
+            assert_eq!(rate.input_above_200k, Some(0.003));
+            assert_eq!(rate.output_above_200k, Some(0.004));
+            assert_eq!(rate.cache_create_above_200k, Some(0.005));
+            assert_eq!(rate.cache_read_above_200k, Some(0.006));
+        }
     }
 
     #[test]
