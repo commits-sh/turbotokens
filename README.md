@@ -26,7 +26,7 @@
 npx --allow-scripts=turbotokens turbotokens@latest --last 7
 ```
 
-The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. **npm currently covers 18 agents.** [Install the native CLI](#install) for all 19, the latest bundled prices and the offline dashboard.
+The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. [Install without Node.js](#install) on macOS, Linux or Windows.
 
 > **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic menu-bar tracking. Choose **More → Open usage report** to explore 30 days on this Mac without pairing. [Pair each Mac](https://commits.sh/docs/mac-app) to see daily totals together on your profile. Commits includes Turbo Tokens and its updates. Requires Apple silicon and macOS 14+.
 
@@ -45,11 +45,13 @@ In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of esti
 
 **What changed last week?** Choose **7D → What changed? → Model**. In the sample, usage rose by **844,674 tokens** while estimated cost fell by **$3.74**. [Follow the change across models and devices](examples/README.md#trace-a-change-in-spending).
 
-**Open your own report.** With the [native CLI](#install) v1.3.0 or later, run the following and open `report.html` locally. The file contains dates, usage and model names. Keep it private.
+**Open your own report.** Run this with npm 12, then open `report.html` locally. With npm 11 or earlier, omit `--allow-scripts=turbotokens`. The file contains dates, usage and model names. Keep it private.
 
 ```sh
-turbotokens dashboard --last 30 --timezone UTC --out report.html
+npx --allow-scripts=turbotokens turbotokens@latest dashboard --last 30 --timezone UTC --out report.html
 ```
+
+Already [installed](#install)? Run `turbotokens dashboard --last 30 --timezone UTC --out report.html`.
 
 **Compare machines.** From this checkout, combine this computer and a second machine in one 30-day report. Use Node.js 22+ here and Turbo Tokens on both machines. Replace `buildbox` with an existing SSH alias.
 
@@ -78,9 +80,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.3.0**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5** and lacks Muse reports, Gemini CLI streaming and Antigravity streaming.
-
-Use **v1.3.0 or later** for `dashboard`, `stream --totals` and the accounting fixes in [the release notes](CHANGELOG.md). The HTML file also accepts v1.2.1 daily exports.
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. Use **v1.3.0 or later** for `dashboard`, `stream --totals` and the accounting fixes in [the release notes](CHANGELOG.md).
 
 <a id="eighteen-agents-one-daily-report"></a>
 
