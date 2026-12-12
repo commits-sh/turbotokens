@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- End `--last` reports at today's date in the selected time zone. This keeps tomorrow's logs from a machine with a fast clock out of daily, weekly, monthly and dashboard totals.
+
 ## 1.3.0 · 2026-12-12
 
 - Count records with variable fractional timestamp precision, including microseconds and nanoseconds. Rescan Claude caches that may have missed those records.

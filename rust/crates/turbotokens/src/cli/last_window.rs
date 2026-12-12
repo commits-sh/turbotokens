@@ -1,25 +1,31 @@
 use turbotokens_cli::{AgentCommandArgs, AgentReportKind, Command, SharedArgs, WeekDay};
-use turbotokens_core::{PeriodUnit, format_date, last_periods_since, utc_now};
+use turbotokens_core::{PeriodUnit, TimestampMs, format_date, last_periods_since, utc_now};
 
 use super::Cli;
 
-/// Turns `--last N` into the `--since` bound every loader already understands.
+/// Turns `--last N` into inclusive `--since` and `--until` dates. A skewed
+/// device clock can otherwise extend a window past the local calendar day.
 ///
 /// The count means "the most recent N periods of the report's own unit", so it
 /// can only be resolved once the command is known: `daily --last 1` is today,
 /// `weekly --last 1` is the current week, `monthly --last 1` is this month.
 pub(crate) fn resolve(cli: &mut Cli) -> Result<(), String> {
+    resolve_at(cli, utc_now())
+}
+
+fn resolve_at(cli: &mut Cli, now: TimestampMs) -> Result<(), String> {
     let Some((shared, unit, start_of_week)) = window_target(cli) else {
         return Ok(());
     };
     let Some(last) = shared.last else {
         return Ok(());
     };
-    let today = format_date(utc_now(), shared.timezone.as_deref());
+    let today = format_date(now, shared.timezone.as_deref());
     let Some(since) = last_periods_since(unit, last, &today, start_of_week) else {
         return Err(format!("Could not resolve --last {last} from today's date"));
     };
     shared.since = Some(since);
+    shared.until = Some(today.replace('-', ""));
     Ok(())
 }
 
@@ -91,7 +97,8 @@ fn agent_window_target(
 
 #[cfg(test)]
 mod tests {
-    use turbotokens_cli::{CodexSpeed, SortOrder, WeeklyArgs};
+    use turbotokens_cli::{CodexSpeed, DashboardArgs, SortOrder, WeeklyArgs};
+    use turbotokens_core::{date_within_range, parse_ts_timestamp};
 
     use super::*;
 
@@ -128,6 +135,32 @@ mod tests {
             Some(Command::Weekly(args)) => args.shared.since,
             Some(Command::Monthly(shared)) => shared.since,
             _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn dashboard_excludes_tomorrow_in_the_report_timezone() {
+        let now = parse_ts_timestamp("2024-03-01T00:00:02Z").unwrap();
+        for (zone, first, last, next) in [
+            ("UTC", "20240201", "20240301", "2024-03-02"),
+            ("America/Los_Angeles", "20240131", "20240229", "2024-03-01"),
+        ] {
+            let mut cli = Cli {
+                command: Some(Command::Dashboard(DashboardArgs {
+                    shared: SharedArgs {
+                        timezone: Some(zone.into()),
+                        ..shared_with_last(30)
+                    },
+                    out: "report.html".into(),
+                    demo: false,
+                })),
+                shared: SharedArgs::with_defaults(),
+            };
+            resolve_at(&mut cli, now).unwrap();
+            let (args, _, _) = window_target(&mut cli).unwrap();
+            let (start, end) = (args.since.as_deref(), args.until.as_deref());
+            assert_eq!((start, end), (Some(first), Some(last)));
+            assert!(!date_within_range(next, start, end));
         }
     }
 
@@ -192,6 +225,7 @@ mod tests {
             panic!("expected monthly command");
         };
         assert!(shared.since.is_none());
+        assert!(shared.until.is_none());
     }
 
     #[test]
