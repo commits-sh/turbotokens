@@ -79,6 +79,8 @@ pub struct TokenTotals {
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
     pub cost: f64,
+    /// A zero estimate can be a free model or a missing rate.
+    pub zero_cost_tokens: u64,
 }
 
 impl TokenTotals {
@@ -92,6 +94,9 @@ impl TokenTotals {
             .cache_read_tokens
             .saturating_add(usage.cache_read_input_tokens);
         self.cost += cost;
+        if cost == 0.0 {
+            self.zero_cost_tokens = self.zero_cost_tokens.saturating_add(total_tokens(usage));
+        }
     }
 
     pub fn subtract(&mut self, usage: TokenUsageRaw, cost: f64) {
@@ -103,7 +108,15 @@ impl TokenTotals {
         self.cache_read_tokens = self
             .cache_read_tokens
             .saturating_sub(usage.cache_read_input_tokens);
-        self.cost -= cost;
+        if cost == 0.0 {
+            self.zero_cost_tokens = self.zero_cost_tokens.saturating_sub(total_tokens(usage));
+        }
+        // Avoid a rounding remainder after the last priced row is retracted.
+        self.cost = if self.total() == self.zero_cost_tokens {
+            0.0
+        } else {
+            (self.cost - cost).max(0.0)
+        };
     }
 
     pub fn total(&self) -> u64 {
@@ -429,6 +442,9 @@ impl TotalsStream {
         });
         if !self.no_cost {
             value["cost"] = json!(json_float(totals.cost));
+            if totals.zero_cost_tokens > 0 {
+                value["zeroCostTokens"] = json!(totals.zero_cost_tokens);
+            }
         }
         write_json_line(out, &value)?;
         self.last = Some((Instant::now(), book.today.clone(), totals.clone()));
@@ -1013,6 +1029,31 @@ mod tests {
     }
 
     #[test]
+    fn totals_flag_zero_priced_usage_until_replaced_and_hide_it_in_no_cost_mode() {
+        let mut book = LiveBook::new("2026-07-27".into());
+        let mut burn = Burn::default();
+        let mut event = event_with_control_labels();
+        book.add_contribution(&event);
+        event.cost = 0.0;
+        book.add_contribution(&event);
+        let row = |no_cost, book: &LiveBook, burn: &mut Burn| {
+            let mut out = Vec::new();
+            TotalsStream::new("claude", no_cost)
+                .write(&mut out, book, burn)
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+        };
+        let mixed = row(false, &book, &mut burn);
+        assert_eq!(mixed["totalTokens"], 200);
+        assert_eq!(mixed["cost"], 0.01);
+        assert_eq!(mixed["zeroCostTokens"], 100);
+        let hidden = row(true, &book, &mut burn);
+        assert!(hidden.get("cost").is_none() && hidden.get("zeroCostTokens").is_none());
+        book.subtract_contribution(&event);
+        assert!(row(false, &book, &mut burn).get("zeroCostTokens").is_none());
+    }
+
+    #[test]
     fn totals_include_rate_and_respect_no_cost() {
         let mut out = Vec::new();
         let mut burn = Burn::default();
@@ -1303,6 +1344,7 @@ mod tests {
                 cache_creation_tokens: 2,
                 cache_read_tokens: 1,
                 cost: 0.25,
+                zero_cost_tokens: 0,
             }
         );
         assert_eq!(running.total(), 13);

@@ -40,6 +40,18 @@ test("snapshots replace, allow corrections and ignore delayed older messages", (
   assert.equal(report.inputTokens + report.outputTokens + report.cacheReadTokens + report.cacheCreationTokens,253);
 });
 
+test("zero cost warnings follow corrections and never exceed the source total", () => {
+  const sources = parseSources(["claude","codex"]);
+  accept(sources[0],{...sample("claude",1),zeroCostTokens:45});
+  accept(sources[1],{...sample("codex",2),zeroCostTokens:117,cost:0});
+  assert.equal(snapshot(sources,now).zeroCostTokens,162);
+  assert.throws(()=>accept(sources[1],{...sample("codex",2),zeroCostTokens:118}),/Invalid totals/);
+  accept(sources[1],sample("codex",2,now+1));
+  assert.equal(snapshot(sources,now+1).zeroCostTokens,45);
+  accept(sources[0],sample("claude",1,now+2));
+  assert.equal(snapshot(sources,now+2).zeroCostTokens,undefined);
+});
+
 test("disconnects, stale observations, idle heartbeats and midnight do not invent fresh usage", () => {
   const sources = parseSources(["gemini","desk:grok"]);
   const [a,b] = sources;

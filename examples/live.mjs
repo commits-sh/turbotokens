@@ -52,7 +52,9 @@ export function accept(source, sample) {
   if (sample?.type !== "totals" || sample.agent !== source.agent || !Number.isFinite(at)
     || sample.date !== dateAt(at) || !FIELDS.every(k=>validCount(sample[k]))
     || !validCount(sample.totalTokens) || sample.totalTokens !== FIELDS.reduce((v,k)=>v+sample[k],0)
-    || !validNumber(sample.tokensPerMinute) || (sample.cost != null && !validNumber(sample.cost)))
+    || !validNumber(sample.tokensPerMinute) || (sample.cost != null && !validNumber(sample.cost))
+    || (sample.zeroCostTokens != null && (sample.cost == null || !validCount(sample.zeroCostTokens)
+      || sample.zeroCostTokens > sample.totalTokens)))
     throw Error("Invalid totals. Use a Turbo Tokens build that supports stream --totals.");
   if (source.at > at) return false;
   // A replayed line or a heartbeat must never increment a counter.
@@ -71,6 +73,7 @@ export function snapshot(sources, now = Date.now()) {
     if (today) {
       for (const key of [...FIELDS,"totalTokens"]) row[key] = last[key];
       if (last.cost != null) row.cost = last.cost;
+      if (last.zeroCostTokens) row.zeroCostTokens = last.zeroCostTokens;
       if (status === "live") row.tokensPerMinute = last.tokensPerMinute;
     }
     return row;
@@ -83,7 +86,11 @@ export function snapshot(sources, now = Date.now()) {
     report[key] = known.length ? sum(known,key) : null;
     if (known.length && !validCount(report[key])) throw Error("Counter exceeds the safe integer range.");
   }
-  if (known.length && known.every(row => row.cost != null)) report.cost = sum(known,"cost");
+  if (known.length && known.every(row => row.cost != null)) {
+    report.cost = sum(known,"cost");
+    const uncertain = known.reduce((count,row) => count + (row.zeroCostTokens || 0),0);
+    if (uncertain) report.zeroCostTokens = uncertain;
+  }
   report.tokensPerMinute = live.length ? sum(live,"tokensPerMinute") : null;
   return report;
 }
@@ -91,7 +98,8 @@ export function snapshot(sources, now = Date.now()) {
 function line(report) {
   const fmt = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
   const rate = item => fmt(item.tokensPerMinute) + " tok/min";
-  const price = item => item.cost == null ? "" : "  ~$" + item.cost.toFixed(2);
+  const price = item => item.cost == null ? "" : "  ~$" + item.cost.toFixed(2)
+    + (item.zeroCostTokens ? "  (" + fmt(item.zeroCostTokens) + " tokens free or unpriced)" : "");
   const title = report.date + " UTC  " + (report.complete ? "live" : "partial") + "  "
     + fmt(report.totalTokens) + " tokens  " + rate(report) + price(report);
   const details = report.sources.map(row =>

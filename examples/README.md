@@ -77,7 +77,7 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 - Store the latest row per **device, agent and date**. Supply the device identifier at the reader. Upsert on receipt, including after a restart. A correction may reduce a daily value. Keep past dates separate.
 - The first row includes today's history. A row follows a change, date rollover or 15 seconds of silence, subject to the file check interval. `observedAt` is the collector's UTC observation time. An idle heartbeat says the reader is running. It says nothing about when the agent last wrote a record.
 - `tokensPerMinute` tracks new observed tokens in a trailing five-minute window. It divides by elapsed minutes since the oldest remaining observation with a one-minute minimum. A fresh process starts at zero. This is usage throughput, which can include cached input and batched writes.
-- `cost` is estimated USD. `--no-cost` omits that field. A model with no available price can make the estimate incomplete. Inspect report warnings before using costs in a budget.
+- `cost` is estimated USD. When present, `zeroCostTokens` counts tokens in records with a zero estimate. They may be free or missing a price. Check the relevant model rates before using costs in a budget. `--no-cost` omits both fields.
 - The totals feed excludes prompts, session identifiers, file paths, projects and model names. Diagnostic output goes to stderr. Review it separately before sharing.
 - The original [event feed](../docs/usage.md#stream-token-events) starts with a snapshot and can replay history. Use it for per-event details. Avoid summing that snapshot and the replay.
 

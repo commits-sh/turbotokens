@@ -76,7 +76,7 @@ turbotokens stream --agent claude --timezone UTC --totals --offline --no-cost
 
 The first line covers today so far. Replace it on receipt of the next line for that device, agent and date. The stream sends updates on changes, day boundaries and approximately every 15 seconds while idle. The configured check interval can delay a heartbeat. Treat a missing or stale collector separately from one reporting zero activity.
 
-The rate covers new observed tokens over up to five minutes, with a minimum denominator of one minute. Startup history contributes to the daily total only. `--no-cost` leaves out the dollar estimate. See the [wire format](../examples/README.md#read-the-live-feed) and [multi-device example](../examples/live.mjs).
+The rate covers new observed tokens over up to five minutes, with a minimum denominator of one minute. Startup history contributes to the daily total only. `zeroCostTokens` appears when some records had a zero estimate. These can be free models or missing prices. `--no-cost` omits both cost fields. See the [wire format](../examples/README.md#read-the-live-feed) and [multi-device example](../examples/live.mjs).
 
 ### Stream token events
 
