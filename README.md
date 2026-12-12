@@ -23,10 +23,10 @@
 **Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write. See your last seven days without an account or API key.
 
 ```sh
-npx turbotokens --last 7
+npx --allow-scripts=turbotokens turbotokens@latest --last 7
 ```
 
-Requires Node.js and npm install scripts. **npm currently covers 18 agents.** [Install the native CLI](#install) for all 19 and the latest released prices. Add `--offline` to skip price updates. Older builds can miss prices for newer models.
+The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. **npm currently covers 18 agents.** [Install the native CLI](#install) for all 19, the latest bundled prices and the offline dashboard.
 
 > **On a Mac?** [Download Commits](https://commits.sh/download/mac) for automatic counting in the menu bar. It includes Turbo Tokens and handles updates. Pair with GitHub to [send usage totals to your profile](https://commits.sh/docs/mac-app). Requires Apple silicon and macOS 14+.
 

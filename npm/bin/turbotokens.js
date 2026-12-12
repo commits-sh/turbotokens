@@ -7,7 +7,13 @@ const fs = require("fs");
 
 const binary = path.join(__dirname, "..", "vendor", process.platform === "win32" ? "turbotokens.exe" : "turbotokens");
 if (!fs.existsSync(binary)) {
-  console.error("turbotokens: binary is missing. If install scripts are allowed, reinstall with npm install -g turbotokens --ignore-scripts=false. Otherwise use https://github.com/commits-sh/turbotokens/releases/latest");
+  console.error([
+    "turbotokens: binary is missing. The installer downloads and verifies the native CLI.",
+    "If your policy permits install scripts, use the command for your npm version (npm -v).",
+    "npm 12+: npm install -g --allow-scripts=turbotokens turbotokens",
+    "npm 11 and earlier: npm install -g turbotokens --ignore-scripts=false",
+    "Native downloads: https://github.com/commits-sh/turbotokens/releases/latest",
+  ].join("\n"));
   process.exit(1);
 }
 const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
