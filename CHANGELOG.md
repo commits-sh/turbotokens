@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 · 2026-12-12
 
 - Count records with variable fractional timestamp precision, including microseconds and nanoseconds. Rescan Claude caches that may have missed those records.
 - Price live Codex usage at the recorded service tier and count cached input toward the long-context threshold, including provider-prefixed model names.
