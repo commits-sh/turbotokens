@@ -11,7 +11,7 @@ let environment = process.env;
 const run = (command, args, options = {}) => execFileSync(command, args, {
   encoding: 'utf8', shell: process.platform === 'win32', env: environment, ...options,
 });
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'turbotokens-npm-'));
+const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turbotokens-npm-')));
 try {
   if (process.platform === 'win32') {
     // Prove installation ignores a conflicting tar.exe earlier on PATH.
@@ -23,14 +23,20 @@ try {
     environment[pathKey] = shadow + path.delimiter + (environment[pathKey] || '');
     assert.equal(run('tar', ['--version']).trim(), process.version);
   }
-  const packed = JSON.parse(run(npm, ['pack', path.join(root, 'npm'), '--json'], { cwd: temporary }))[0];
+  const report = JSON.parse(run(npm, ['pack', path.join(root, 'npm'), '--json'], { cwd: temporary }));
+  const packed = Array.isArray(report) ? report[0] : report.turbotokens;
   assert(packed.files.some(file => file.path === 'bin/turbotokens.js'));
   assert(packed.files.some(file => file.path === 'LICENSE'));
   assert(!packed.files.some(file => file.path.startsWith('vendor/')));
   // npm 6 treats --prefix as a global install on Windows even with --global=false.
   // Use a real project directory so every supported npm version creates a local shim.
-  fs.writeFileSync(path.join(temporary, 'package.json'), JSON.stringify({ name: 'turbotokens-smoke', private: true }));
-  run(npm, ['install', '--global=false', '--ignore-scripts=false', '--no-audit', '--no-fund', path.join(temporary, packed.filename)], { cwd: temporary });
+  const tarball = path.join(temporary, packed.filename);
+  // npm 12 identifies a local tarball by its file spec, not its package name.
+  // Permit only the package under test, in this disposable project.
+  const fileSpec = 'file:' + tarball;
+  const project = { name: 'turbotokens-smoke', private: true, allowScripts: { [fileSpec]: true } };
+  fs.writeFileSync(path.join(temporary, 'package.json'), JSON.stringify(project));
+  run(npm, ['install', '--global=false', '--ignore-scripts=false', '--no-audit', '--no-fund', tarball], { cwd: temporary });
   const executable = path.join(temporary, 'node_modules', '.bin', process.platform === 'win32' ? 'turbotokens.cmd' : 'turbotokens');
   const version = require('../npm/package.json').version;
   assert.equal(run(executable, ['--version']).trim(), `turbotokens ${version}`);
@@ -46,7 +52,9 @@ try {
   assert.match(run(executable, ['completions', '--help']), /bash\|zsh\|fish/);
   // Also exercise the global install recommended in the README, with a private prefix.
   const globalPrefix = path.join(temporary, 'global');
-  run(npm, ['install', '--global', '--prefix', globalPrefix, '--ignore-scripts=false', '--no-audit', '--no-fund', path.join(temporary, packed.filename)], { cwd: temporary });
+  const npmMajor = Number.parseInt(run(npm, ['--version']), 10);
+  const allowInstaller = npmMajor >= 12 ? ['--allow-scripts=' + fileSpec] : [];
+  run(npm, ['install', '--global', '--prefix', globalPrefix, '--ignore-scripts=false', ...allowInstaller, '--no-audit', '--no-fund', tarball], { cwd: temporary });
   const globalExecutable = process.platform === 'win32'
     ? path.join(globalPrefix, 'turbotokens.cmd')
     : path.join(globalPrefix, 'bin', 'turbotokens');

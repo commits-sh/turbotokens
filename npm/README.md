@@ -1,6 +1,8 @@
 <p align="center">
   <picture>
+    <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/hero-mobile-still.svg">
     <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/hero-still.svg">
+    <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/hero-mobile.svg">
     <img src="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/hero.svg" alt="Turbo Tokens by commits.sh" width="100%">
   </picture>
 </p>
@@ -8,15 +10,17 @@
 **Track token usage and estimated cost across coding agents.** Turbo Tokens reads the local logs written by Claude Code, Codex, Gemini CLI and other agents. See the last week across detected agents in a single command.
 
 ```sh
-npx turbotokens --last 7
+npx --allow-scripts=turbotokens turbotokens@latest --last 7
 ```
+
+With npm 11 or earlier, use `npx turbotokens@latest --last 7`. The npm 12 option above lets only Turbo Tokens run its installer. It downloads and checks the native binary. If you prefer to skip install scripts, use the [native downloads](https://github.com/commits-sh/turbotokens/releases/latest).
 
 [Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon, macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
 
 ## Open an offline dashboard
 
 ```sh
-npx turbotokens dashboard --last 30 --timezone UTC --out report.html
+npx --allow-scripts=turbotokens turbotokens@latest dashboard --last 30 --timezone UTC --out report.html
 ```
 
 Open `report.html` locally. Compare two seven-day periods, group by agent or model and inspect cache use and estimated cost. Use `--demo` in place of `--last 30` to try synthetic data first. Keep personal reports private.
@@ -24,12 +28,12 @@ Open `report.html` locally. Compare two seven-day periods, group by agent or mod
 ## Install the CLI
 
 ```sh
-npm install -g turbotokens
+npm install -g --allow-scripts=turbotokens turbotokens
 turbotokens --version
 turbotokens doctor
 ```
 
-This package downloads the matching native release, verifies its SHA-256 checksum and exposes the `turbotokens` executable. npm install scripts must be enabled. If your environment disables those scripts, use the [native downloads](https://github.com/commits-sh/turbotokens/releases/latest) for macOS, Linux or Windows on x64 and ARM64. Version availability can differ across channels.
+Run `npm -v` to check your version. On npm 11 and earlier, omit `--allow-scripts=turbotokens` from all commands. The installer checks the SHA-256 of the download before extraction.
 
 ## What did each agent use?
 
@@ -39,7 +43,7 @@ turbotokens codex session
 turbotokens daily --last 30 --offline --timezone UTC --by-agent --json > laptop.json
 ```
 
-[Download the standalone dashboard](https://github.com/commits-sh/turbotokens/blob/main/examples/dashboard.html) with **Download raw file**. Open the HTML and select **Import JSON** to explore a v1.2.1 daily export. To compare devices, select files from separate histories together. The chart runs offline.
+[Download the standalone dashboard](https://github.com/commits-sh/turbotokens/blob/main/examples/dashboard.html) with **Download raw file**. Open the HTML and select **Import JSON** to explore a daily export from v1.2.1 or later. To compare devices, select files from separate histories together. The chart runs offline.
 
 For an existing ccusage integration, start with `turbotokens claude daily --offline --json`. Choose an explicit agent to avoid the different combined JSON format. This package exposes the native CLI. For JavaScript, see the [subprocess example](https://github.com/commits-sh/turbotokens/blob/main/docs/migrating-from-ccusage.md).
 

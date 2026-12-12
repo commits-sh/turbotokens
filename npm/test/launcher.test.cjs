@@ -56,6 +56,8 @@ test("reports a missing native binary", (t) => {
   const result = run(launcher, ["--version"]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /binary is missing/);
+  assert.match(result.stderr, /npm install -g --allow-scripts=turbotokens turbotokens/);
+  assert.match(result.stderr, /github\.com\/commits-sh\/turbotokens\/releases\/latest/);
   assert.match(result.stderr, /--ignore-scripts=false/);
 });
 
@@ -94,23 +96,25 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     `;
     const wrapper = spawn(runtime, [launcher, "-e", code, cleanupFile, signal], {
       stdio: ["ignore", "pipe", "pipe"],
+      // Own a process group so a timeout before the child's PID is known
+      // cannot leave the synthetic keep-alive process running.
+      detached: true,
     });
-    let childPid;
+    let finished = false;
     t.after(() => {
-      wrapper.kill("SIGKILL");
-      if (childPid) {
-        try { process.kill(childPid, "SIGKILL"); } catch (error) {
-          if (error.code !== "ESRCH") throw error;
-        }
+      if (finished || !wrapper.pid) return;
+      try { process.kill(-wrapper.pid, "SIGKILL"); } catch (error) {
+        if (error.code !== "ESRCH") throw error;
       }
     });
     const exited = once(wrapper, "exit");
     const [ready] = await once(wrapper.stdout, "data");
-    childPid = Number(ready.toString());
+    const childPid = Number(ready.toString());
     assert(childPid > 0);
     wrapper.kill(signal);
     assert.deepEqual(await exited, [0, null]);
     assert.equal(fs.readFileSync(cleanupFile, "utf8"), signal);
     assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+    finished = true;
   });
 }
