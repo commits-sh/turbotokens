@@ -14,7 +14,18 @@ Download the raw [HTML file](dashboard.html) and open it locally. The [sample ge
 1. Choose **Est. cost** to compare spending with token volume.
 2. Choose **7D** to compare with the previous seven calendar days. Select a bar to inspect that period. On the keyboard, use the arrow keys, Enter and Escape.
 3. Group by **Model** or **Device**. Use the filters to compare a single agent on both machines. On a phone, expand a table row to see additional columns.
-4. Choose **Efficiency** from the table heading. **CSV** exports the filtered daily rows. **Save card** creates a separate summary SVG without agent, device, model, session or project names.
+4. Choose **Efficiency** from the table heading. **CSV** exports the filtered daily rows, or both sets of values when comparing periods. **Save card** creates a separate summary SVG without agent, device, model, session or project names.
+
+### Trace a change in spending
+
+Open [the sample report](dashboard.html). The week of December 5–11 used **844,674 more tokens** than November 28–December 4, but its estimated cost fell by **$3.74**. Find out where the difference came from.
+
+1. Select **7D**, then **What changed?** under the summary. You can also select **Period changes** in the table heading. The comparison uses the immediately preceding window with the same number of calendar days.
+2. Choose **Est. cost** and group by **Model**. The largest decrease is `gpt-6.3-astra`, down **$5.83**. Higher spend on four other models offsets part of that decrease.
+3. Switch to **Device**. The workstation estimate fell **$5.58** and the laptop estimate rose **$1.84**. This is another way to group the same change. Adding the two views would count the difference twice.
+4. Filter by an agent, model or device to apply the same selection to both periods. Select a bar to narrow the comparison. Export **CSV** for the two windows, values and signed changes. The export includes the chosen group labels.
+
+Change is current minus earlier, calculated before rounding. A missing group inside the covered dates contributes zero for that period. Gaps in log collection can look like a decrease. A dash in a cost column means pricing is missing or incomplete. Bars point left for decreases and right for increases, scaled independently within each column.
 
 ### Bring your own history
 

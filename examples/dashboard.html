@@ -87,6 +87,9 @@ header { min-height:84px; border-bottom:1px solid var(--line) }
 #kpis { border-top:1px solid var(--line); margin:22px 0 0; padding:22px 0 16px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px }
 #insight { border-bottom:1px solid var(--line); padding-bottom:20px; margin:0 0 28px; font-size:14px; color:#b8c6c2 }
 #insight strong { color:#e6f6ef; font-weight:500 }
+#insight button,#compare button { color:var(--green); font:inherit; min-height:24px }
+#compare { margin:18px 0 0; line-height:1.55; color:#b8c6c2 }
+#compare strong { color:var(--ink); font-weight:500 }
 #measure { font-size:19px; font-weight:600; padding:0 20px 0 0; border-color:transparent; background-color:transparent; max-width:100% }
 #measure:hover { color:var(--green) }
 dt,.small,footer,#notice,#empty { color:var(--muted); font-size:14px }
@@ -105,6 +108,11 @@ td,.num { font-family:var(--mono); letter-spacing:-.035em }
 td:first-child,.detail { font:500 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; letter-spacing:normal }
 td .row { gap:8px }
 td.total { font-weight:600; color:var(--ink) }
+td.delta { overflow-wrap:anywhere }
+td .diverge { margin:5px 0 0 auto; width:min(100%,88px); position:relative; height:4px; border-radius:1px; background:#202a2a }
+td .diverge::after { content:""; position:absolute; left:50%; top:-2px; height:8px; width:1px; background:#78908a }
+td .diverge span { position:absolute; height:100%; background:#89aeff; left:50% }
+td .diverge .less { right:50%; left:auto; background:#edb978 }
 tbody tr:hover { background:var(--panel) }
 td.extra,.detail,td .open { display:none }
 table.compact .secondary { display:none }
@@ -234,7 +242,7 @@ code { font:13px/1.45 var(--mono); overflow-wrap:anywhere; color:var(--ink) }
   </section>
   <section id="breakdown" aria-labelledby="breakdown-title">
     <div class="wrap split">
-      <h2 id="breakdown-title"><select id="measure" aria-label="Breakdown metrics"><option value="tokens">Token breakdown</option><option value="efficiency">Efficiency</option></select></h2>
+      <h2 id="breakdown-title"><select id="measure" aria-label="Breakdown metrics"><option value="tokens">Token breakdown</option><option value="changes">Period changes</option><option value="efficiency">Efficiency</option></select></h2>
       <div class="row tools">
         <div class="switch" id="group" role="group" aria-label="Group by">
           <button data-value="agent">Agent</button><button data-value="model">Model</button><button data-value="device">Device</button>
@@ -248,6 +256,7 @@ code { font:13px/1.45 var(--mono); overflow-wrap:anywhere; color:var(--ink) }
       <select id="device" aria-label="Filter by device"></select>
       <button id="reset" class="plain" hidden>Reset filters ×</button>
     </div>
+    <div class="small" id="compare" hidden></div>
     <table id="table" aria-label="Usage breakdown"><thead></thead><tbody></tbody></table>
     <div class="small" id="note"></div>
   </section>
@@ -274,8 +283,8 @@ code { font:13px/1.45 var(--mono); overflow-wrap:anywhere; color:var(--ink) }
     <dt>Input per output</dt><dd>All input, including caches, divided by output. An agent that reuses a long context may have a high ratio. Compare similar tasks.</dd>
     <dt>Est. cost</dt><dd>Reported or estimated USD from the logs and the CLI price table. Pricing can be missing, stale or different from your bill. A zero estimate can also mean the model was free.</dd>
     <dt>Per 1K output</dt><dd>Total estimated cost divided by output tokens, multiplied by 1,000. This includes the cost of inputs. Task difficulty and output quality are outside the report.</dd>
-    <dt>Comparisons</dt><dd>Select 7D or a single bar to compare with the previous period of equal length when available. Calendar days without logs count as zero. Gaps in recording can affect comparisons.</dd>
-    <dt>Exports</dt><dd>CSV includes filtered daily records with model and device labels. A saved card contains only dates and aggregate counts. The original HTML can contain sensitive model names and usage patterns.</dd>
+    <dt>Period changes</dt><dd>Select 7D or a single bar to compare with the previous period of equal length. Each change is the current value minus the earlier one. Bars start at zero in the center. Compare lengths within a column. Missing days and absent groups inside the covered dates count as zero. Gaps in recording can affect comparisons. A dash means the price is unavailable or incomplete.</dd>
+    <dt>Exports</dt><dd>CSV includes filtered daily records with model and device labels. In Period changes it includes the grouped values and differences for both periods. A saved card contains only dates and aggregate counts. The original HTML can contain sensitive model names and usage patterns.</dd>
   </dl>
 </dialog>
 <dialog id="sharing" aria-labelledby="sharing-title">
@@ -548,7 +557,24 @@ function coverage(rows, report = {}) {
 function previousPeriod(rows, start, end, earliest) {
   const from = start - (end - start + 1);
   if (from < earliest) return null;
-  return { start:from, end:start-1, ...summarize(rows.filter(row => row.day >= from && row.day < start)) };
+  const previous = rows.filter(row => row.day >= from && row.day < start);
+  return { start:from, end:start-1, rows:previous, ...summarize(previous) };
+}
+
+function periodChanges(earlier, current, key) {
+  const indexed = rows => new Map(groupBy(rows,key).map(group => [group.name,group]));
+  const before = indexed(earlier), after = indexed(current);
+  // A group that didn't occur spent zero. A recorded group without a
+  // trustworthy price has an unknown cost, even if its subtotal is positive.
+  const price = group => !group ? 0 : group.partial ? null : group.cost ?? 0;
+  return [...new Set([...before.keys(),...after.keys()])].map(name => {
+    const a = before.get(name), b = after.get(name);
+    const oldTokens = a?.tokens || 0, tokens = b?.tokens || 0;
+    const oldCost = price(a), cost = price(b);
+    const costChange = oldCost == null || cost == null ? null : cost - oldCost;
+    return {name,oldTokens,tokens,tokenChange:tokens-oldTokens,oldCost,cost,
+      costChange:costChange != null && Math.abs(costChange) < 1e-12 ? 0 : costChange};
+  });
 }
 
 function series(rows, start, end, capacity = 55) {
@@ -565,13 +591,25 @@ function series(rows, start, end, capacity = 55) {
   return bins.map(bin => ({ ...bin, ...summarize(bin.rows), parts:groupBy(bin.rows, "agent") }));
 }
 
+function quote(value) {
+  if (value == null) return "";
+  if (typeof value === "number") return String(value);
+  const safe = /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(value) ? "'" + value : value;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+function changesCsv(groups, key, prior, current, withCost) {
+  const header = ["previous_start","previous_end","current_start","current_end",key,
+    "previous_tokens","current_tokens","change_tokens"];
+  if (withCost) header.push("previous_usd","current_usd","change_usd");
+  const dates = [prior.start,prior.end,current.start,current.end].map(iso);
+  return [header.join(","),...groups.map(row => [
+    ...dates,row.name,row.oldTokens,row.tokens,row.tokenChange,
+    ...(withCost ? [row.oldCost,row.cost,row.costChange] : [])
+  ].map(quote).join(","))].join("\r\n") + "\r\n";
+}
+
 function csv(rows) {
-  const quote = value => {
-    if (value == null) return "";
-    if (typeof value === "number") return String(value);
-    const safe = /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(value) ? "'" + value : value;
-    return '"' + safe.replaceAll('"', '""') + '"';
-  };
   const header = "date,device,agent,model,input,cache_write,cache_read,output,other,total_tokens,estimated_usd,price_status";
   return [header, ...rows.map(row => [
     iso(row.day), row.device, row.agent, row.model, ...quantities.map(k => row[k]), row.tokens,
@@ -679,6 +717,16 @@ function explain(summary) {
     const trend = change === 0 ? "Unchanged" : amount + (change > 0 ? " more" : " fewer") + delta;
     insight.append(text("strong", trend.replace(" fewer", key === "cost" ? " less" : " fewer")),
       " compared with " + period(previous.start,previous.end) + ".");
+    if ($("measure").value !== "changes") {
+      const link = text("button","What changed?","plain");
+      link.onclick = () => {
+        $("measure").value = "changes";
+        chooseMeasure();
+        $("measure").focus();
+        $("breakdown").scrollIntoView({block:"nearest"});
+      };
+      insight.append(" ",link);
+    }
     return;
   }
   const agents = groupBy(selected,"agent");
@@ -875,21 +923,77 @@ $("plot").onkeydown = event => {
   inspect(i);
 };
 
+function chooseMeasure() {
+  state.asc = false;
+  state.sort = $("measure").value === "changes"
+    ? state.metric === "cost" ? "costChange" : "tokenChange"
+    : state.metric;
+  draw();
+}
+
+function comparisonCaption(groups, hasPrices) {
+  const caption = $("compare");
+  caption.replaceChildren();
+  if (!previous) {
+    caption.append("The data doesn’t cover an earlier period of equal length. ");
+    if (span.end - span.start >= 13) {
+      const button = text("button","Compare the last 7 days","plain");
+      button.onclick = () => {
+        state.window = "7";
+        state.pin = null;
+        chooseMeasure();
+        $("measure").focus({preventScroll:true});
+      };
+      caption.append(button);
+    } else {
+      caption.append("Select a later bar or import a longer history.");
+    }
+    return;
+  }
+  caption.append("Earlier ",text("strong",period(previous.start,previous.end)),
+    " · Current ",text("strong",period(extent.start,extent.end)), ". Missing days count as zero.");
+  if (hasPrices && groups.some(group=>group.costChange == null))
+    caption.append(" A dash means pricing is incomplete.");
+}
+
 function drawTable() {
   const table = $("table");
   const title = state.group[0].toUpperCase() + state.group.slice(1);
   const efficiency = $("measure").value === "efficiency";
-  const fields = efficiency
-    ? [["name",title],["active","Active days"],["cache","Cache read %"],["ratio","Input / output"],["output","Output"]]
-    : [["name",title],["input","Input"],["write","Cache writes"],["read","Cache reads"],["output","Output"]];
-  if (!efficiency && selected.some(row => row.extra > 0)) fields.push(["extra","Other"]);
-  fields.push(["tokens","Total tokens"]);
-  if (data.some(row => row.cost > 0)) fields.push(["cost","Est. cost"], ["perK","$/1K out"]);
-  const required = efficiency ? ["name","cache","perK"] : ["name","tokens","cost"];
+  const changes = $("measure").value === "changes";
+  const hasPrices = data.some(row => row.cost > 0);
+  const groups = changes ? (previous ? periodChanges(previous.rows,selected,state.group) : []) : groupBy(selected,state.group);
+  $("compare").hidden = !changes;
+  $("csv").disabled = !groups.length;
+  $("csv").title = changes ? "Export changes as CSV" : "Export selected rows as CSV";
+  $("csv").setAttribute("aria-label",$("csv").title);
+  table.hidden = changes && !previous;
+  table.setAttribute("aria-label", changes ? "Changes from previous period" : "Usage breakdown");
+  if (changes) comparisonCaption(groups,hasPrices);
+  if (table.hidden) return;
+  const fields = [["name",title]];
+  if (changes) {
+    fields.push(["oldTokens","Earlier tokens"],["tokens","Current tokens"],["tokenChange","Δ tokens"]);
+    if (hasPrices) fields.push(["oldCost","Earlier cost"],["cost","Current cost"],["costChange","Δ cost"]);
+  } else {
+    if (efficiency) fields.push(["active","Active days"],["cache","Cache read %"],["ratio","Input / output"],["output","Output"]);
+    else fields.push(["input","Input"],["write","Cache writes"],["read","Cache reads"],["output","Output"]);
+    if (!efficiency && selected.some(row => row.extra > 0)) fields.push(["extra","Other"]);
+    fields.push(["tokens","Total tokens"]);
+    if (hasPrices) fields.push(["cost","Est. cost"], ["perK","$/1K out"]);
+  }
+  const required = changes ? ["name","tokenChange","costChange"]
+    : efficiency ? ["name","cache","perK"] : ["name","tokens","cost"];
+  const signed = (n, format) => n == null ? "—" : (n < 0 ? "−" : n > 0 ? "+" : "") + format(Math.abs(n));
   const fmt = (row,key) => key === "name" ? display(state.group,row.name)
     : key === "cache" ? percent(row[key]) : key === "ratio" ? row[key]?.toFixed(1) ?? "—"
-    : ["cost","perK"].includes(key) ? usd(row[key]) : tokens(row[key]);
-  const groups = groupBy(selected,state.group);
+    : key === "tokenChange" ? signed(row[key],tokens) : key === "costChange" ? signed(row[key],usd)
+    : ["cost","oldCost","perK"].includes(key) ? usd(row[key]) : tokens(row[key]);
+  const maxima = {};
+  if (changes) {
+    for (const id of ["tokenChange","costChange"])
+      maxima[id] = groups.reduce((m,item)=>Math.max(m,Math.abs(item[id] ?? 0)),0);
+  }
   if (!fields.some(([key])=>key===state.sort)) state.sort="tokens";
   const key = state.sort;
   groups.sort((a,b) => {
@@ -933,6 +1037,15 @@ function drawTable() {
       } else {
         td.textContent = value;
         td.className = required.includes(id) ? "total" : "secondary";
+        if (maxima[id] && item[id] != null) {
+          td.classList.add("delta");
+          const track = text("div","","diverge");
+          track.setAttribute("aria-hidden","true");
+          const bar = text("span","",item[id] < 0 ? "less" : "");
+          bar.style.width = (50 * Math.abs(item[id]) / maxima[id]) + "%";
+          track.append(bar);
+          td.append(track);
+        }
       }
     }
     const details = table.tBodies[0].insertRow();
@@ -951,6 +1064,13 @@ function drawTable() {
       open.setAttribute("aria-expanded",String(!details.hidden));
     };
   }
+  fitTable();
+}
+
+// Resizing changes the columns that fit. Keep the current sort, focus
+// and expanded rows intact when a phone's address bar changes height.
+function fitTable() {
+  const table = $("table");
   table.classList.remove("compact");
   if (table.parentNode.clientWidth < 860 || table.offsetWidth > table.parentNode.clientWidth)
     table.classList.add("compact");
@@ -961,11 +1081,11 @@ for (const name of ["window","metric","group"]) $(name).onclick = event => {
   if (!button) return;
   state[name] = button.dataset.value;
   if (name === "window") state.pin = null;
-  if (name === "metric") { state.sort = state.metric; state.asc = false; }
+  if (name === "metric") return chooseMeasure();
   draw();
 };
 for (const key of kinds) $(key).onchange = () => { state.pin = null; draw(); };
-$("measure").onchange = drawTable;
+$("measure").onchange = chooseMeasure;
 $("reset").onclick = () => {
   for (const key of kinds) $(key).value = "";
   choose(null);
@@ -979,7 +1099,13 @@ function download(blob, filename) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
-$("csv").onclick = () => download(new Blob([csv(selected)],{type:"text/csv;charset=utf-8"}),"turbotokens.csv");
+$("csv").onclick = () => {
+  const changes = $("measure").value === "changes";
+  const contents = changes
+    ? changesCsv(periodChanges(previous.rows,selected,state.group),state.group,previous,extent,data.some(row=>row.cost>0))
+    : csv(selected);
+  download(new Blob([contents],{type:"text/csv;charset=utf-8"}),changes ? "turbotokens-changes.csv" : "turbotokens.csv");
+};
 
 // Build a new SVG from aggregates only. Never serialize the interactive
 // chart, because its accessibility labels can contain model and device IDs.
@@ -1059,7 +1185,7 @@ document.ondrop = event => {
 let resize;
 window.onresize = () => {
   cancelAnimationFrame(resize);
-  resize = requestAnimationFrame(() => { if (span) { drawPlot(); drawTable(); } });
+  resize = requestAnimationFrame(() => { if (span) { drawPlot(); fitTable(); } });
 };
 try {
   const report = JSON.parse($("report-data").textContent);

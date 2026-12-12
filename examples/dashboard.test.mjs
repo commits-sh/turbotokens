@@ -7,7 +7,7 @@ const html = readFileSync(new URL("./dashboard.html", import.meta.url), "utf8");
 const block = id => html.split('id="' + id + '">')[1].split("</script>")[0];
 const context = vm.createContext({});
 vm.runInContext(block("analytics"), context);
-const { parseReport, sampleRows, combine, dayIndex, summarize, groupBy, coverage, series, previousPeriod, csv } = context;
+const { parseReport, sampleRows, combine, dayIndex, summarize, groupBy, coverage, series, previousPeriod, periodChanges, changesCsv, csv } = context;
 const sample = sampleRows(JSON.parse(block("sample-data")));
 const model = {modelName:"demo", inputTokens:45, outputTokens:5, cacheReadTokens:20, cacheCreationTokens:15, cost:1.25};
 const agent = {...model, agent:"claude", totalTokens:85, totalCost:1.25, modelBreakdowns:[model]};
@@ -124,6 +124,47 @@ test("UTC ranges include empty days and compare equal windows across a leap day"
   assert.ok(sparse.length<=55);
   assert.equal(sparse.reduce((s,r)=>s+r.tokens,0),170);
   assert.equal(coverage([]),null);
+});
+
+test("the sample uses more tokens but costs less in the last week, and every grouping reconciles", () => {
+  const {start,end} = coverage(sample);
+  const earlier = previousPeriod(sample,end-6,end,start);
+  const current = sample.filter(row=>row.day >= end-6);
+  assert.equal(summarize(current).tokens-earlier.tokens,844674);
+  assert.equal((earlier.cost-summarize(current).cost).toFixed(2),"3.74");
+  for (const key of ["agent","model","device"]) {
+    const changes = periodChanges(earlier.rows,current,key);
+    assert.equal(changes.reduce((sum,row)=>sum+row.tokenChange,0),844674);
+    assert.ok(Math.abs(changes.reduce((sum,row)=>sum+row.costChange,0)+3.740154)<1e-8);
+  }
+  const [largestDrop] = periodChanges(earlier.rows,current,"model").sort((a,b)=>a.costChange-b.costChange);
+  assert.equal(largestDrop.name,"gpt-6.3-astra");
+  assert.equal(largestDrop.costChange.toFixed(2),"-5.83");
+});
+
+test("period changes keep departed and new sources and suppress incomplete costs", () => {
+  const base = read()[0];
+  const old = [{...base,model:"gone"},{...base,model:"unknown",cost:null},base];
+  const current = [{...base,model:"new"},{...base,model:"unknown"},base,{...base,cost:0}];
+  const changes = new Map(periodChanges(old,current,"model").map(row=>[row.name,row]));
+  assert.equal(changes.get("gone").tokenChange,-85);
+  assert.equal(changes.get("gone").costChange,-1.25);
+  assert.equal(changes.get("new").tokenChange,85);
+  assert.equal(changes.get("new").costChange,1.25);
+  assert.equal(changes.get("unknown").costChange,null);
+  assert.equal(changes.get("demo").costChange,null);
+  assert.equal(changes.get("demo").tokenChange,85);
+  assert.equal(periodChanges([],[],"agent").length,0);
+});
+
+test("comparison CSV has both date windows and guards formula-like labels", () => {
+  const base = {...read()[0],device:"=1+1"};
+  const earlier = {start:base.day-1,end:base.day-1};
+  const now = {start:base.day,end:base.day};
+  const groups = periodChanges([base],[],"device");
+  const out = changesCsv(groups,"device",earlier,now,true);
+  assert.match(out,/"2026-11-30","2026-11-30","2026-12-01","2026-12-01","'=1\+1",85,0,-85,1\.25,0,-1\.25\r\n$/);
+  assert.doesNotMatch(changesCsv(groups,"device",earlier,now,false),/usd|1\.25/);
 });
 
 test("rejects malformed imports, unsafe numbers and double-counted reports", () => {

@@ -43,6 +43,8 @@ In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of esti
   </picture>
 </a>
 
+**What changed last week?** Choose **7D → What changed? → Model**. In the sample, usage rose by **844,674 tokens** while estimated cost fell by **$3.74**. [Follow the change across models and devices](examples/README.md#trace-a-change-in-spending).
+
 **Use your own data.** Run this on each machine with the [native CLI](#install), giving each file a different name. Select the files together under **Import JSON** to replace the sample. Use separate histories so synced logs don't count twice.
 
 ```sh

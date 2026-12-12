@@ -7,6 +7,7 @@
 - Preserve the opening count of an actively growing Claude log and discover a first session created while watching an empty machine.
 - Skip copied histories in live Codex forks and archived logs. Read large transcripts in bounded chunks, and fold missing service-tier metadata into the original cost.
 - Add `dashboard` to write an offline HTML report with date, model, device and agent breakdowns, cost comparisons and CSV and SVG exports. The [standalone example](examples/dashboard.html) also imports v1.2.1 daily exports.
+- Compare equal periods by model, device or agent. Export signed token and cost changes, including sources that appear in only one period.
 - Add `stream --totals` with daily replacement snapshots, observed tokens per minute, zero-priced token counts, heartbeats and optional `--no-cost`. Include a [multi-machine Node example](examples/live.mjs) with a local browser chart.
 - Emit the net increase when a cumulative Claude response grows, reduce stream startup memory and reuse cached days for eligible Claude weekly and monthly reports. [Reproduce the measurements](rust/bench/README.md).
 - Respect contributor tiers in pricing matches, refresh offline GPT and Claude rates and support price changes beyond 272,000 input tokens where applicable.
