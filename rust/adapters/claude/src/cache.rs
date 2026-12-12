@@ -25,11 +25,12 @@ const MAGIC: &[u8; 4] = b"CCPC";
 // Version 4 invalidates caches that omitted rows whose
 // `message.usage.iterations[].model` is null (fixed in 1.1.7, whose unchanged
 // version kept serving those omissions from warm caches).
-const VERSION: u32 = 4;
+// Version 5 rescans rows previously omitted for non-millisecond fractions.
+const VERSION: u32 = 5;
 
 const REPORT_MAGIC: &[u8; 4] = b"CCRB";
 // Reports are aggregated from cached rows, so they move with VERSION.
-const REPORT_VERSION: u32 = 3;
+const REPORT_VERSION: u32 = 4;
 const REPORT_SLOT_COUNT: u64 = 256;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

@@ -110,9 +110,22 @@ pub fn utc_now() -> TimestampMs {
 
 pub fn parse_ts_timestamp(value: &str) -> Option<TimestampMs> {
     let bytes = value.as_bytes();
-    let (millis, timezone_start) = match bytes.len() {
-        20 | 25 if bytes[19] == b'Z' || bytes[19] == b'+' || bytes[19] == b'-' => (0, 19),
-        24 | 29 if bytes[19] == b'.' => (parse_digits(&bytes[20..23])?, 23),
+    let (millis, timezone_start) = match bytes.get(19)? {
+        b'Z' | b'+' | b'-' => (0, 19),
+        b'.' => {
+            // Logs may use Python's microseconds or nanoseconds. Validate the
+            // entire fraction, truncating to the precision of TimestampMs.
+            let end = bytes.len() - if bytes.last() == Some(&b'Z') { 1 } else { 6 };
+            let digits = bytes.get(20..end)?;
+            let ms = match digits.len() {
+                0 => return None,
+                1 => parse_digits(digits)? * 100,
+                2 => parse_digits(digits)? * 10,
+                _ if digits[3..].iter().all(u8::is_ascii_digit) => parse_digits(&digits[..3])?,
+                _ => return None,
+            };
+            (ms, end)
+        }
         _ => return None,
     };
     if bytes[4] != b'-'
@@ -437,6 +450,40 @@ mod tests {
 
     // 2026-01-02 00:00:00 UTC
     const JAN_2_UTC: i64 = 1_767_312_000_000;
+
+    #[test]
+    fn timestamps_allow_subsecond_precision_without_rounding_into_another_day() {
+        let millis =
+            |value: &str| super::parse_ts_timestamp(value).map(super::TimestampMs::as_millis);
+        for (fraction, expected) in [
+            ("1", 100),
+            ("02", 20),
+            ("043", 43),
+            ("222652", 222),
+            ("12345678", 123),
+            ("999999999", 999),
+        ] {
+            for (base, suffix) in [
+                ("2026-01-02T00:00:00", "Z"),
+                ("2026-01-02T01:30:00", "+01:30"),
+                ("2026-01-01T19:00:00", "-05:00"),
+            ] {
+                let iso = format!("{base}.{fraction}{suffix}");
+                assert_eq!(millis(&iso), Some(JAN_2_UTC + expected), "{iso}");
+            }
+        }
+        assert_eq!(millis("2026-01-01T23:59:59.999999Z"), Some(JAN_2_UTC - 1));
+        for suffix in [
+            ".Z",
+            ".123aZ",
+            ".1234",
+            ".123456+24:00",
+            ".123-10:xx",
+            ".💡Z",
+        ] {
+            assert_eq!(millis(&format!("2026-01-02T00:00:00{suffix}")), None);
+        }
+    }
 
     #[test]
     fn parses_full_compact_dates_only() {

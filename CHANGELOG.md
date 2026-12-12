@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count records with variable fractional timestamp precision, including microseconds and nanoseconds. Rescan Claude caches that may have missed those records.
+
 - Add `dashboard` to write an offline HTML report with date, model, device and agent breakdowns, cost comparisons and CSV and SVG exports. The [standalone example](examples/dashboard.html) also imports v1.2.1 daily exports.
 - Add `stream --totals` with daily replacement snapshots, observed tokens per minute, heartbeats and optional `--no-cost`. Include a [multi-machine Node example](examples/live.mjs).
 - Emit the net increase when a cumulative Claude response grows, reduce stream startup memory and reuse cached days for eligible Claude weekly and monthly reports. [Reproduce the measurements](rust/bench/README.md).

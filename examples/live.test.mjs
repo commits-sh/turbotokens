@@ -112,6 +112,34 @@ function setup(t) {
   return {home,env,write};
 }
 
+test("daily, cached and live totals agree on microsecond records, including unknown prices", native, t => {
+  const {home,env} = setup(t);
+  const dir = join(home,".claude","projects","demo");
+  mkdirSync(dir,{recursive:true});
+  const stamp = new Date().toISOString().replace("Z","123+00:00");
+  for (const model of ["claude-opus-5-5","unpriced-example-2040"]) {
+    appendFileSync(join(dir,"a.jsonl"),JSON.stringify({
+      timestamp:stamp, sessionId:"s", requestId:model, version:"2.0.0",
+      message:{id:model,model,usage:{
+        input_tokens:290000, output_tokens:67000, cache_read_input_tokens:103000, cache_creation_input_tokens:55000
+      }}
+    })+"\n");
+  }
+  const run = (bin,args) => {
+    const result = spawnSync(bin,args,{cwd:home,env,encoding:"utf8",timeout:10000});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const args = ["claude","daily","--timezone","UTC","--offline","--json"];
+  const daily = run(executable,args);
+  assert.equal(daily.totals.totalTokens,1030000);
+  assert.deepEqual(run(executable,args),daily);
+  const live = run(process.execPath,[cli,"--once","--json","claude"]);
+  assert.equal(live.totalTokens,daily.totals.totalTokens);
+  assert.equal(live.cost,daily.totals.totalCost);
+  assert.equal(live.zeroCostTokens,515000);
+});
+
 test("the native producer emits one initial total and only the net growth of an updated response", native, async t => {
   const {home,env,write} = setup(t);
   write(home,7);
