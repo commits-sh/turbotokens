@@ -19,9 +19,17 @@
     "prometheus"
   ],
   "homepage": "https://commits.sh/turbotokens",
+  "author": {
+    "name": "Commits",
+    "url": "https://commits.sh"
+  },
+  "bugs": {
+    "url": "https://github.com/commits-sh/turbotokens/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/commits-sh/turbotokens.git"
+    "url": "git+https://github.com/commits-sh/turbotokens.git",
+    "directory": "npm"
   },
   "license": "MIT",
   "bin": {

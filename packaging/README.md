@@ -30,16 +30,25 @@ The formula includes macOS and Linux builds for arm64 and x64. Existing users ca
 
 ## npm
 
-The package is a downloader and a small Node launcher. Native binaries go in `vendor/` during installation and are excluded from the published tarball. Commit the release's checksums, README, and MIT license before packing.
+Commits publishes the existing [`turbotokens` package](https://www.npmjs.com/package/turbotokens) from this repository. The tarball contains a downloader and a Node launcher. Its six SHA-256 pins tie the installer to the native release. The binary goes into `vendor/` at install time.
+
+From a clean checkout of reviewed `main`, use Node 24.24.0 and its bundled npm on macOS or Linux. Run the packaging tests above, then check the version, release checksums and contents of the exact tarball you plan to publish.
 
 ```sh
-cd npm
-npm whoami
-npm pack --dry-run
-npm publish --access public
+version=$(node -p 'require("./npm/package.json").version')
+out=$(mktemp -d)
+node packaging/verify-npm.mjs "$version" "$out"
+tar -tzf "$out/turbotokens-$version.tgz"
 ```
 
-After publishing, verify `npm view turbotokens version` and run `npx --yes turbotokens@<version> --version` from outside the repository.
+Review those six files and the SHA-256 printed by the verifier. In [Publish Turbo Tokens to npm](https://github.com/commits-sh/turbotokens/actions/workflows/npm-publish.yml), choose **Run workflow** on `main`. Enter the exact version and digest. A checksum or content mismatch stops publication. npm trusts only this workflow through [GitHub Actions OIDC](https://docs.npmjs.com/trusted-publishers/). It publishes the verified tarball with provenance and needs no stored npm token.
+
+Verify the publisher, integrity and provenance, then run the public package outside the checkout. With npm 12 add `--allow-scripts=turbotokens` after `npx`.
+
+```sh
+npm view "turbotokens@$version" author _npmUser dist.integrity dist.attestations
+(cd "$out" && npx --yes "turbotokens@$version" --version)
+```
 
 ## Direct downloads
 

@@ -7,7 +7,9 @@
   </picture>
 </p>
 
-**Track token usage and estimated cost across coding agents.** Turbo Tokens reads the local logs written by Claude Code, Codex, Gemini CLI and other agents. See the last week across detected agents in a single command.
+# Turbo Tokens by [Commits](https://www.npmjs.com/org/commits-sh)
+
+See how many tokens Claude Code, Codex, Gemini CLI and 16 other coding agents used this week. Turbo Tokens reads local logs, breaks down estimated cost and shows where usage changed.
 
 ```sh
 npx --allow-scripts=turbotokens turbotokens@latest --last 7
