@@ -14,6 +14,7 @@ mod daemon;
 mod daemon_client;
 #[cfg(unix)]
 mod daemon_paths;
+pub(crate) mod dashboard;
 mod doctor;
 mod heatmap;
 mod import;

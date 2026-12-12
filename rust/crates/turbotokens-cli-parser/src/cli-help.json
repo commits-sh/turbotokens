@@ -280,6 +280,45 @@
 			"description": "Display this version"
 		}
 	],
+	"dashboard_options": [
+		{
+			"flags": "--out <file>",
+			"description": "Save the report to a new file, or use - for stdout",
+			"default": "turbotokens.html"
+		},
+		{
+			"flags": "--demo",
+			"description": "Use synthetic data without scanning agent logs"
+		},
+		{
+			"flags": "--last <last>",
+			"description": "Include the most recent N calendar days"
+		},
+		{
+			"flags": "-s, --since <since>",
+			"description": "First day to include (YYYY-MM-DD or YYYYMMDD)"
+		},
+		{
+			"flags": "-u, --until <until>",
+			"description": "Last day to include (inclusive)"
+		},
+		{
+			"flags": "-z, --timezone <timezone>",
+			"description": "Timezone for date grouping (IANA)"
+		},
+		{
+			"flags": "--no-cost",
+			"description": "Omit cost data from the file"
+		},
+		{
+			"flags": "--config <config>",
+			"description": "Path to configuration file"
+		},
+		{
+			"flags": "-h, --help",
+			"description": "Display this help message"
+		}
+	],
 	"heatmap_options": [
 		{
 			"flags": "-j, --json",

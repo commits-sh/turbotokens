@@ -69,6 +69,10 @@
 				"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report"
 			},
 			{
+				"name": "dashboard",
+				"description": "Explore token usage and estimated cost in a local HTML file"
+			},
+			{
 				"name": "heatmap",
 				"description": "Show a GitHub-style token usage heatmap for the last year"
 			},
@@ -230,6 +234,12 @@
 			"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report",
 			"usage": "turbotokens import <FILE> <OPTIONS>",
 			"options": "import_options"
+		},
+		{
+			"path": ["dashboard"],
+			"description": "Write a self-contained HTML report using offline pricing. Open the file in your browser. Existing files are never overwritten.",
+			"usage": "turbotokens dashboard [--out report.html] [--last 30] [--demo]",
+			"options": "dashboard_options"
 		},
 		{
 			"path": ["heatmap"],

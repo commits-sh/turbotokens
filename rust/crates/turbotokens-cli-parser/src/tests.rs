@@ -244,6 +244,12 @@ fn command_snapshot(command: Option<Command>) -> Value {
             "shared": shared_snapshot(&args.shared),
             "file": args.file.to_string_lossy().to_string(),
         }),
+        Some(Command::Dashboard(args)) => json!({
+            "type": "dashboard",
+            "shared": shared_snapshot(&args.shared),
+            "out": args.out,
+            "demo": args.demo,
+        }),
         Some(Command::Heatmap(args)) => json!({
             "type": "heatmap",
             "shared": shared_snapshot(&args.shared),
@@ -273,6 +279,38 @@ fn agent_command_snapshot(agent: &str, args: AgentCommandArgs) -> Value {
         "openClawPath": args.open_claw_path,
         "codexSpeed": format!("{:?}", args.codex_speed),
     })
+}
+
+#[test]
+fn dashboard_is_offline_and_applies_daily_filters() {
+    let Some(Command::Dashboard(args)) = parse(&[
+        "turbotokens",
+        "dashboard",
+        "--out=usage.html",
+        "--last",
+        "30",
+        "--timezone",
+        "UTC",
+        "--no-cost",
+    ])
+    .command
+    else {
+        panic!("expected dashboard command");
+    };
+    assert!(args.shared.offline && args.shared.no_cost && !args.demo);
+    assert_eq!(args.out.to_str(), Some("usage.html"));
+    assert_eq!(args.shared.timezone.as_deref(), Some("UTC"));
+    assert_eq!(args.shared.last, Some(30));
+    let Some(Command::Dashboard(stdout)) =
+        parse(&["turbotokens", "dashboard", "--out", "-", "--demo"]).command
+    else {
+        panic!("expected demo on stdout");
+    };
+    assert!(stdout.demo);
+    assert_eq!(stdout.out.to_str(), Some("-"));
+    for option in ["--demo", "--json", "--no-offline", "--bogus"] {
+        assert!(!parse_error(&["turbotokens", "dashboard", "--last", "3", option]).is_empty());
+    }
 }
 
 #[test]

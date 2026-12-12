@@ -33,6 +33,7 @@ pub enum Command {
     OpenClaw(AgentCommandArgs),
     Limits(LimitsArgs),
     Import(ImportArgs),
+    Dashboard(DashboardArgs),
     Heatmap(HeatmapArgs),
     Wrapped(WrappedArgs),
     ZCode(AgentCommandArgs),
@@ -183,6 +184,13 @@ pub enum LimitsScope {
 pub struct ImportArgs {
     pub shared: SharedArgs,
     pub file: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct DashboardArgs {
+    pub shared: SharedArgs,
+    pub out: PathBuf,
+    pub demo: bool,
 }
 
 #[derive(Clone)]

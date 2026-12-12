@@ -66,7 +66,8 @@ impl ArgParser {
         let value = self
             .next()
             .ok_or_else(|| format!("Missing value for {flag}"))?;
-        if value.starts_with('-') {
+        // The dashboard can write to stdout without opening a file.
+        if value.starts_with('-') && !(flag == "--out" && value == "-") {
             return Err(format!("Missing value for {flag}"));
         }
         Ok(value)

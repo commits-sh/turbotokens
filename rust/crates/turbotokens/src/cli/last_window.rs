@@ -28,6 +28,9 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
         // A bare `turbotokens` is the unified daily report.
         None => Some((&mut cli.shared, PeriodUnit::Day, UNIFIED_WEEK_START)),
         Some(Command::Daily(args)) => Some((&mut args.shared, PeriodUnit::Day, UNIFIED_WEEK_START)),
+        Some(Command::Dashboard(args)) => {
+            Some((&mut args.shared, PeriodUnit::Day, UNIFIED_WEEK_START))
+        }
         Some(Command::Monthly(shared)) => Some((shared, PeriodUnit::Month, UNIFIED_WEEK_START)),
         Some(Command::Weekly(args)) => {
             let start_of_week = args.start_of_week;
