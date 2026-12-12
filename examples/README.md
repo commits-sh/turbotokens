@@ -4,12 +4,13 @@
 | --- | --- | --- |
 | [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus v1.2.1 or newer for personal exports |
 | [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
+| [devices.mjs](devices.mjs) | One private HTML report across machines | Node.js 22+, local or trusted SSH readers |
 | [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [v1.3.0 or later](../README.md#install) on each machine |
 | [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and Turbo Tokens v1.3.0 or later |
 
 ## Open the chart
 
-Download the raw [HTML file](dashboard.html) and open it locally. The [sample generator](../demo/dashboard.py) uses two synthetic machines with separate histories. The report loads no remote scripts, fonts or analytics.
+[Open the interactive sample](https://commits.sh/turbotokens/dashboard.html) or download the raw [HTML file](dashboard.html) and open it locally. The [sample generator](../demo/dashboard.py) uses two synthetic machines with separate histories. The report loads no remote scripts, fonts or analytics.
 
 1. Choose **Est. cost** to compare spending with token volume.
 2. Choose **7D** to compare with the previous seven calendar days. Select a bar to inspect that period. On the keyboard, use the arrow keys, Enter and Escape.
@@ -26,6 +27,21 @@ Open [the sample report](dashboard.html). The week of December 5–11 used **844
 4. Filter by an agent, model or device to apply the same selection to both periods. Select a bar to narrow the comparison. Export **CSV** for the two windows, values and signed changes. The export includes the chosen group labels.
 
 Change is current minus earlier, calculated before rounding. A missing group inside the covered dates contributes zero for that period. Gaps in log collection can look like a decrease. A dash in a cost column means pricing is missing or incomplete. Bars point left for decreases and right for increases, scaled independently within each column.
+
+### One report for several machines
+
+Compare a laptop with a remote build machine without copying session files. From the repository root, replace `buildbox` with a trusted SSH alias. Each machine needs `turbotokens` v1.3.0 or newer on its command path. Only the machine running this example needs Node.js 22+.
+
+```sh
+node examples/devices.mjs local buildbox
+```
+
+Open `turbotokens.html` locally. Choose **Device** to compare machines. Filter by one machine, then switch to **Model** to see which model drove its cost. Choose **7D → What changed?** to compare this week with the previous one.
+
+- `local` reads this machine. Each other name is an SSH alias with a known host key and noninteractive authentication. The script runs the same offline daily report across the last 30 UTC dates, including today. It collects up to four machines at a time.
+- Only daily aggregates travel over SSH. The HTML includes device aliases, dates, agents, models, token counts and estimated costs. Use `--last 14 --no-cost --out counts.html` to omit costs and change the window and filename. New files are owner-only on Unix. Keep them private.
+- An unreachable reader, empty history, inconsistent total or response outside the requested dates stops the export. No existing file is overwritten. Each reader has a 60-second timeout. The combined JSON limit is 32 MiB.
+- Count each history once. The script rejects histories with identical daily counts by agent and token category, even when model details or prices differ. Partial overlap from synced logs can still inflate totals. Use the same pricing configuration across machines. [Watch the live chart](#open-the-live-chart) for current rates.
 
 ### Bring your own history
 

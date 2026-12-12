@@ -4,16 +4,11 @@ Choose [macOS](#macos), [Windows](#windows), or [Linux](#linux). Release binarie
 are available for x64 and ARM64. The native install runs without Node.js.
 The npm wrapper downloads the binary matching its own version.
 
-Versions checked December 12, 2026 UTC.
-
-| Channel | Version | Agent reports | Live readers |
-| --- | --- | ---: | --- |
-| Native downloads and Homebrew | v1.3.0 | 19 | Claude Code, Codex, Grok Build, Gemini CLI, Antigravity |
-| npm and npx | v1.1.5 | 18, excluding Muse | Claude Code, Codex, Grok Build |
-
-Run `turbotokens --version` to identify your installed binary. The npm pin below
-names its currently available version. For `dashboard` and `stream --totals`,
-use v1.3.0 or later.
+Run `turbotokens --version` to check your installation. The [v1.3.0 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.3.0)
+includes reports for 19 agents, the offline dashboard and live totals for
+Claude Code, Codex, Grok Build, Gemini CLI and Antigravity. You can install
+the same release through [npm](https://www.npmjs.com/package/turbotokens/v/1.3.0),
+Homebrew or a native download.
 
 ## npm and npx
 
@@ -95,8 +90,6 @@ its root. PowerShell requires the
 when running an executable from the current directory.
 
 ### Install with npm
-
-The npm channel currently installs **v1.1.5**. Use the native ZIP above for v1.3.0.
 
 Install a supported [Node.js LTS release](https://nodejs.org/en/download), then
 open a new **PowerShell** or **Command Prompt** window:
@@ -251,13 +244,13 @@ Use the method you originally installed with, then check `turbotokens --version`
 To pin the npm release, name the version. Omit `--allow-scripts=turbotokens` on npm 11 and earlier.
 
 ```text
-npm install -g --allow-scripts=turbotokens turbotokens@1.1.5
+npm install -g --allow-scripts=turbotokens turbotokens@1.3.0
 ```
 
 Or try that version without a global install:
 
 ```text
-npx --allow-scripts=turbotokens turbotokens@1.1.5 --version
+npx --allow-scripts=turbotokens turbotokens@1.3.0 --version
 ```
 
 On macOS or Linux, pin the downloaded binary with `TURBOTOKENS_VERSION`:
