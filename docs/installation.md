@@ -8,12 +8,12 @@ Versions checked December 12, 2026 UTC.
 
 | Channel | Version | Agent reports | Live readers |
 | --- | --- | ---: | --- |
-| Native downloads and Homebrew | v1.2.1 | 19 | Claude Code, Codex, Grok Build, Gemini CLI, Antigravity |
+| Native downloads and Homebrew | v1.3.0 | 19 | Claude Code, Codex, Grok Build, Gemini CLI, Antigravity |
 | npm and npx | v1.1.5 | 18, excluding Muse | Claude Code, Codex, Grok Build |
 
 Run `turbotokens --version` to identify your installed binary. The npm pin below
 names its currently available version. For `dashboard` and `stream --totals`,
-use a [source build](../README.md#build-from-source).
+use v1.3.0 or later.
 
 ## macOS
 
@@ -80,7 +80,7 @@ when running an executable from the current directory.
 
 ### Install with npm
 
-The npm channel currently installs **v1.1.5**. Use the native ZIP above for v1.2.1.
+The npm channel currently installs **v1.1.5**. Use the native ZIP above for v1.3.0.
 
 Install a supported [Node.js LTS release](https://nodejs.org/en/download), then
 open a new **PowerShell** or **Command Prompt** window:
@@ -154,13 +154,13 @@ for mount paths and cross-filesystem behavior.
 
 ## Linux
 
-**The v1.2.1 Linux downloads are static builds.** Their release checks pass on
+**The v1.3.0 Linux downloads are static builds.** Their release checks pass on
 Ubuntu 22.04, Debian 12, and Alpine 3.22 for x64 and ARM64. See
 [Linux release validation](../packaging/linux.md) for the checks and build
 instructions.
 
 Older v1.1.2 Linux binaries require **glibc 2.39**. Homebrew and the standalone
-installer below download the static v1.2.1 release.
+installer below download the static v1.3.0 release.
 
 On x64 or ARM64, install into your home directory:
 
@@ -250,11 +250,11 @@ npx --yes --ignore-scripts=false turbotokens@1.1.5 --version
 On macOS or Linux, pin the downloaded binary with `TURBOTOKENS_VERSION`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.2.1 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.3.0 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 This pins the release binary; the installer script still comes from `main`.
 For a native Windows pin, keep the ZIP and `SHA256SUMS` from the chosen
-[versioned release](https://github.com/commits-sh/turbotokens/releases/tag/v1.2.1).
+[versioned release](https://github.com/commits-sh/turbotokens/releases/tag/v1.3.0).
 Version pins retain that release's platform requirements. In particular, the
 v1.1.2 Linux binaries require glibc 2.39.

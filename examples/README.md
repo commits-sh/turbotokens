@@ -2,10 +2,10 @@
 
 | Start with | You'll get | Requires |
 | --- | --- | --- |
-| [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus the v1.2.1 CLI for personal exports |
+| [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus v1.2.1 or newer for personal exports |
 | [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
-| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [source build](../README.md#build-from-source) on each machine |
-| [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and a source build |
+| [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [v1.3.0 or later](../README.md#install) on each machine |
+| [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and Turbo Tokens v1.3.0 or later |
 
 ## Open the chart
 
@@ -39,7 +39,7 @@ Transfer these JSON files the same way you would transfer other private reports.
 
 Use the same dates, timezone and pricing settings on each machine. Export one copy of each history. The page rejects duplicate labels and identical usage, but cannot infer whether two different exports share a subset of sessions. Daily JSON usually omits the timezone. The chart cannot convert a local day to UTC after aggregation.
 
-With the source build you can generate a self-contained report in one step.
+With v1.3.0 or later you can generate a self-contained report in one step.
 
 ```sh
 turbotokens dashboard --last 30 --timezone UTC --out report.html
@@ -94,17 +94,16 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 
 ## Watch more than one machine
 
-Run from the repository root with the source binary on `PATH`. If the binary is only in the build directory, set `TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"` in the local environment.
+Run from the repository root with [Turbo Tokens v1.3.0 or later](../docs/installation.md) on `PATH`. For a local source build, you can point `TURBOTOKENS_BIN` at the executable instead.
 
 ```sh
-export TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens"
 node examples/live.mjs --once --json claude codex
 node examples/live.mjs --web claude codex
 node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
 
-The first command after `export` prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
+The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
 Each source can be `waiting`, `live`, `stale` or `offline`. A live source supplied a current UTC-day observation less than 90 seconds from the local clock. The combined `complete` flag requires all sources to be live. The aggregate retains today's last known counts from a disconnected source and excludes its rate. It excludes previous dates at midnight. Treat any incomplete aggregate as partial. Relaunch the example to retry a disconnected host.
 
@@ -130,8 +129,8 @@ The screenshot uses synthetic histories for two machines and a local SSH stand-i
 ## Test your integration
 
 ```sh
-TURBOTOKENS_BIN="$PWD/rust/target/release/turbotokens" node --test examples/*.test.mjs
-python3 rust/bench/live-replay.py --turbotokens rust/target/release/turbotokens \
+TURBOTOKENS_BIN="$(command -v turbotokens)" node --test examples/*.test.mjs
+python3 rust/bench/live-replay.py --turbotokens "$(command -v turbotokens)" \
   --samples 20 --output replay.json
 ```
 

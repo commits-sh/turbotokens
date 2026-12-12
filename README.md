@@ -45,7 +45,13 @@ In this sample, **Codex used 40.9% of the tokens and accounted for 65.8% of esti
 
 **What changed last week?** Choose **7D → What changed? → Model**. In the sample, usage rose by **844,674 tokens** while estimated cost fell by **$3.74**. [Follow the change across models and devices](examples/README.md#trace-a-change-in-spending).
 
-**Use your own data.** Run this on each machine with the [native CLI](#install), giving each file a different name. Select the files together under **Import JSON** to replace the sample. Use separate histories so synced logs don't count twice.
+**Open your own report.** With the [native CLI](#install) v1.3.0 or later, run the following and open `report.html` locally. The file contains dates, usage and model names. Keep it private.
+
+```sh
+turbotokens dashboard --last 30 --timezone UTC --out report.html
+```
+
+**Compare machines.** Run the export on each machine, giving each file a different name. Select the files together under **Import JSON**. Use separate histories so synced logs don't count twice.
 
 ```sh
 turbotokens daily --last 30 --timezone UTC --offline --by-agent --json > laptop.json
@@ -63,9 +69,9 @@ Compare devices, switch the table to **Efficiency** for cost per 1,000 output to
 | Linux | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-x64.tar.gz) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-linux-arm64.tar.gz) · [Install script](docs/installation.md#linux) |
 | Windows | [x64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-x64.zip) · [ARM64](https://github.com/commits-sh/turbotokens/releases/latest/download/turbotokens-windows-arm64.zip) · [PowerShell and WSL](docs/installation.md#windows) |
 
-**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.2.1**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5** and lacks Muse reports, Gemini CLI streaming and Antigravity streaming.
+**Release check, December 12, 2026 (UTC).** [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) and Homebrew are at **v1.3.0**. [npm](https://www.npmjs.com/package/turbotokens) is at **v1.1.5** and lacks Muse reports, Gemini CLI streaming and Antigravity streaming.
 
-The standalone HTML works with v1.2.1 exports. The `dashboard` command, `stream --totals`, updated offline prices and stream fixes below require a [source build](#build-from-source).
+Use **v1.3.0 or later** for `dashboard`, `stream --totals` and the accounting fixes in [the release notes](CHANGELOG.md). The HTML file also accepts v1.2.1 daily exports.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
@@ -127,13 +133,13 @@ Watch today's counters, recent token rate and active sessions update as the agen
 
 - **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
 - **For a private comparison**, [load daily JSON files](#explore-your-usage) together. They stay in the browser.
-- **For your own live chart**, use the [Node.js example](examples/README.md#watch-more-than-one-machine) with the source build on each host. It reads UTC totals locally and over SSH. The chart flags missing or stale sources.
+- **For your own live chart**, use the [Node.js example](examples/README.md#watch-more-than-one-machine) with Turbo Tokens v1.3.0 or later on each host. It reads UTC totals locally and over SSH. The chart flags missing or stale sources.
 
 ```sh
 node examples/live.mjs --web claude codex
 ```
 
-Run from the repository root with the new CLI on `PATH`. Open the private local URL it prints. Add `buildbox:codex` to include a machine named `buildbox` in your SSH config. Each host needs a separate history. [See a five-source example](assets/monitor.png)
+Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the private local URL it prints. Add `buildbox:codex` to include a machine named `buildbox` in your SSH config. Each host needs a separate history. [See a five-source example](assets/monitor.png)
 
 ## Build with Turbo Tokens
 
@@ -142,7 +148,7 @@ Get a daily report as JSON, follow individual events, or read a fresh total each
 ```sh
 turbotokens daily --by-agent --json --offline
 turbotokens stream --agent claude --offline
-turbotokens stream --agent claude --totals --offline  # source build
+turbotokens stream --agent claude --totals --offline  # v1.3.0+
 ```
 
 **Use replacement totals for counters.** The default stream sends a snapshot and replays usage records from startup. Adding both counts history twice. The new `--totals` feed skips replay and leaves out session IDs, paths and model names. Replace the previous value for that device, agent and date. [Schema, example consumers and tests →](examples/README.md)
@@ -174,16 +180,16 @@ Use an explicit agent for a single-source integration. The combined report has a
 
 ## Benchmarks
 
-**How long until the first live number?** On 317,010 synthetic Claude records, `stream --totals` returned the first number in **309 ms**, down from **752 ms** for the published stream. On one large Codex session with 100,000 turns, the first number arrived in **216 ms**, down from **390 ms**. Median peak memory for that Codex run fell from **541 MiB to 81 MiB**.
+**How long until the first live number?** We compared [the build behind v1.3.0](https://github.com/commits-sh/turbotokens/commit/e3ec84351cfcb12fc6633b5f3a1ce387d34b04f9) with v1.2.1. On 317,010 synthetic Claude records, `stream --totals` returned the first number in **309 ms**, down from **752 ms** for the v1.2.1 stream. On one large Codex session with 100,000 turns, the first number arrived in **216 ms**, down from **390 ms**. Median peak memory for that Codex run fell from **541 MiB to 81 MiB**.
 
 **How fast is a repeat report?** These are median end-to-end times for native JSON commands on 725 MB of synthetic Claude logs.
 
-| Report | Turbo Tokens v1.2.1 | Source build | ccusage 20.1.3 | Tokscale 4.25.0 |
+| Report | Turbo Tokens v1.2.1 | Source e3ec843 | ccusage 20.1.3 | Tokscale 4.25.0 |
 | --- | ---: | ---: | ---: | ---: |
 | Daily | 16.5 ms | 13.2 ms | 245.3 ms | — |
 | Monthly | 310.2 ms | 9.6 ms | 261.4 ms | 867.3 ms |
 
-Twelve runs per command, warm caches, rotating order, Apple M1 Max, December 12, 2026 UTC. All four token categories matched the original records in every run. The published monthly command was slower than ccusage here. The source build reuses cached Claude days. First scans, other agents and different file layouts can behave differently.
+Twelve runs per command, warm caches, rotating order, Apple M1 Max, December 12, 2026 UTC. All four token categories matched the original records in every run. The v1.2.1 monthly command was slower than ccusage here. The newer build reuses cached Claude days. First scans, other agents and different file layouts can behave differently.
 
 [Raw timings, binary hashes, cache-disabled runs and reproduction steps →](rust/bench/README.md)
 
@@ -204,6 +210,19 @@ turbotokens heatmap --svg heatmap.svg
 [See a heatmap](assets/heatmap.svg) · [Share a card](https://github.com/commits-sh/turbotokens/discussions/6). Check for project names and other sensitive details before publishing.
 
 </details>
+
+## How tokens are counted
+
+The [daily sample](demo/fixtures/daily.json) shows the math for December 12. Claude Code recorded **1,292,658** tokens. Codex recorded **215,532**, including 40,000 cache reads. Together they account for the **1,508,190** tokens in the banner.
+
+| Agent | Uncached input | Cache write | Cache read | Output | Estimated USD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude Code | 29,539 | 67,443 | 1,176,418 | 19,258 | $1.08 |
+| Codex | 141,379 | 0 | 40,000 | 34,153 | $2.51 |
+
+Count each token once. When an agent includes cache hits in input, subtract them before adding cache reads. [Claude Code](rust/adapters/claude) can update a response as it grows. [Codex](rust/adapters/codex) can repeat the same usage in a fork. The readers reconcile those records before adding them to the total. [Check the exact rates and rounding](demo/README.md#verify-the-numbers).
+
+**Comparing with Commits?** Match the UTC dates, account roots and machines. A single local report can differ from a profile that includes another collector or connected services such as Cursor. [How the Mac app counts usage](https://commits.sh/docs/mac-app)
 
 ## Data, costs, and privacy
 

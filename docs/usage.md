@@ -36,7 +36,7 @@ Open the [self-contained example](../examples/dashboard.html) in a browser and s
 turbotokens daily --last 30 --offline --timezone UTC --by-agent --json > laptop.json
 ```
 
-The [source build](../README.md#build-from-source) can also create the HTML directly.
+Turbo Tokens v1.3.0 and later can create the HTML directly.
 
 ```sh
 turbotokens dashboard --last 30 --timezone UTC --out report.html
@@ -67,7 +67,7 @@ Press Ctrl-C to stop.
 
 ### Track current totals
 
-For a counter or chart, use the new `--totals` option from a [source build](../README.md#build-from-source).
+For a counter or chart, use `--totals` with Turbo Tokens v1.3.0 or later.
 
 ```sh
 turbotokens stream --agent codex --timezone UTC --totals --offline
@@ -124,8 +124,8 @@ Filter on `type` before consuming records. Adding the startup snapshot to the
 usage records counts historical usage twice. The example above comes from the
 [synthetic stream replay](../rust/bench/results/2026-12-12/source-live.json).
 
-In v1.2.1 a Claude replacement can update a report silently. In the source
-build, when the same response grows in place, the stream emits just the
+In v1.2.1 a Claude replacement can update a report silently. Starting in
+v1.3.0, when the same response grows in place, the stream emits just the
 increase across token categories. A repeated final block contributes zero.
 Corrections that decrease counts or change attribution can still affect
 totals without a corresponding event. Reconcile against [current totals](#track-current-totals),
@@ -200,7 +200,7 @@ Import uses the exported report rather than reading the original agent logs.
 
 ## Repeated reports
 
-The Claude adapter caches parsing results automatically. The source build also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass this cache for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
+The Claude adapter caches parsing results automatically. Starting in v1.3.0, it also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass this cache for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
 
 ```sh
 TURBOTOKENS_CACHE=off turbotokens claude daily --offline --json

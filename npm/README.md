@@ -13,6 +13,14 @@ npx turbotokens --last 7
 
 [Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon, macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
 
+## Open an offline dashboard
+
+```sh
+npx turbotokens dashboard --last 30 --timezone UTC --out report.html
+```
+
+Open `report.html` locally. Compare two seven-day periods, group by agent or model and inspect cache use and estimated cost. Use `--demo` in place of `--last 30` to try synthetic data first. Keep personal reports private.
+
 ## Install the CLI
 
 ```sh
@@ -41,9 +49,12 @@ For an existing ccusage integration, start with `turbotokens claude daily --offl
 turbotokens live --agent codex
 turbotokens live --agent claude
 turbotokens stream --offline
+turbotokens stream --agent codex --totals --offline
 ```
 
 <img src="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/live-demo.gif" alt="The terminal dashboard following synthetic Claude usage" width="100%">
+
+For a live counter, use `--totals` and replace the prior reading per machine, agent and date. [Combine local and SSH readers](https://github.com/commits-sh/turbotokens/blob/main/examples/README.md#watch-more-than-one-machine).
 
 The default event stream sends a snapshot and can replay history. Summing the snapshot and replay counts previous activity twice. [Live feed and budget alerts](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md#live-mode)
 
