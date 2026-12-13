@@ -1410,6 +1410,7 @@ impl PricingMap {
         // and https://platform.claude.com/docs/en/about-claude/pricing.
         for (model, input, output, cache_create, cache_read, context) in [
             ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6, 922_000),
+            ("gpt-6.2-astra", 8e-6, 40e-6, 10e-6, 0.4e-6, 922_000),
             ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6, 922_000),
             ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6, 922_000),
             ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6, 1_000_000),
@@ -1759,7 +1760,7 @@ fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
     // alias on flat pricing.
     let base_model = pricing_alias(base_model).unwrap_or(base_model);
     match base_model {
-        "gpt-6.3-astra" => Some(openai(16e-6, 60e-6, Some(20e-6), Some(0.8e-6))),
+        "gpt-6.3-astra" | "gpt-6.2-astra" => Some(openai(16e-6, 60e-6, Some(20e-6), Some(0.8e-6))),
         "gpt-6.2-sol" => Some(openai(4e-6, 15e-6, Some(5e-6), Some(0.2e-6))),
         "gpt-6.1-terra" => Some(openai(2e-6, 7.5e-6, Some(2.5e-6), Some(0.1e-6))),
         "gpt-5.6-sol" => Some(openai(10e-6, 45e-6, Some(12.5e-6), Some(1e-6))),
@@ -2799,6 +2800,7 @@ mod tests {
         let pricing = PricingMap::from_snapshot("{}");
         for (model, input, output, write, read) in [
             ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6),
+            ("gpt-6.2-astra", 8e-6, 40e-6, 10e-6, 0.4e-6),
             ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6),
             ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6),
             ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6),

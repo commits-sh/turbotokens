@@ -94,6 +94,8 @@ def check_offline_pricing(run, source, config):
         "claude-sonnet-5-5": (2, 10, 2.5, 0.10),
         "claude-fable-5-2": (8, 40, 10, 0.20),
         "gpt-6.3-astra": (8, 40, 10, 0.40),
+        "gpt-6.2-astra": (8, 40, 10, 0.40),
+        "gpt-6.2-sol": (2, 10, 2.5, 0.10),
     }
     # Feed the same four counters through the Claude reader to exercise the
     # shared price table independently of provider-specific token conventions.
