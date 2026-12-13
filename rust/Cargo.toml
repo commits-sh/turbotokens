@@ -32,6 +32,8 @@ turbotokens-adapter-hermes = { path = "adapters/hermes" }
 turbotokens-adapter-kilo = { path = "adapters/kilo" }
 turbotokens-adapter-kimi = { path = "adapters/kimi" }
 turbotokens-adapter-muse = { path = "adapters/muse" }
+turbotokens-adapter-openrouter = { path = "adapters/openrouter" }
+turbotokens-adapter-grokbot = { path = "adapters/grokbot" }
 turbotokens-adapter-openclaw = { path = "adapters/openclaw" }
 turbotokens-adapter-opencode = { path = "adapters/opencode" }
 turbotokens-adapter-pi = { path = "adapters/pi" }

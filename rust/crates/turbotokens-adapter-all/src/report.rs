@@ -623,6 +623,8 @@ fn agent_label(agent: &str) -> &str {
         "qwen" => "Qwen",
         "zcode" => "ZCode",
         "muse" => "Muse",
+        "openrouter" => "Codie (OpenRouter)",
+        "grokbot" => "Grok Bot",
         _ => agent,
     }
 }

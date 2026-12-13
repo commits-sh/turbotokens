@@ -11,8 +11,8 @@ use crate::{
     BUILT_IN_AGENT_NAMES, CodexGroup, LoadedEntry, ModelBreakdown, PricingMap, Result,
     SessionAccumulator, UsageSummary,
     adapter::{
-        amp, antigravity, claude, codebuff, codex, copilot, droid, gemini, goose, grok, hermes,
-        kilo, kimi, muse, openclaw, opencode, pi, qwen, zcode,
+        amp, antigravity, claude, codebuff, codex, copilot, droid, gemini, goose, grok, grokbot,
+        hermes, kilo, kimi, muse, openclaw, opencode, openrouter, pi, qwen, zcode,
     },
     cli::{AgentReportKind, CodexSpeed, NamedPiStore, SharedArgs, WeekDay},
     filter_loaded_entries_by_date, json_float,
@@ -369,6 +369,36 @@ fn load_base_rows(
                 )
             }),
         },
+        AgentLoadSpec {
+            index: 19,
+            agent: BUILT_IN_AGENT_NAMES[19],
+            progress_agent: crate::progress::UsageLoadAgent("OpenRouter"),
+            load: Box::new(|| {
+                load_priced_summary_agent_rows(
+                    "openrouter",
+                    load_kind,
+                    &loader_shared,
+                    pricing,
+                    openrouter::load_entries,
+                    openrouter::summarize_entries,
+                )
+            }),
+        },
+        AgentLoadSpec {
+            index: 20,
+            agent: BUILT_IN_AGENT_NAMES[20],
+            progress_agent: crate::progress::UsageLoadAgent("Grok Bot"),
+            load: Box::new(|| {
+                load_priced_summary_agent_rows(
+                    "grokbot",
+                    load_kind,
+                    &loader_shared,
+                    pricing,
+                    grokbot::load_entries,
+                    grokbot::summarize_entries,
+                )
+            }),
+        },
     ];
     let named_pi_stores = resolve_named_pi_store_paths(&shared.pi_stores)?;
     for store in named_pi_stores {
@@ -566,6 +596,9 @@ fn load_summary_agent_rows(
     let mut entries = load_entries()?;
     let detected = !entries.is_empty();
     filter_loaded_entries_by_date(&mut entries, shared);
+    if matches!(agent, "openrouter" | "grokbot") {
+        turbotokens_adapter_common::recorded::check_charges(agent, &entries, shared)?;
+    }
     let summaries = summarize_entries(&entries, kind)?;
     Ok(AgentRows {
         rows: summary_rows(agent, summaries, false),

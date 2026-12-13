@@ -5,10 +5,11 @@ use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs,
-    LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS,
-    STANDARD_AGENT_REPORTS, SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate,
-    WeekDay, WeeklyArgs, WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
+    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, GROKBOT_AGENT_REPORTS, HeatmapArgs,
+    ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS,
+    OPENCODE_AGENT_REPORTS, OPENROUTER_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs,
+    SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
+    ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -528,6 +529,20 @@ fn parse_command(
         "muse" => {
             parse_basic_agent_command(parser, shared, "muse", MUSE_AGENT_REPORTS, Command::Muse)
         }
+        "openrouter" => parse_basic_agent_command(
+            parser,
+            shared,
+            "openrouter",
+            OPENROUTER_AGENT_REPORTS,
+            Command::OpenRouter,
+        ),
+        "grokbot" => parse_basic_agent_command(
+            parser,
+            shared,
+            "grokbot",
+            GROKBOT_AGENT_REPORTS,
+            Command::GrokBot,
+        ),
         _ => Err(format!("Unknown command '{command}'")),
     }
 }
@@ -1103,6 +1118,8 @@ fn is_command(arg: &str) -> bool {
             | "qwen"
             | "zcode"
             | "muse"
+            | "openrouter"
+            | "grokbot"
     )
 }
 
@@ -1285,6 +1302,8 @@ fn is_agent_command(command: &str) -> bool {
             | "openclaw"
             | "zcode"
             | "muse"
+            | "openrouter"
+            | "grokbot"
     )
 }
 
@@ -1299,7 +1318,8 @@ fn agent_report_supported(agent: &str, report: &str) -> bool {
             report,
             "daily" | "weekly" | "monthly" | "session" | "statusline" | "limits"
         ),
-        "opencode" | "gemini" | "zcode" | "muse" => {
+        "grokbot" => matches!(report, "daily" | "weekly" | "monthly"),
+        "opencode" | "gemini" | "zcode" | "muse" | "openrouter" => {
             matches!(report, "daily" | "weekly" | "monthly" | "session")
                 || (agent == "gemini" && report == "limits")
         }
@@ -1332,6 +1352,8 @@ fn agent_display_name(agent: &str) -> &'static str {
         "openclaw" => "OpenClaw",
         "zcode" => "ZCode",
         "muse" => "Muse",
+        "openrouter" => "OpenRouter",
+        "grokbot" => "Grok Bot",
         _ => unreachable!("agent is prevalidated"),
     }
 }
@@ -1418,7 +1440,9 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
             | Command::Qwen(args)
             | Command::OpenClaw(args)
             | Command::ZCode(args)
-            | Command::Muse(args),
+            | Command::Muse(args)
+            | Command::GrokBot(args)
+            | Command::OpenRouter(args),
         ) => (&args.shared, args.kind != AgentReportKind::Session),
     };
     shared.last?;

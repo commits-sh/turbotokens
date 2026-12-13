@@ -34,6 +34,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
                 .map(|e| &details[e.session_id.as_ref()])
                 .collect::<Vec<_>>();
             value["generations"] = json!({
+                "agent":"codie", "route":"openrouter",
                 "count": selected.len(),
                 "reasoningTokensWithinOutput": selected.iter().map(|d| d.reasoning_tokens).sum::<u64>(),
                 "firstTokenMs": latency(selected.iter().filter_map(|d| d.first_token_ms).collect()),

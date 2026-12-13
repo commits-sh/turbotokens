@@ -64,6 +64,8 @@ fn main() -> Result<()> {
         Some(Command::OpenClaw(args)) => adapter::openclaw::run(args),
         Some(Command::ZCode(args)) => adapter::zcode::run(args),
         Some(Command::Muse(args)) => adapter::muse::run(args),
+        Some(Command::OpenRouter(args)) => adapter::openrouter::run(args),
+        Some(Command::GrokBot(args)) => adapter::grokbot::run(args),
         None => {
             let args = AgentCommandArgs {
                 shared: cli.shared,
@@ -102,7 +104,7 @@ mod tests {
 
     #[test]
     fn agent_commands_are_exposed_by_independent_crates() {
-        let runs: [fn(AgentCommandArgs) -> Result<()>; 18] = [
+        let runs: [fn(AgentCommandArgs) -> Result<()>; 20] = [
             turbotokens_adapter_amp::run,
             turbotokens_adapter_antigravity::run,
             turbotokens_adapter_codebuff::run,
@@ -116,6 +118,8 @@ mod tests {
             turbotokens_adapter_kilo::run,
             turbotokens_adapter_kimi::run,
             turbotokens_adapter_muse::run,
+            turbotokens_adapter_openrouter::run,
+            turbotokens_adapter_grokbot::run,
             turbotokens_adapter_openclaw::run,
             turbotokens_adapter_opencode::run,
             turbotokens_adapter_pi::run,
@@ -123,7 +127,7 @@ mod tests {
             turbotokens_adapter_zcode::run,
         ];
 
-        assert_eq!(runs.len(), 18);
+        assert_eq!(runs.len(), 20);
     }
 
     #[test]

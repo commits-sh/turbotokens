@@ -56,6 +56,26 @@ impl RecordedTurn {
     }
 }
 
+/// Account totals are available even if a service withheld its charge.
+/// Never silently treat the unknown part as a known zero.
+pub fn check_charges(
+    source: &str,
+    entries: &[LoadedEntry],
+    shared: &turbotokens_core::cli::SharedArgs,
+) -> Result<usize> {
+    let missing = entries.iter().filter(|r| r.data.cost_usd.is_none()).count();
+    if !shared.no_cost && missing != 0 {
+        if wants_json(shared) && std::env::var("TURBOTOKENS_REQUIRE_PRICING").as_deref() == Ok("1")
+        {
+            return Err(turbotokens_core::cli_error(format!(
+                "Missing {source} charges. No report written because TURBOTOKENS_REQUIRE_PRICING=1."
+            )));
+        }
+        eprintln!("Partial cost for {source}. {missing} records have no recorded charge.");
+    }
+    Ok(missing)
+}
+
 /// Native JSON remains compatible with the unified report. The extra object
 /// covers only rows in the requested period, never the unfiltered history.
 pub fn report(
@@ -68,7 +88,7 @@ pub fn report(
     filter_loaded_entries_by_date(&mut entries, shared);
     let mut rows = period::summarize_entries(&entries, args.kind)?;
     sort_summaries(&mut rows, &shared.order, summary_period);
-    let missing = entries.iter().filter(|r| r.data.cost_usd.is_none()).count();
+    let missing = check_charges(title, &entries, shared)?;
     if wants_json(shared) {
         let mut value = period::report_from_rows(&rows, args.kind);
         if !shared.no_cost {
@@ -81,9 +101,6 @@ pub fn report(
         }
         enrich(&entries, &mut value);
         return print_json_or_jq(value, shared.jq.as_deref(), shared.no_cost);
-    }
-    if missing > 0 && !shared.no_cost {
-        eprintln!("Partial cost. {missing} rows have no recorded charge.");
     }
     print_usage_table(
         title,

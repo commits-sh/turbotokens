@@ -61,7 +61,9 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
             | Command::Qwen(args)
             | Command::OpenClaw(args)
             | Command::ZCode(args)
-            | Command::Muse(args),
+            | Command::Muse(args)
+            | Command::GrokBot(args)
+            | Command::OpenRouter(args),
         ) => agent_window_target(args),
         Some(
             Command::Session(_)
