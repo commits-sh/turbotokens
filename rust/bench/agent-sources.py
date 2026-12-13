@@ -40,8 +40,16 @@ class Probe:
             assert p.returncode != 0 and not p.stdout.strip() and "TURBOTOKENS_REQUIRE_PRICING" in p.stderr, p
             return
         assert p.returncode == 0, p.stderr
-        assert "private-" not in p.stdout
-        return json.loads(p.stdout)
+        report = json.loads(p.stdout)
+        if args == ("hermes", "session"):
+            # A session report names the requested grouping key. It must be
+            # absent from every other field and from the aggregate reports.
+            assert [row["sessionId"] for row in report["sessions"]] == ["private-s"]
+            redacted = [{k: v for k, v in row.items() if k != "sessionId"} for row in report["sessions"]]
+            assert "private-" not in json.dumps(report | {"sessions": redacted})
+        else:
+            assert "private-" not in p.stdout
+        return report
 
     @contextmanager
     def stream(self, agent, flags=("--insights",)):
@@ -70,7 +78,7 @@ def routers(p):
     day = stamp()[:10]
     target = p.receipts / f"{day}.jsonl"
     row = dict(schema="commits.openrouter.v1", timestamp=stamp(2), source="codie", generation="a" * 64,
-               requestedModel="lab/test", model="lab/test-served", inputTokens=50, cacheReadTokens=40,
+               role="reviewer", requestedModel="lab/test", model="lab/test-served", inputTokens=50, cacheReadTokens=40,
                cacheCreationTokens=10, outputTokens=30, reasoningTokens=15, totalTokens=130, byok=True,
                costUsd=0.00036, latencyMs=800, firstTokenMs=120, finish="stop")
     target.write_text(json.dumps(row) + "\n")
@@ -78,7 +86,7 @@ def routers(p):
         verify(stream.next(), 130, 130, 0)
         (p.receipts / "2000-01-01.jsonl").write_bytes(target.read_bytes())
         quiet(stream)
-        line = json.dumps(row | dict(generation="b" * 64, costUsd=0.0, firstTokenMs=None, finish="length"))
+        line = json.dumps(row | dict(generation="b" * 64, role="builder", costUsd=0.0, firstTokenMs=None, finish="length"))
         with target.open("a") as f:
             f.write(line[:30])
         quiet(stream)
@@ -94,6 +102,14 @@ def routers(p):
     assert daily["billing"] == dict(complete=False, zeroChargeRows=1, unpricedRows=1,
                                      recordedCostUsd=0.00036, byokRows=3), daily
     detail = daily["generations"]
+    by_role = {r["role"]: r for r in detail["byRoleAndModel"]}
+    review, build = by_role["reviewer"], by_role["builder"]
+    assert review["model"] == "lab/test-served" and review["requestedModels"] == ["lab/test"]
+    assert (review["totalTokens"], review["count"], review["errors"]) == (260, 2, 1)
+    assert review["billing"]["meanCostUsd"] is None and review["billing"]["unpricedRows"] == 1
+    assert review["latencyMs"]["p95"] == 1900 and review["firstTokenMs"]["p50"] == 120
+    assert build["billing"]["meanCostUsd"] == 0 and build["firstTokenMs"]["samples"] == 0
+    assert build["outputTokensPerRequestSecond"] == 37.5
     assert detail["count"] == 3 and detail["reasoningTokensWithinOutput"] == 45
     assert detail["latencyMs"]["p95"] == 1900 and detail["firstTokenMs"]["samples"] == 2
     assert detail["errors"] == detail["outputLimitReached"] == 1
@@ -242,7 +258,8 @@ def hermes(p):
             assert not fixed["insights"]["activeWithin90s"], fixed
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             quiet(stream)
-        assert p.report("hermes", "daily")["totals"]["totalTokens"] == 160
+        for period in ("daily", "weekly", "monthly", "session"):
+            assert p.report("hermes", period)["totals"]["totalTokens"] == 160
         with p.stream("hermes") as stream:
             verify(stream.next(), 160, 0, 0)
     print("hermes: session residual, model reallocation, reasoning, WAL updates and restart checked")

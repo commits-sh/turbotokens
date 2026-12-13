@@ -577,48 +577,30 @@ mod tests {
         );
     }
 
-    /// Reads the real Muse store when one exists and checks the adapter
-    /// against an independent `serde_json::Value` implementation of the same
-    /// rules: exactly the same records, token buckets, and models, so both
-    /// over- and under-counting fail. The logs are snapshotted first so a
-    /// running Muse cannot make the two parses see different bytes. Skipped
-    /// (returns early) on machines without Muse data.
     #[test]
-    #[ignore = "opt in with a disposable MUSE_DATA_DIR fixture to compare two local parsers"]
-    fn local_muse_data_matches_an_independent_parse() {
-        use super::super::paths::{MUSE_SESSIONS_DIR_NAME, collect_session_files, data_roots};
-        use std::collections::{HashMap, HashSet};
+    fn fixture_matches_an_independent_parse() {
+        let fixture = fs_fixture!({});
+        muse::write_fixture(fixture.root());
+        compare_parsers(fixture.root());
+    }
 
-        let roots = {
-            // Hold the environment lock while reading the real roots.
-            let _env = EnvVarsGuard::set_many([]);
-            data_roots()
-        };
-        let snapshot = turbotokens_test_support::Fixture::new();
-        let mut copies = Vec::new();
-        for (index, root) in roots.iter().enumerate() {
-            let sessions = root.join(MUSE_SESSIONS_DIR_NAME);
-            let mut files = Vec::new();
-            collect_session_files(&sessions, &mut files);
-            let copy_root = snapshot.path(index.to_string());
-            for file in files {
-                let target = copy_root
-                    .join(MUSE_SESSIONS_DIR_NAME)
-                    .join(file.strip_prefix(&sessions).unwrap());
-                fs::create_dir_all(target.parent().unwrap()).unwrap();
-                fs::copy(&file, &target).unwrap();
-            }
-            copies.push(copy_root.display().to_string());
-        }
-        let _env = EnvVarsGuard::set_many([
-            (MUSE_DATA_DIR_ENV, Some(OsString::from(copies.join(",")))),
-            ("XDG_DATA_HOME", None),
-        ]);
+    /// To check an additional stable, disposable fixture, opt in explicitly.
+    /// Never discover or copy a developer's live session store for a test.
+    #[test]
+    #[ignore = "requires a prepared MUSE_TEST_FIXTURE_DIR with a sessions directory"]
+    fn local_muse_data_matches_an_independent_parse() {
+        let root = std::env::var_os("MUSE_TEST_FIXTURE_DIR")
+            .filter(|v| !v.is_empty())
+            .expect("set MUSE_TEST_FIXTURE_DIR to a disposable test fixture");
+        compare_parsers(Path::new(&root));
+    }
+
+    fn compare_parsers(root: &Path) {
+        use std::collections::{HashMap, HashSet};
+        assert!(root.join("sessions").is_dir());
+        let _env = isolated(root);
         let files = discover_session_files();
-        if files.is_empty() {
-            eprintln!("skipping: no local Muse session logs");
-            return;
-        }
+        assert!(!files.is_empty(), "expected a Muse session fixture");
 
         type Tokens = (u64, u64, u64, u64);
         let records = |file: &Path| {

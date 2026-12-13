@@ -40,6 +40,14 @@ fn run(f: &Fixture, args: &[&str]) -> String {
         "{args:?}: {}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    if args.contains(&"--no-cost") {
+        assert!(
+            !stderr.contains("pricing") && !stderr.contains("Partial cost"),
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("Missing embedded pricing"), "{stderr}");
     String::from_utf8(result.stdout).unwrap()
 }
 
@@ -120,5 +128,50 @@ fn combined_total_uses_provider_sessions_once_and_preserves_receipts() {
         assert_eq!(report["totals"]["totalTokens"], 640, "{text}");
         assert!(!text.contains("t3code"));
         assert!(text.contains("grokbot") && text.contains("openrouter"));
+    }
+}
+
+#[test]
+fn a_missing_charge_never_suggests_downloading_an_unrelated_rate() {
+    let f = fixture();
+    let _=f.write_file("usage.csv","Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n2026-12-12,bot.chat,150,100,200,20,370,Included\n");
+    for args in [
+        &["grokbot", "daily"][..],
+        &["grokbot", "daily", "--no-cost"][..],
+    ] {
+        let out = run(&f, args);
+        assert!(out.contains("370"));
+    }
+}
+
+#[test]
+fn sample_role_comparison_reproduces_the_documented_tradeoff() {
+    let f = fixture();
+    let _ = f.write_file(
+        "receipts/2026-12-12.jsonl",
+        include_str!("../../../../examples/fixtures/openrouter/2026-12-12.jsonl"),
+    );
+    let report: Value = serde_json::from_str(&run(&f, &["openrouter", "daily", "--json"])).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 12_000);
+    assert_eq!(report["billing"]["recordedCostUsd"], 0.020);
+    assert_eq!(report["billing"]["complete"], false);
+    assert_eq!(report["billing"]["unpricedRows"], 1);
+    assert_eq!(report["billing"]["zeroChargeRows"], 1);
+    let groups = report["generations"]["byRoleAndModel"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    for (role, model, amount, first, elapsed, limit) in [
+        ("builder", "sample/quick", None, 250, 1250, 0),
+        ("reviewer", "sample/quick", Some(0.003), 200, 1400, 1),
+        ("reviewer", "sample/long", Some(0.007), 400, 2200, 0),
+    ] {
+        let group = groups
+            .iter()
+            .find(|r| r["role"] == role && r["model"] == model)
+            .unwrap();
+        assert_eq!(group["count"], 2);
+        assert_eq!(group["billing"]["meanCostUsd"], json!(amount));
+        assert_eq!(group["firstTokenMs"]["p50"], first);
+        assert_eq!(group["latencyMs"]["p95"], elapsed);
+        assert_eq!(group["outputLimitReached"], limit);
     }
 }

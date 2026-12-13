@@ -53,7 +53,9 @@ pub(super) fn codex_id(session: &str) -> Option<&str> {
     }) {
         return None;
     }
-    if stamp.as_bytes()[17] > b'5' { return None; }
+    if stamp.as_bytes()[17] > b'5' {
+        return None;
+    }
     jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", &stamp[..19]).ok()?;
     uuid(id).then_some(id)
 }

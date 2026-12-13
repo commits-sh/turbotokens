@@ -26,6 +26,7 @@ pub(crate) struct Receipt {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Details {
+    pub role: Option<String>,
     pub reasoning_tokens: u64,
     pub first_token_ms: Option<u64>,
     pub latency_ms: u64,
@@ -64,6 +65,10 @@ impl Receipt {
                 .generation
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !matches!(
+                r.details.role.as_deref(),
+                None | Some("lead" | "builder" | "reviewer")
+            )
             || !valid_model(&r.model)
             || !valid_model(&r.details.requested_model)
             || sum != r.total_tokens

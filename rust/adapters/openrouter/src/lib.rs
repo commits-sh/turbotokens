@@ -1,4 +1,5 @@
 //! Codie's local OpenRouter generation receipts. No provider account access.
+#[cfg(test)]
 use serde_json::json;
 use turbotokens_adapter_common::recorded;
 use turbotokens_core::{Result, cli::AgentCommandArgs};
@@ -8,20 +9,11 @@ mod loader;
 pub use live::run_live;
 mod parser;
 mod paths;
+mod performance;
 
 pub use loader::load_entries;
 pub use paths::{has_data, receipt_files};
 pub use turbotokens_adapter_common::period::summarize_entries;
-
-fn latency(mut samples: Vec<u64>) -> serde_json::Value {
-    samples.sort_unstable();
-    let percentile = |p: usize| {
-        samples
-            .get((samples.len() * p).div_ceil(100).saturating_sub(1))
-            .copied()
-    };
-    json!({"samples": samples.len(), "p50": percentile(50), "p95": percentile(95)})
-}
 
 pub fn run(args: AgentCommandArgs) -> Result<()> {
     let (entries, details) = loader::load(&args.shared)?;
@@ -30,26 +22,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         "OpenRouter Token Usage Report",
         entries,
         args,
-        |entries, value| {
-            let selected = entries
-                .iter()
-                .map(|e| &details[e.session_id.as_ref()])
-                .collect::<Vec<_>>();
-            value["generations"] = json!({
-                "agent":"codie", "route":"openrouter",
-                "count": selected.len(),
-                "reasoningTokensWithinOutput": selected.iter().map(|d| d.reasoning_tokens).sum::<u64>(),
-                "firstTokenMs": latency(selected.iter().filter_map(|d| d.first_token_ms).collect()),
-                "latencyMs": latency(selected.iter().map(|d| d.latency_ms).collect()),
-                "errors": selected.iter().filter(|d| d.finish == "error").count(),
-                "outputLimitReached": selected.iter().filter(|d| d.finish == "length").count(),
-                "servedModelChanged": selected.iter().zip(entries).filter(|(d, e)| Some(d.requested_model.as_str()) != e.model.as_deref()).count(),
-            });
-            if show_cost {
-                value["billing"]["byokRows"] =
-                    json!(selected.iter().filter(|d| d.byok == Some(true)).count());
-            }
-        },
+        |entries, value| performance::enrich(entries, &details, show_cost, value),
     )
 }
 
@@ -131,14 +104,5 @@ mod tests {
             Some(tmp.root().as_os_str().to_os_string()),
         )]);
         assert!(loader::load(&SharedArgs::default()).is_err());
-    }
-
-    #[test]
-    fn nearest_rank_keeps_missing_latency_out_of_the_sample() {
-        assert_eq!(latency(vec![]), json!({"samples":0,"p50":null,"p95":null}));
-        assert_eq!(
-            latency((1..=20).rev().collect()),
-            json!({"samples":20,"p50":10,"p95":19})
-        );
     }
 }

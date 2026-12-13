@@ -5,8 +5,8 @@ use std::sync::Arc;
 use serde_json::json;
 use turbotokens_core::{
     LoadedEntry, Result, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
-    cli::AgentCommandArgs, format_rfc3339_millis, print_json_or_jq, print_usage_table,
-    sort_summaries, summary_period, wants_json,
+    cli::AgentCommandArgs, format_rfc3339_millis, print_json_or_jq, sort_summaries, summary_period,
+    wants_json,
 };
 
 use super::{filter_loaded_entries_by_date, period};
@@ -49,7 +49,9 @@ impl RecordedTurn {
             extra_total_tokens: 0,
             credits: None,
             message_count: Some(1),
-            missing_pricing_model: self.cost.is_none().then(|| self.model.clone()),
+            // A missing recorded charge cannot be recovered by fetching
+            // model prices. check_charges handles this in both report paths.
+            missing_pricing_model: None,
             model: Some(self.model),
             usage_limit_reset_time: None,
         }
@@ -71,7 +73,13 @@ pub fn check_charges(
                 "Missing {source} charges. No report written because TURBOTOKENS_REQUIRE_PRICING=1."
             )));
         }
-        eprintln!("Partial cost for {source}. {missing} records have no recorded charge.");
+        let source = source.strip_suffix(" Token Usage Report").unwrap_or(source);
+        let subject = if missing == 1 {
+            "record has"
+        } else {
+            "records have"
+        };
+        eprintln!("Partial cost for {source}. {missing} {subject} no recorded charge.");
     }
     Ok(missing)
 }
@@ -102,12 +110,5 @@ pub fn report(
         enrich(&entries, &mut value);
         return print_json_or_jq(value, shared.jq.as_deref(), shared.no_cost);
     }
-    print_usage_table(
-        title,
-        turbotokens_core::first_column(args.kind),
-        &rows,
-        shared,
-        false,
-        None,
-    )
+    period::print_report(title, &rows, args.kind, shared)
 }

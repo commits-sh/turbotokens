@@ -14,8 +14,8 @@ use turbotokens_adapter_common::{
 use turbotokens_core::{
     PricingMap, Result,
     cli::{AgentCommandArgs, LiveArgs},
-    cli_error, first_column, log_level, print_json_or_jq, print_usage_table, sort_summaries,
-    summary_period, totals_json, wants_json,
+    cli_error, log_level, print_json_or_jq, sort_summaries, summary_period, totals_json,
+    wants_json,
 };
 
 pub fn run_live(args: &LiveArgs) -> Result<()> {
@@ -71,12 +71,10 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         }
         return print_json_or_jq(value, shared.jq.as_deref(), shared.no_cost);
     }
-    print_usage_table(
+    period::print_report(
         "T3-linked sessions (included in Claude Code and Codex)",
-        first_column(args.kind),
         &rows,
+        args.kind,
         shared,
-        false,
-        None,
     )
 }

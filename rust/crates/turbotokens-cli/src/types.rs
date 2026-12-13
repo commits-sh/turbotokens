@@ -297,6 +297,7 @@ pub const ZCODE_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
     ("session", AgentReportKind::Session),
 ];
 
+pub const HERMES_AGENT_REPORTS: &[(&str, AgentReportKind)] = PERIOD_SESSION_REPORTS;
 pub const OPENROUTER_AGENT_REPORTS: &[(&str, AgentReportKind)] = PERIOD_SESSION_REPORTS;
 pub const PERIOD_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
     ("daily", AgentReportKind::Daily),

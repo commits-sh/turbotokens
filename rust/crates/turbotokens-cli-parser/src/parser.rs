@@ -5,11 +5,11 @@ use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs,
-    LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS,
-    OPENROUTER_AGENT_REPORTS, PERIOD_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs,
-    SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
-    ZCODE_AGENT_REPORTS, normalize_date_bound,
+    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HERMES_AGENT_REPORTS, HeatmapArgs,
+    ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS,
+    OPENCODE_AGENT_REPORTS, OPENROUTER_AGENT_REPORTS, PERIOD_AGENT_REPORTS, STANDARD_AGENT_REPORTS,
+    SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
+    WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -479,7 +479,7 @@ fn parse_command(
             parser,
             shared,
             "hermes",
-            STANDARD_AGENT_REPORTS,
+            HERMES_AGENT_REPORTS,
             Command::Hermes,
         ),
         "pi" => parse_pi_command(parser, shared, config),
@@ -1333,12 +1333,12 @@ fn agent_report_supported(agent: &str, report: &str) -> bool {
             "daily" | "weekly" | "monthly" | "session" | "statusline" | "limits"
         ),
         "grokbot" | "t3code" => matches!(report, "daily" | "weekly" | "monthly"),
-        "opencode" | "gemini" | "zcode" | "muse" | "openrouter" => {
+        "opencode" | "gemini" | "zcode" | "muse" | "openrouter" | "hermes" => {
             matches!(report, "daily" | "weekly" | "monthly" | "session")
                 || (agent == "gemini" && report == "limits")
         }
-        "amp" | "droid" | "codebuff" | "hermes" | "pi" | "goose" | "grok" | "kilo" | "copilot"
-        | "kimi" | "qwen" | "openclaw" => {
+        "amp" | "droid" | "codebuff" | "pi" | "goose" | "grok" | "kilo" | "copilot" | "kimi"
+        | "qwen" | "openclaw" => {
             matches!(report, "daily" | "monthly" | "session")
         }
         _ => false,

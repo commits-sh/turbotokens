@@ -554,12 +554,16 @@
 		},
 		{
 			"path": ["hermes"],
-			"description": "Usage reports for hermes.",
+			"description": "Usage reports for Hermes.",
 			"usage": "turbotokens hermes <COMMANDS>",
 			"commands": [
 				{
 					"name": "daily",
 					"description": "Show Hermes usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show Hermes usage grouped by week"
 				},
 				{
 					"name": "monthly",
@@ -575,6 +579,12 @@
 			"path": ["hermes", "daily"],
 			"description": "Show Hermes usage grouped by date",
 			"usage": "turbotokens hermes daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["hermes", "weekly"],
+			"description": "Show Hermes usage grouped by week",
+			"usage": "turbotokens hermes weekly <OPTIONS>",
 			"options": "agent_period_options"
 		},
 		{
