@@ -1305,6 +1305,55 @@ mod tests {
     }
 
     #[test]
+    fn parent_transcript_label_cannot_price_an_unknown_retry() {
+        let fixture = Fixture::new();
+        let db = fixture.path("conversations/retry.db");
+        let usage = |id, response| UsageFixture {
+            input_tokens: 1_000_000,
+            model_id: Some(id),
+            response_id: Some(response),
+            ..UsageFixture::default()
+        };
+        create_database(
+            &db,
+            &[
+                (
+                    1,
+                    metadata_blob(
+                        Some("Gemini 4 Carbon"),
+                        Some(usage(1427, "parent")),
+                        None,
+                        &[usage(1536, "retry")],
+                    ),
+                ),
+                (
+                    2,
+                    metadata_blob(None, Some(usage(342, "legacy")), None, &[]),
+                ),
+            ],
+            &[],
+            &[],
+        );
+        let _ = fixture.write_file("brain/retry/.system_generated/logs/transcript.jsonl",
+            r#"{"type":"PLANNER_RESPONSE","response_id":"parent","model":"Gemini 4 Carbon","input_tokens":1000000}"#);
+        let entries = load_from_fixture(&fixture, true);
+        assert_eq!(entries.len(), 3);
+        let find = |id| {
+            entries
+                .iter()
+                .find(|e| e.data.message.id.as_deref() == Some(id))
+                .unwrap()
+        };
+        assert_eq!(find("parent").model.as_deref(), Some("gemini-4-carbon"));
+        assert_eq!(
+            find("retry").model.as_deref(),
+            Some("model_placeholder_m536")
+        );
+        assert!(find("retry").missing_pricing_model.is_some());
+        assert_eq!(find("legacy").model.as_deref(), Some("gpt-oss-120b-medium"));
+    }
+
+    #[test]
     fn falls_back_to_sibling_transcript_when_db_only_has_unresolved_placeholder() {
         let fixture = Fixture::new();
         let session_id = "abc-transcript-fallback";

@@ -68,6 +68,10 @@ fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
     missing["monthly"][0]["agents"][0]["agent"] = json!("missing-agent");
     std::fs::write(&previous, missing.to_string()).unwrap();
     reject(&[]);
+    let mut inconsistent = report.clone();
+    inconsistent["monthly"][0]["modelBreakdowns"][0]["cost"] = json!(39.0);
+    std::fs::write(&previous, inconsistent.to_string()).unwrap();
+    reject(&[]);
     let mut incomplete = report.clone();
     incomplete["monthly"][0]["agents"][0]["modelBreakdowns"] = json!([]);
     std::fs::write(&previous, incomplete.to_string()).unwrap();

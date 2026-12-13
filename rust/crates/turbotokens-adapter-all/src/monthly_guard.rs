@@ -48,6 +48,10 @@ fn material_drop(old: f64, new: f64) -> bool {
     old - new > 0.005 + f64::EPSILON * old.abs().max(new.abs())
 }
 
+fn consistent_cost(a: f64, b: f64) -> bool {
+    valid_cost(a) && valid_cost(b) && !material_drop(a, b) && !material_drop(b, a)
+}
+
 fn compare(tokens: u64, cost: f64, new_tokens: u64, new_cost: f64) -> Result<()> {
     if new_tokens < tokens {
         return Err(cli_error(format!(
@@ -94,7 +98,8 @@ fn valid_month(month: &Month) -> bool {
             if !seen.insert(&model.model_name) {
                 return false;
             }
-            let count = by_model.entry(&model.model_name).or_insert(0u64);
+            let (count, cost) = by_model.entry(&model.model_name).or_insert((0u64, 0.0));
+            *cost += model.cost;
             let Some(sum) = count.checked_add(model_tokens(model)) else {
                 return false;
             };
@@ -102,12 +107,17 @@ fn valid_month(month: &Month) -> bool {
         }
     }
     total == month.totals.total_tokens
+        && consistent_cost(
+            month.totals.total_cost,
+            month.agents.iter().map(|a| a.totals.total_cost).sum(),
+        )
         && !month.agents.is_empty()
         && by_model.len() == month.model_breakdowns.len()
-        && month
-            .model_breakdowns
-            .iter()
-            .all(|m| valid_cost(m.cost) && by_model.remove(&m.model_name) == Some(model_tokens(m)))
+        && month.model_breakdowns.iter().all(|m| {
+            by_model.remove(&m.model_name).is_some_and(|(count, cost)| {
+                count == model_tokens(m) && consistent_cost(m.cost, cost)
+            })
+        })
 }
 
 fn valid_candidate(row: &AllRow) -> bool {
@@ -154,6 +164,10 @@ pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()
             .monthly
             .iter()
             .all(|m| periods.insert(&m.period) && valid_month(m))
+        || !consistent_cost(
+            old.totals.total_cost,
+            old.monthly.iter().map(|m| m.totals.total_cost).sum(),
+        )
         || rows.is_empty()
         || old
             .monthly

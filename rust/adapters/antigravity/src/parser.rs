@@ -796,7 +796,9 @@ fn read_sibling_transcript_models(db_path: &Path, session_id: &str) -> Option<Tr
             labels.by_id.insert(id, model.clone());
         }
     }
-    if mixed {
+    // Legacy transcripts without response IDs can only supply a single
+    // session label. An identified parent cannot label a different retry.
+    if mixed || !labels.by_id.is_empty() {
         labels.unambiguous = None;
     }
     Some(labels)
@@ -1379,7 +1381,7 @@ fn model_name_from_id(model_id: u64) -> String {
         290 | 291 => "claude-4-opus".to_string(),
         333 | 334 => "claude-4.5-sonnet".to_string(),
         340 | 341 => "claude-4.5-haiku".to_string(),
-        342 => "model_openai_gpt_oss_120b_medium".to_string(),
+        342 => "gpt-oss-120b-medium".to_string(),
         1_000.. => format!("model_placeholder_m{}", model_id - 1_000),
         _ => format!("antigravity-model-{model_id}"),
     }
