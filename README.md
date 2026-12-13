@@ -160,15 +160,24 @@ Watch today's counters, recent token rate and active sessions update as the agen
 
 ## Across devices
 
-- **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
-- **For a private comparison**, [load daily JSON files](#explore-your-usage) together. They stay in the browser.
-- **For your own live chart**, use the [Node.js example](examples/README.md#watch-more-than-one-machine) with Turbo Tokens v1.3.0 or later on each host. It reads UTC totals locally and over SSH. The chart flags missing or stale sources.
+**With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
+
+**Which machine costs more?** In this sample, the laptop used twice as many tokens as the workstation. The workstation cost nearly three times as much. Choose **Download raw file** on [monitor.html](examples/monitor.html), open it locally and switch **Tokens → Cost** to find the model behind the difference. The sample runs offline in a browser.
+
+<a href="examples/README.md#compare-machines-and-models">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/monitor-insights-mobile.png">
+    <img src="assets/monitor-insights.png" width="100%" alt="Two synthetic devices. The laptop used 3,024,902 tokens for an estimated $2.32. The workstation used 1,470,802 for $6.46. One model accounts for 67.6% of the cost.">
+  </picture>
+</a>
+
+**Watch your own agents.** From a checkout, use Node.js 22+ and Turbo Tokens v1.3.0+ on `PATH`. Open the private local URL printed by this command.
 
 ```sh
 node examples/live.mjs --web claude codex
 ```
 
-Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the private local URL it prints. Add `buildbox:codex` for an SSH host with a separate history. If it drops offline, choose **Retry** to reconnect without losing the chart. [See a five-source example](assets/monitor.png)
+Add `buildbox:codex` for a trusted SSH host with a separate history. Use **Retry** if it drops offline. For the model and recent usage panels, [add `--insights` with a source build on each host](examples/README.md#compare-machines-and-models). You can also [compare saved daily reports](#explore-your-usage).
 
 ## Build with Turbo Tokens
 
