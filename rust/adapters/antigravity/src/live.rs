@@ -39,6 +39,22 @@ const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
 
 type TokenSignature = [u64; 4];
 
+struct DbAlias {
+    key: String,
+    // A counter-only match is provisional. Do not union unrelated strong
+    // IDs when an enriched copy of the same step arrives later.
+    pending: Option<AntigravityUsageEvent>,
+}
+
+fn signature(event: &AntigravityUsageEvent) -> TokenSignature {
+    [
+        event.input_tokens,
+        event.cache_creation_tokens,
+        event.cache_read_tokens,
+        event.total_output_tokens,
+    ]
+}
+
 /// Streams Antigravity (`agy`) token usage in real time by tailing
 /// `brain/*/.system_generated/logs/transcript.jsonl` incrementally across all
 /// discovered Antigravity roots while seeding and polling SQLite conversation
@@ -385,10 +401,10 @@ struct AntigravityLiveState {
     db_states: HashMap<PathBuf, DbStamp>,
     db_history: AnonymousHistory,
     index: EventIndex,
-    /// Counts of `[input, cache_create, cache_read, total_output]` emitted from
-    /// `.db` files per session so a transcript flushing later never duplicates
-    /// an already-emitted DB turn.
-    db_emitted_signatures: HashMap<String, HashMap<TokenSignature, usize>>,
+    /// Database aliases pending a transcript. A bare count cannot distinguish
+    /// two responses with identical usage, or remember a late backup's step.
+    db_aliases: HashMap<String, HashMap<TokenSignature, Vec<DbAlias>>>,
+    anonymous_db_id: usize,
     book: LiveBook,
     burn: Burn,
     alert_state: AlertState,
@@ -415,7 +431,8 @@ impl AntigravityLiveState {
             db_states: HashMap::new(),
             db_history: AnonymousHistory::default(),
             index: EventIndex::default(),
-            db_emitted_signatures: HashMap::new(),
+            db_aliases: HashMap::new(),
+            anonymous_db_id: 0,
             book: LiveBook::new(today),
             burn: Burn::default(),
             alert_state: AlertState::new(thresholds),
@@ -543,38 +560,65 @@ impl AntigravityLiveState {
         }
         for event in parsed {
             self.transcript_sessions.insert(event.session_id.clone());
-            let sig = [
-                event.input_tokens,
-                event.cache_creation_tokens,
-                event.cache_read_tokens,
-                event.total_output_tokens,
-            ];
-            let matched = self.consume_db_emitted_signature(&event.session_id, &sig);
-            if !matched || self.index.contains(&event) {
-                self.record_event(event, events);
-            }
+            self.accept_transcript(event, events);
         }
     }
 
-    fn consume_db_emitted_signature(&mut self, session_id: &str, sig: &TokenSignature) -> bool {
-        let mut matched = false;
-        let mut remove_session = false;
-        if let Some(session_sigs) = self.db_emitted_signatures.get_mut(session_id) {
-            if let Some(count) = session_sigs.get_mut(sig)
-                && *count > 0
-            {
-                *count -= 1;
-                matched = true;
-                if *count == 0 {
-                    session_sigs.remove(sig);
+    fn accept_transcript(&mut self, mut event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
+        let sig = signature(&event);
+        let Some(aliases) = self
+            .db_aliases
+            .get_mut(&event.session_id)
+            .and_then(|session| session.get_mut(&sig))
+        else {
+            self.record_event(event, events);
+            return;
+        };
+        // Reserve exact identities first. An anonymous step provisionally
+        // matched to this DB row may actually belong to a different response.
+        let exact = self.index.contains(&event);
+        let identified = event
+            .identities
+            .iter()
+            .any(|id| id.starts_with("response:"));
+        let mut displaced = None;
+        for alias in aliases.iter_mut() {
+            if let Some(pending) = &alias.pending {
+                if event.identities.contains(&pending.identities[0]) {
+                    if !identified {
+                        return;
+                    }
+                    alias.pending = None;
+                } else if let Some(db) = self.index.by_key(&alias.key)
+                    && db.identities.iter().any(|id| event.identities.contains(id))
+                {
+                    displaced = alias.pending.take();
                 }
             }
-            remove_session = session_sigs.is_empty();
         }
-        if remove_session {
-            self.db_emitted_signatures.remove(session_id);
+        if !exact
+            && let Some(i) = aliases.iter().position(|alias| {
+                alias.pending.is_none()
+                    && (!identified || alias.key.starts_with("db-anon:"))
+                    && self.index.by_key(&alias.key).is_some_and(|row| {
+                        signature(row) == sig
+                            && !row
+                                .identities
+                                .iter()
+                                .any(|id| id.starts_with("transcript-"))
+                    })
+            })
+        {
+            if !identified && !aliases[i].key.starts_with("db-anon:") {
+                aliases[i].pending = Some(event);
+                return;
+            }
+            event.identities.push(aliases.swap_remove(i).key);
         }
-        matched
+        self.record_event(event, events);
+        if let Some(other) = displaced {
+            self.accept_transcript(other, events);
+        }
     }
 
     fn poll_db_file(&mut self, db_path: &Path, events: &mut Vec<LiveEvent>) {
@@ -600,22 +644,26 @@ impl AntigravityLiveState {
         }
     }
 
-    fn accept_db_event(&mut self, event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
-        if !self.index.contains(&event) {
-            let sig = [
-                event.input_tokens,
-                event.cache_creation_tokens,
-                event.cache_read_tokens,
-                event.total_output_tokens,
-            ];
-            *self
-                .db_emitted_signatures
-                .entry(event.session_id.clone())
-                .or_default()
-                .entry(sig)
-                .or_default() += 1;
+    fn accept_db_event(&mut self, mut event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
+        if event.identities.is_empty() {
+            self.anonymous_db_id += 1;
+            event
+                .identities
+                .push(format!("db-anon:{}", self.anonymous_db_id));
         }
+        let key = event.identities[0].clone();
+        let old = self.index.by_key(&key).map(signature);
         self.record_event(event, events);
+        if let Some(winner) = self.index.by_key(&key)
+            && old != Some(signature(winner))
+        {
+            self.db_aliases
+                .entry(winner.session_id.clone())
+                .or_default()
+                .entry(signature(winner))
+                .or_default()
+                .push(DbAlias { key, pending: None });
+        }
     }
 
     fn to_live(&self, event: AntigravityUsageEvent) -> LiveEvent {
@@ -641,13 +689,16 @@ impl AntigravityLiveState {
         let Some(winner) = self.index.insert(event, &mut previous).cloned() else {
             return;
         };
+        let keys = self.live.then(|| winner.identities.clone());
         let timed = winner.timestamp_rank != 0;
         let row = self.to_live(winner);
         let mut delta = row.clone();
         let merged = previous.len() > 1;
+        let mut replaced = 0u64;
         for old in previous {
             let was_timed = old.timestamp_rank != 0;
             let old = self.to_live(old);
+            replaced = replaced.saturating_add(old.total_tokens());
             self.book.subtract_with_time(&old, was_timed);
             delta.usage.input_tokens = delta
                 .usage
@@ -670,11 +721,24 @@ impl AntigravityLiveState {
         self.book.add_with_time(&row, timed);
         // A bridge between earlier rows can retract usage. Such a correction
         // is visible through replacement totals and cannot be an unsigned delta.
-        if merged || delta.total_tokens() == 0 {
+        if merged {
+            if let Some(keys) = keys {
+                self.burn
+                    .retract(&keys, replaced.saturating_sub(row.total_tokens()));
+            }
             return;
         }
-        if self.live && timed {
-            self.burn.record(delta.timestamp_ms, delta.total_tokens());
+        if delta.total_tokens() == 0 {
+            return;
+        }
+        if let Some(keys) = keys
+            && timed
+        {
+            self.burn.record_keyed(
+                delta.timestamp_ms,
+                delta.total_tokens(),
+                keys.first().map(String::as_str),
+            );
         }
         if timed {
             self.book.push_recent(delta.clone());
@@ -875,6 +939,122 @@ mod tests {
             );
             assert_eq!(state.book.today_totals.total(), 270);
             assert_eq!(state.book.model_totals["gemini-4-neon"].total(), 270);
+        }
+    }
+
+    #[test]
+    fn merging_corrected_weak_rows_is_independent_of_import_order() {
+        let path = Path::new("/synthetic/brain/s/.system_generated/logs/transcript.jsonl");
+        let rows = [(None, 20), (Some("one"), 20), (Some("one"), 50), (None, 50)];
+        for a in 0..4 {
+            for b in (0..4).filter(|&i| i != a) {
+                for c in (0..4).filter(|&i| i != a && i != b) {
+                    let order = [a, b, c, 6 - a - b - c];
+                    let mut state = live_state();
+                    let stamp = crate::format_rfc3339_millis(utc_now());
+                    state.book.today = stamp[..10].to_string();
+                    state.live = true;
+                    for i in order {
+                        let (id, out) = rows[i];
+                        let row = json!({"type":"PLANNER_RESPONSE","step_index":1,
+                            "created_at":stamp,"model":"gemini-4-neon",
+                            "response_id":id,"input_tokens":100,"output_tokens":out});
+                        state.feed_transcript_bytes(
+                            path,
+                            format!("{row}\n").as_bytes(),
+                            &mut vec![],
+                        );
+                    }
+                    assert_eq!(state.book.today_totals.total(), 150, "order {order:?}");
+                    assert_eq!(state.burn.rate(), 150.0, "order {order:?}");
+                    assert_eq!(state.index.events().count(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sqlite_aliases_survive_late_mirrors_and_never_hide_distinct_ids() {
+        let root = Fixture::new();
+        let active = root.path("brain/race/.system_generated/logs/transcript.jsonl");
+        let backup = root.path("mirror/brain/race/.system_generated/logs/transcript.jsonl");
+        let row = |step: u32, id: Option<&str>| {
+            let value = json!({"step_index":step,"response_id":id,"type":"PLANNER_RESPONSE",
+                "created_at":"2026-12-08T03:00:00Z","model":"gemini-4-neon",
+                "input_tokens":100,"output_tokens":20});
+            format!("{value}\n")
+        };
+        for response_id in [None, Some("one")] {
+            let db = root.path(if response_id.is_some() {
+                "known/race.db"
+            } else {
+                "anonymous/race.db"
+            });
+            create_database(
+                &db,
+                &[(
+                    1,
+                    metadata_blob(
+                        Some("gemini-4-neon"),
+                        Some(UsageFixture {
+                            input_tokens: 100,
+                            total_output_tokens: 20,
+                            visible_output_tokens: 20,
+                            response_id,
+                            ..UsageFixture::default()
+                        }),
+                        Some((1_796_698_800, 0)),
+                        &[],
+                    ),
+                )],
+                &[],
+                &[],
+            );
+            let batch = [row(2, None), row(1, Some("one")), row(2, Some("two"))];
+            for a in 0..3 {
+                for b in (0..3).filter(|&b| b != a) {
+                    let mut state = live_state();
+                    let mut events = vec![];
+                    state.seed(&[], std::slice::from_ref(&db), &mut events);
+                    for i in [a, b, 3 - a - b] {
+                        state.feed_transcript_bytes(&active, batch[i].as_bytes(), &mut events);
+                    }
+                    assert_eq!(
+                        state.book.today_totals.total(),
+                        240,
+                        "seed {response_id:?} {a} {b}"
+                    );
+                }
+            }
+            for order in [
+                [None, None],
+                [Some("one"), Some("two")],
+                [Some("two"), Some("one")],
+            ] {
+                let mut state = live_state();
+                let mut events = vec![];
+                state.seed(&[], std::slice::from_ref(&db), &mut events);
+                state.live = true;
+                for (n, id) in order.iter().enumerate() {
+                    let step = if *id == Some("two") { 2 } else { 1 };
+                    let line = row(step, *id);
+                    state.feed_transcript_bytes(
+                        if n == 0 { &active } else { &backup },
+                        line.as_bytes(),
+                        &mut events,
+                    );
+                }
+                let expected = if order[0].is_some() { 240 } else { 120 };
+                assert_eq!(
+                    state.book.today_totals.total(),
+                    expected,
+                    "{response_id:?} {order:?}"
+                );
+                assert_eq!(
+                    events.iter().map(LiveEvent::total_tokens).sum::<u64>(),
+                    expected
+                );
+            }
         }
     }
 

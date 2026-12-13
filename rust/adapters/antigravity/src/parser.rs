@@ -612,7 +612,6 @@ pub(super) fn parse_transcript_line(
 #[derive(Default)]
 pub(super) struct TranscriptKeys {
     steps: HashMap<String, String>,
-    aliases: HashMap<String, String>,
 }
 
 impl TranscriptKeys {
@@ -622,7 +621,7 @@ impl TranscriptKeys {
             .as_deref()
             .map(|id| format!("transcript-id:{id}"));
         let Some(step) = line.step_index else {
-            return id.map(|k| self.aliases.get(&k).cloned().unwrap_or(k));
+            return id;
         };
         let weak = format!(
             "transcript-step:{session}:{step}:{}:{}:{}:{}:{}",
@@ -632,19 +631,16 @@ impl TranscriptKeys {
             line.cache_read_tokens,
             line.output_tokens
         );
-        let key = self
-            .steps
-            .entry(weak.clone())
-            .or_insert_with(|| id.clone().unwrap_or_else(|| weak.clone()));
+        // The strong response keys are added independently below. Always return
+        // the *current* weak key as well when it belongs to this response. A
+        // revision may be the missing link between two already imported copies.
         if let Some(id) = id {
-            if *key == weak {
-                self.aliases.entry(id.clone()).or_insert(weak);
-                *key = id.clone();
+            let owner = self.steps.entry(weak.clone()).or_insert_with(|| id.clone());
+            if owner != &id {
+                return Some(id);
             }
-            Some(self.aliases.get(&id).cloned().unwrap_or(id))
-        } else {
-            Some(self.aliases.get(key).unwrap_or(key).clone())
         }
+        Some(weak)
     }
 }
 

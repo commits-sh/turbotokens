@@ -268,32 +268,57 @@ impl LiveBook {
 /// "live" (seeded history must not count toward the rate).
 #[derive(Debug, Default)]
 pub struct Burn {
-    window: VecDeque<(Instant, u64)>,
+    window: VecDeque<(Instant, u64, Option<Box<str>>)>,
 }
 
 impl Burn {
     /// Late file sync or clock skew must not look like new inference. This
     /// guard affects the arrival rate only, never the accounting totals.
     pub fn record(&mut self, timestamp_ms: i64, tokens: u64) {
-        if (0..=90_000).contains(&utc_now().as_millis().saturating_sub(timestamp_ms)) {
-            self.push(tokens);
+        self.record_keyed(timestamp_ms, tokens, None);
+    }
+
+    pub fn record_keyed(&mut self, timestamp_ms: i64, tokens: u64, key: Option<&str>) {
+        if tokens > 0 && (0..=90_000).contains(&utc_now().as_millis().saturating_sub(timestamp_ms))
+        {
+            self.window
+                .push_back((Instant::now(), tokens, key.map(Into::into)));
         }
     }
 
-    fn push(&mut self, tokens: u64) {
-        if tokens > 0 {
-            self.window.push_back((Instant::now(), tokens));
+    /// A late identity can connect previously independent usage records.
+    /// Remove only their duplicate arrivals. Never subtract unrelated work,
+    /// or seeded history that was never recorded in this window.
+    pub fn retract(&mut self, aliases: &[String], mut tokens: u64) {
+        self.prune();
+        for (_, count, key) in self.window.iter_mut().rev() {
+            if tokens == 0 {
+                break;
+            }
+            if let Some(key) = key
+                && aliases.iter().any(|alias| alias == key.as_ref())
+            {
+                let duplicate = tokens.min(*count);
+                *count -= duplicate;
+                tokens -= duplicate;
+            }
         }
+        self.window.retain(|(_, count, _)| *count > 0);
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, tokens: u64) {
+        self.record(utc_now().as_millis(), tokens);
     }
 
     /// Tokens per minute over the trailing five-minute window.
     pub fn rate(&mut self) -> f64 {
         self.prune();
-        let tokens = self.window.iter().map(|(_, tokens)| tokens).sum::<u64>();
+        let tokens = self.window.iter().map(|(_, tokens, _)| tokens).sum::<u64>();
         let elapsed = self
             .window
             .front()
-            .map(|(when, _)| when.elapsed().as_secs())
+            .map(|(when, _, _)| when.elapsed().as_secs())
             .unwrap_or(0)
             .max(60);
         tokens as f64 / (elapsed as f64 / 60.0)
@@ -310,7 +335,7 @@ impl Burn {
         let now = Instant::now();
         let window = ACTIVITY_WINDOW.as_secs_f64();
         let mut sums = vec![0u64; buckets];
-        for (when, tokens) in &self.window {
+        for (when, tokens, _) in &self.window {
             let age = now.duration_since(*when).as_secs_f64().min(window);
             let slot = (((window - age) / window) * buckets as f64) as usize;
             sums[slot.min(buckets - 1)] += tokens;
@@ -323,7 +348,11 @@ impl Burn {
 
     fn prune(&mut self) {
         let cutoff = Instant::now() - ACTIVITY_WINDOW;
-        while self.window.front().is_some_and(|(when, _)| *when < cutoff) {
+        while self
+            .window
+            .front()
+            .is_some_and(|(when, _, _)| *when < cutoff)
+        {
             self.window.pop_front();
         }
     }
@@ -1453,7 +1482,7 @@ mod tests {
             let age = Duration::from_secs_f64(
                 ACTIVITY_WINDOW.as_secs_f64() - (bucket as f64 + 0.5) * slot,
             );
-            burn.window.push_back((now - age, 100));
+            burn.window.push_back((now - age, 100, None));
         }
 
         assert_eq!(burn.sparkline(12), "████████████");

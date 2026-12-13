@@ -241,6 +241,10 @@ impl EventIndex {
         self.slots.iter().flatten()
     }
 
+    pub(super) fn by_key(&self, key: &str) -> Option<&AntigravityUsageEvent> {
+        self.slots.get(*self.indexes.get(key)?)?.as_ref()
+    }
+
     pub(super) fn contains(&self, event: &AntigravityUsageEvent) -> bool {
         event
             .identities
