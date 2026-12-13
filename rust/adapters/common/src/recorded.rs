@@ -1,0 +1,96 @@
+//! Costs reported by a service are separate from list-price estimates.
+//! Do not send requests to a pricing service to fill in an absent charge.
+use std::sync::Arc;
+
+use serde_json::json;
+use turbotokens_core::{
+    LoadedEntry, Result, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
+    cli::AgentCommandArgs, format_rfc3339_millis, print_json_or_jq, print_usage_table,
+    sort_summaries, summary_period, wants_json,
+};
+
+use super::{filter_loaded_entries_by_date, period};
+
+pub struct RecordedTurn {
+    pub source: &'static str,
+    pub model: String,
+    pub timestamp: TimestampMs,
+    pub date: String,
+    pub session: String,
+    pub id: String,
+    pub usage: TokenUsageRaw,
+    pub cost: Option<f64>,
+}
+
+impl RecordedTurn {
+    pub fn into_entry(self) -> LoadedEntry {
+        let data = UsageEntry {
+            session_id: Some(self.session.clone()),
+            timestamp: format_rfc3339_millis(self.timestamp),
+            version: None,
+            message: UsageMessage {
+                usage: self.usage,
+                model: Some(self.model.clone()),
+                id: Some(self.id),
+            },
+            cost_usd: self.cost,
+            request_id: None,
+            is_api_error_message: None,
+            is_sidechain: None,
+        };
+        LoadedEntry {
+            date: self.date,
+            timestamp: self.timestamp,
+            data,
+            project: Arc::from(self.source),
+            session_id: Arc::from(self.session),
+            project_path: Arc::from(self.source),
+            cost: self.cost.unwrap_or_default(),
+            extra_total_tokens: 0,
+            credits: None,
+            message_count: Some(1),
+            missing_pricing_model: self.cost.is_none().then(|| self.model.clone()),
+            model: Some(self.model),
+            usage_limit_reset_time: None,
+        }
+    }
+}
+
+/// Native JSON remains compatible with the unified report. The extra object
+/// covers only rows in the requested period, never the unfiltered history.
+pub fn report(
+    title: &str,
+    mut entries: Vec<LoadedEntry>,
+    args: AgentCommandArgs,
+    enrich: impl FnOnce(&[LoadedEntry], &mut serde_json::Value),
+) -> Result<()> {
+    let shared = &args.shared;
+    filter_loaded_entries_by_date(&mut entries, shared);
+    let mut rows = period::summarize_entries(&entries, args.kind)?;
+    sort_summaries(&mut rows, &shared.order, summary_period);
+    let missing = entries.iter().filter(|r| r.data.cost_usd.is_none()).count();
+    if wants_json(shared) {
+        let mut value = period::report_from_rows(&rows, args.kind);
+        if !shared.no_cost {
+            value["billing"] = json!({
+                "complete": missing == 0,
+                "unpricedRows": missing,
+                "zeroChargeRows": entries.iter().filter(|r| r.data.cost_usd == Some(0.0)).count(),
+                "recordedCostUsd": entries.iter().filter_map(|r| r.data.cost_usd).sum::<f64>(),
+            });
+        }
+        enrich(&entries, &mut value);
+        return print_json_or_jq(value, shared.jq.as_deref(), shared.no_cost);
+    }
+    if missing > 0 && !shared.no_cost {
+        eprintln!("Partial cost. {missing} rows have no recorded charge.");
+    }
+    print_usage_table(
+        title,
+        turbotokens_core::first_column(args.kind),
+        &rows,
+        shared,
+        false,
+        None,
+    )
+}
