@@ -10,6 +10,8 @@ Claude Code, Codex, Grok Build, Gemini CLI and Antigravity. You can install
 the same release through [npm](https://www.npmjs.com/package/turbotokens/v/1.3.0),
 Homebrew or a native download.
 
+For Codie receipts, Grok Bot exports, T3-linked sessions, Hermes or Muse live usage and `stream --insights`, [build from the current source](../README.md#build-from-source). Check `turbotokens stream --help` for the agents your binary can watch. For a remote feed, check the binary on the machine that owns the logs too.
+
 ## npm and npx
 
 Check `npm -v`. On [npm 12](https://github.com/npm/cli/releases/tag/v12.0.0), allow just Turbo Tokens to run its installer for this command. It downloads a native binary and checks the release archive before extraction.

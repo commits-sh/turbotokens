@@ -34,6 +34,9 @@ source in its own `turbotokens-adapter-*` crate.
 - `turbotokens-adapter-kilo`
 - `turbotokens-adapter-kimi`
 - `turbotokens-adapter-muse`
+- `turbotokens-adapter-openrouter`
+- `turbotokens-adapter-grokbot`
+- `turbotokens-adapter-t3code` for the linked-session view
 - `turbotokens-adapter-openclaw`
 - `turbotokens-adapter-opencode`
 - `turbotokens-adapter-pi`

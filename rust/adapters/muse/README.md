@@ -170,6 +170,17 @@ reports (the Mac app and collector) price Muse too. Models without a published
 price, such as `muse-wonder-full-1.0`, stay at zero with the usual
 missing-pricing warning. Muse's own model catalog lists no cost.
 
+## Watch a session
+
+With a [source build](../../../README.md#build-from-source), follow complete records while Muse writes them.
+
+```sh
+turbotokens stream --agent muse --insights --offline
+turbotokens live --agent muse --offline
+```
+
+The reader waits for the last newline before accepting a new line. A record with no usable timestamp can contribute to its file's reporting day. It never drives the recent rate. In the raw stream it has `timeSource: fileDay` and a null timestamp. If a reminder's own model record replaces the parent attribution, the total and rate reconcile together. Use [replacement snapshots](../../../docs/usage.md#track-current-totals) to see corrections.
+
 ## Testing
 
 ```text
@@ -181,9 +192,10 @@ reasoning, attribution and retained-frame records, logged and unlogged
 reminder side-calls, quoted tool output, cross-file dedupe by record id and
 usage id, subagent logs, microsecond timestamps across time zones, pricing,
 and focused report shapes. The shared fixture lives in
-`turbotokens-test-support` (`muse.rs`). `local_muse_data_matches_an_independent_parse`
-checks the real store against an independent JSON walk when one exists and
-returns early otherwise.
+`turbotokens-test-support` (`muse.rs`). The normal suite checks this generated fixture against a second parser.
+The ignored `local_muse_data_matches_an_independent_parse` test accepts
+a prepared `MUSE_TEST_FIXTURE_DIR` containing a `sessions` directory.
+Use a stable, disposable test fixture. The test never discovers or copies the local account's store.
 
 ## Public surface
 

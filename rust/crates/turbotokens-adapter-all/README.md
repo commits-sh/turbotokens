@@ -1,6 +1,6 @@
 # turbotokens-adapter-all
 
-The unified `turbotokens` report: it loads every agent adapter and merges their rows
+The unified `turbotokens` report loads independent sources and merges their rows
 into one table or JSON document.
 
 ## Owns
@@ -10,8 +10,9 @@ into one table or JSON document.
 - `report.rs` — the unified row and total shapes.
 - `types.rs` — the accumulators the merge needs.
 
-This is the only crate that depends on every adapter, which keeps the adapters
-themselves independent of each other.
+T3 Code is a view over native Claude Code and Codex sessions. The CLI
+loads it only when explicitly requested, so it contributes no duplicate
+rows here. Codie receipts and Grok Bot exports are independent inputs.
 
 ## Public surface
 
@@ -34,6 +35,8 @@ themselves independent of each other.
 - `turbotokens-adapter-kilo`
 - `turbotokens-adapter-kimi`
 - `turbotokens-adapter-muse`
+- `turbotokens-adapter-openrouter`
+- `turbotokens-adapter-grokbot`
 - `turbotokens-adapter-openclaw`
 - `turbotokens-adapter-opencode`
 - `turbotokens-adapter-pi`

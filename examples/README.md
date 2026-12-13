@@ -79,6 +79,31 @@ The command uses offline prices and creates a new file with owner-only permissio
 
 Ranges end at the last reported day. All ratios use sums over the selection. The dashboard flags zero, incomplete or absent prices and suppresses affected cost comparisons. Free models can legitimately have zero cost. A price refresh, time zone change or missing day can shift a trend even when work is unchanged.
 
+## Compare Codie models
+
+Build the [current CLI](../README.md#build-from-source). These six [synthetic OpenRouter receipts](fixtures/openrouter/2026-12-12.jsonl) compare the same role across two model IDs. Run this from the repository root. No provider account, pricing download or key is needed.
+
+```sh
+OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
+  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+```
+
+The report has **12,000 tokens** and **$0.020 of known charges**. The warning about one missing charge is expected. Look at `generations.byRoleAndModel`. With [jq](https://jqlang.org/) installed, replace `--json` with `--jq '.generations.byRoleAndModel[] | [.role, .model, .billing.meanCostUsd, .latencyMs.p95]'`.
+
+| Role | Sample model | Calls | Mean charge | Median first text | p95 elapsed | Finish |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Reviewer | `sample/quick` | 2 | $0.003 | 200 ms | 1,400 ms | 1 hit its output limit |
+| Reviewer | `sample/long` | 2 | $0.007 | 400 ms | 2,200 ms | 2 completed |
+| Builder | `sample/quick` | 2 | Unknown | 250 ms | 1,250 ms | 1 returned an error |
+
+Compare the reviewer rows. The lower-cost model returned text sooner and cut one answer short. Read the answers before deciding which model worked better. Two calls illustrate the calculation. They are too few for a performance claim.
+
+- Each request has 1,000 uncached input tokens, 600 cache reads, 200 writes and 200 output tokens. The 60 reasoning tokens are already part of output.
+- `firstTokenMs` measures time to first visible text. An error before text contributes no sample there. `latencyMs` covers the whole request. Percentiles use nearest rank, so p95 of two samples selects the longer time.
+- `outputTokensPerRequestSecond` divides total output by summed request durations in seconds. It includes first-token delay and reasoning. Two overlapping requests contribute both durations.
+- The builder has a known zero and an unknown charge. Its `billing.meanCostUsd` is null. Check the count of unpriced calls before comparing averages.
+- A generation ID digest deduplicates repeated receipts. To add another writer, follow the [receipt contract](../rust/adapters/openrouter). Keep a single copy of each history in cross-device reports.
+
 ## Read the live feed
 
 ```sh
@@ -120,6 +145,8 @@ node examples/live.mjs --web claude codex
 node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
+
+With the [source build](../docs/usage.md#choose-a-local-source) on each host, you can also use `openrouter`, `hermes`, `muse`, `grokbot` or `t3code`. The example rejects a T3 view alongside `claude` or `codex` on the same host. Both would include the linked native sessions.
 
 The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
