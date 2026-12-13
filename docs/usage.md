@@ -30,24 +30,6 @@ turbotokens daily --sections daily,weekly,monthly --json
 
 The token total can include input, output, cache creation, and cache reads, depending on the source. Costs use recorded costs or model rates according to the adapter and calculation mode. Missing usage or unknown model pricing can make a report incomplete. Inspect `doctor` and the source agent's output when totals look unexpected.
 
-## Choose a local source
-
-These additions require a [source build](../README.md#build-from-source). See [installation](installation.md) for the v1.3.0 release. Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
-
-| Command | Where usage comes from | When the count moves |
-| --- | --- | --- |
-| `turbotokens openrouter daily --offline --json` | [Codie receipts](../rust/adapters/openrouter) in the local harness directory | When a request returns reconciled usage |
-| `turbotokens t3code daily --offline --json` | [Strong T3 Code v2 links](../rust/adapters/t3code) to local Claude Code and Codex files | When those native files or links change |
-| `turbotokens hermes daily --offline --json` | [Hermes](../rust/adapters/hermes) session and model counters in `state.db` | When the local transaction commits |
-| `turbotokens muse daily --offline --json` | [Muse](../rust/adapters/muse) session and subagent logs | When a complete record arrives |
-| `turbotokens grokbot daily --offline --json` | [Grok Bot](../rust/adapters/grokbot) slots in one file named by `GROK_BOT_USAGE_CSV` | When you refresh the export |
-
-OpenRouter here is a route used by Codie. An account total could also include calls from Hermes or other agents already counted. Turbo Tokens reads the Codie receipts and leaves account-wide reconciliation to you. [Run the model comparison](../examples/README.md#compare-codie-models) with no account.
-
-T3 is a view of native provider history. It may include earlier activity outside T3. Check `coverage` before relying on it. The combined report counts those native files once and never scans the T3 database.
-
-For recorded charges in the OpenRouter and Grok Bot reports, check `billing.complete`. A partial total includes only known charges. Set `TURBOTOKENS_REQUIRE_PRICING=1` to reject JSON exports containing missing charges. Pair it with `--no-cost` for a tokens-only export that needs no prices.
-
 ## Offline dashboard
 
 Open the [self-contained example](../examples/dashboard.html) in a browser and select **Import JSON**. The native v1.2.1 CLI can already export the required format. Use the same timezone and a unique filename on each device.
@@ -65,6 +47,24 @@ turbotokens dashboard --demo --out sample.html
 ```
 
 The default output path is `turbotokens.html`. Existing files are protected. `--out -` writes to stdout. The command runs offline. `--demo` skips agent discovery. A personal HTML export can include device or model identifiers and usage dates. See the [data guide](../examples/README.md#interpret-the-numbers) for metric definitions and limitations.
+
+## Choose a local source
+
+These additions require a [source build](../README.md#build-from-source). See [installation](installation.md) for the v1.3.0 release. Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
+
+| Command | Where usage comes from | When the count moves |
+| --- | --- | --- |
+| `turbotokens openrouter daily --offline --json` | [Codie receipts](../rust/adapters/openrouter) in the local harness directory | When a request returns reconciled usage |
+| `turbotokens t3code daily --offline --json` | [Strong T3 Code v2 links](../rust/adapters/t3code) to local Claude Code and Codex files | When those native files or links change |
+| `turbotokens hermes daily --offline --json` | [Hermes](../rust/adapters/hermes) session and model counters in `state.db` | When the local transaction commits |
+| `turbotokens muse daily --offline --json` | [Muse](../rust/adapters/muse) session and subagent logs | When a complete record arrives |
+| `turbotokens grokbot daily --offline --json` | [Grok Bot](../rust/adapters/grokbot) slots in one file named by `GROK_BOT_USAGE_CSV` | When you refresh the export |
+
+OpenRouter here is a route used by Codie. An account total could also include calls from Hermes or other agents already counted. Turbo Tokens reads the Codie receipts and leaves account-wide reconciliation to you. [Run the model comparison](../examples/README.md#compare-codie-models) with no account.
+
+T3 is a view of native provider history. It may include earlier activity outside T3. Check `coverage` before relying on it. The combined report counts those native files once and never scans the T3 database.
+
+For recorded charges in the OpenRouter and Grok Bot reports, check `billing.complete`. A partial total includes only known charges. Set `TURBOTOKENS_REQUIRE_PRICING=1` to reject JSON exports containing missing charges. Pair it with `--no-cost` for a tokens-only export that needs no prices.
 
 ## Live mode
 
