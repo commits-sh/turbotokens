@@ -52,6 +52,8 @@ ureq.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+sqlite.workspace = true
 turbotokens-test-support.workspace = true
 
 # mimalloc measurably beats the system allocator on the allocation-heavy

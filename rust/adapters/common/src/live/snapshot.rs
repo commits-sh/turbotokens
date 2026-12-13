@@ -59,6 +59,7 @@ pub struct SourceFile {
     pub path: PathBuf,
     pub stamp: Stamp,
     wal: Option<Stamp>,
+    dependency: bool,
 }
 
 impl SourceFile {
@@ -68,8 +69,15 @@ impl SourceFile {
             path,
             stamp,
             wal: None,
+            dependency: false,
         })
     }
+    /// A dependency can invalidate a snapshot without contributing usage.
+    pub fn as_dependency(mut self) -> Self {
+        self.dependency = true;
+        self
+    }
+
     pub fn sqlite(path: PathBuf) -> Result<Self> {
         let mut base = Self::file(path)?;
         let mut name = base.path.as_os_str().to_owned();
@@ -366,7 +374,7 @@ impl<R: Reader> Feed for Snapshot<R> {
         Ok(Frame {
             book: &self.book,
             burn: &mut self.burn,
-            files: self.files.len(),
+            files: self.files.iter().filter(|f| !f.dependency).count(),
             time_labels: &self.time_labels,
             stale: self.reported_failure,
         })

@@ -264,6 +264,9 @@ def t3code(p):
     codex.write_text(json.dumps(session("codex", stamp(5), 2, 30)) + "\n")
     unlinked = claude.with_name(f"{weak_id}.jsonl")
     unlinked.write_text(json.dumps(session("claude", stamp(6), 3, 700)) + "\n")
+    stray = claude.parent / claude_id / "unrelated.jsonl"
+    stray.parent.mkdir()
+    stray.write_text(json.dumps(session("claude", stamp(9), 7, 999)) + "\n")
     copy = codex.with_name(f"copy-{codex_id}.jsonl")
     copy.write_text(json.dumps(session("codex", stamp(8), 4, 800)) + "\n")
     before = p.report("daily")["totals"]["totalTokens"]
@@ -312,6 +315,46 @@ def t3code(p):
                 turn = stream.next()
                 assert claude_id not in json.dumps(turn) and turn["project"] == "claude", turn
         assert p.report("daily")["totals"]["totalTokens"] == before + 290
+        alias = codex.with_name(f"{codex_id}.jsonl")
+        alias.write_text(json.dumps(session("codex", stamp(12), 8, 35)) + "\n")
+        link("codex", codex_id)
+        linked = p.report("t3code", "daily")
+        assert linked["coverage"]["localSessionsWithUsage"] == 2, linked
+        assert linked["totals"]["totalTokens"] == 675, linked
+        # Only the fork is linked. Parent contents anchor replay, but the
+        # parent balance does not become an extra T3 charge. Different ISO
+        # spellings of the child's final usage also denote the same turn.
+        parent_id = "00000004-0004-4000-9000-000000000004"
+        child_id = "00000005-0005-4000-9000-000000000005"
+        parent = codex.with_name(f"{parent_id}.jsonl")
+        child = codex.with_name(f"{child_id}.jsonl")
+        fork = stamp(30)
+        def metadata(uid, when, **other):
+            return dict(type="session_meta", timestamp=when, payload=dict(id=uid, **other))
+        parent.write_text("".join(json.dumps(row) + "\n" for row in (
+            metadata(parent_id, stamp(50)), session("codex", stamp(40), 1, 100))))
+        now = stamp(15).split(".")[0]
+        last = session("codex", now + "Z", 3, 40)
+        child.write_text("".join(json.dumps(row) + "\n" for row in (
+            metadata(child_id, fork, forked_from_id=parent_id), session("codex", fork, 2, 100),
+            last, last | {"timestamp": now + ".000Z"}, last | {"timestamp": now + "+00:00"})))
+        conn.execute("DELETE FROM orchestration_v2_projection_provider_threads")
+        link("codex", child_id)
+        child_only = p.report("t3code", "daily")
+        assert child_only["totals"]["totalTokens"] == 140, child_only
+        assert "messageCount" not in child_only["daily"][0], child_only
+        with p.stream("t3code") as stream:
+            verify(stream.next(), 140, 140, 0)
+            link("codex", parent_id)
+            assert stream.next()["totalTokens"] == 340
+        link("claudeAgent", claude_id)
+        with claude.open("a") as f:
+            unsafe = session("claude", stamp(), 11, 25)
+            unsafe["message"]["model"] = "/private-username/path/model"
+            f.write(json.dumps(unsafe) + "\n")
+        assert p.report("t3code", "daily")["totals"]["totalTokens"] == 735
+        with p.stream("t3code") as stream:
+            assert stream.next()["insights"]["unattributedModelTokensToday"] == 125
     print("t3code: exact strong links, import scope, opt-in privacy, native replay and no combined double count checked")
 
 

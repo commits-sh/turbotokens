@@ -103,7 +103,7 @@ impl Window {
 
 // Some local servers log a full file path as the model. Keep it out of
 // the aggregate feed. Provider/model IDs are allowed.
-fn safe_label(name: &str) -> bool {
+pub fn safe_label(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 256
         && !name.starts_with(['/', '~', '.'])

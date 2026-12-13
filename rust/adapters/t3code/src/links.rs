@@ -38,7 +38,8 @@ fn uuid(id: &str) -> bool {
         })
 }
 
-fn rollout_id(name: &str) -> Option<&str> {
+pub(super) fn codex_id(session: &str) -> Option<&str> {
+    let name = session.rsplit('/').next()?;
     if uuid(name) {
         return Some(name);
     }
@@ -52,6 +53,8 @@ fn rollout_id(name: &str) -> Option<&str> {
     }) {
         return None;
     }
+    if stamp.as_bytes()[17] > b'5' { return None; }
+    jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", &stamp[..19]).ok()?;
     uuid(id).then_some(id)
 }
 
@@ -121,9 +124,14 @@ impl Links {
     pub fn matches_claude(&self, id: &str) -> bool {
         uuid(id) && self.claude.contains(&id.to_ascii_lowercase())
     }
-    pub fn matches_codex(&self, session: &str) -> bool {
-        rollout_id(session.rsplit('/').next().unwrap_or_default())
-            .is_some_and(|v| self.codex.contains(&v.to_ascii_lowercase()))
+    pub fn includes_claude_file(&self, path: &Path) -> bool {
+        turbotokens_adapter_claude::native_session_id(path)
+            .is_some_and(|id| self.matches_claude(id))
+    }
+
+    #[cfg(test)]
+    fn matches_codex(&self, session: &str) -> bool {
+        codex_id(session).is_some_and(|v| self.codex.contains(&v.to_ascii_lowercase()))
     }
 }
 
@@ -161,9 +169,31 @@ mod tests {
         assert!(links.matches_codex(ID));
         assert!(links.matches_codex(&format!("2026/12/03/rollout-2026-12-03T10-30-35-{ID}")));
         assert!(!links.matches_codex(&format!("copy-{ID}")));
+        assert!(!links.matches_codex(&format!("rollout-2024-02-29T00-00-60-{ID}")));
+        assert!(!links.matches_codex(&format!("rollout-9999-99-99T64-88-91-{ID}")));
         assert!(!links.matches_codex(&format!("rollout-prefix-{ID}")));
         assert!(!links.matches_codex(&format!("{ID}-copy")));
         assert!(!links.matches_claude(ID));
+    }
+
+    #[test]
+    fn claude_selects_only_direct_session_files_and_named_subagents() {
+        let mut links = Links::default();
+        links.claude.insert(ID.into());
+        let matches =
+            |tail: &str| links.includes_claude_file(&Path::new("projects").join("demo").join(tail));
+        assert!(matches(&format!("{ID}.jsonl")));
+        let nested = Path::new("projects/my-account/.claude/projects");
+        assert!(links.includes_claude_file(&nested.join("demo").join(format!("{ID}.jsonl"))));
+        assert!(!links.includes_claude_file(&nested.join(ID).join("unrelated.jsonl")));
+        assert!(matches(&format!("{ID}/subagents/agent-worker.jsonl")));
+        assert!(!matches(&format!("{ID}/unrelated.jsonl")));
+        assert!(!matches(&format!("{ID}/subagents/unrelated.jsonl")));
+        assert!(!matches(&format!("copy-{ID}.jsonl")));
+        assert_eq!(
+            codex_id(&format!("2026/01/01/rollout-2026-01-01T12-34-56-{ID}")),
+            codex_id(ID)
+        );
     }
 
     #[test]

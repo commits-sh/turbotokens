@@ -9,6 +9,7 @@ turbotokens-adapter-claude.workspace = true
 turbotokens-adapter-codex.workspace = true
 turbotokens-adapter-common.workspace = true
 turbotokens-core.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlite.workspace = true

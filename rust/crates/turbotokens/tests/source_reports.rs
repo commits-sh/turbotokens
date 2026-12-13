@@ -1,0 +1,124 @@
+//! The installed executable is the contract. Use a synthetic HOME and an
+//! explicit config so the host's agents and pricing overrides cannot leak in.
+use serde_json::{Value, json};
+use std::{fmt::Write, process::Command};
+use turbotokens_test_support::Fixture;
+
+fn run(f: &Fixture, args: &[&str]) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_turbotokens"));
+    cmd.env_clear();
+    for name in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    let result = cmd
+        .current_dir(f.root())
+        .env("HOME", f.root())
+        .env("USERPROFILE", f.root())
+        .env("CLAUDE_CONFIG_DIR", f.root())
+        .env("OPENROUTER_USAGE_DIR", f.path("receipts"))
+        .env("T3CODE_STATE_DB", f.path("statev2.sqlite"))
+        .env("GROK_BOT_USAGE_CSV", f.path("usage.csv"))
+        .env("NO_COLOR", "1")
+        .env("TZ", "UTC")
+        .env("COLUMNS", "120")
+        .args(args)
+        .args(["--offline", "--timezone", "UTC", "--config", "config.json"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn fixture() -> Fixture {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let date = "2026-12-12T10:00:00Z";
+    let id = "22222222-3333-4444-8555-666666666666";
+    let claude = json!({"timestamp":date,"sessionId":id,"requestId":"req","costUSD":0.015,
+        "message":{"id":"msg","model":"sample-model","usage":{"input_tokens":20,
+        "output_tokens":50,"cache_read_input_tokens":60,"cache_creation_input_tokens":10}}});
+    let _ = f.write_file(
+        format!("projects/private-project/{id}.jsonl"),
+        format!("{claude}\n"),
+    );
+    let db = sqlite::open(f.path("statev2.sqlite")).unwrap();
+    let link = json!({"driver":"claudeAgent","nativeThreadRef":{"strength":"strong","driver":"claudeAgent","nativeId":id}});
+    db.execute(format!(
+        "CREATE TABLE orchestration_v2_projection_provider_threads(payload_json TEXT);
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{link}');"
+    ))
+    .unwrap();
+    let _ = f.write_file("usage.csv", "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n2026-12-12,bot.chat,150,100,200,20,370,$0.25\n");
+    let row = json!({"schema":"commits.openrouter.v1","source":"codie","timestamp":date,
+        "generation":"c".repeat(64),"requestedModel":"demo/plan","model":"demo/served",
+        "inputTokens":50,"cacheReadTokens":40,"cacheCreationTokens":10,"outputTokens":30,
+        "reasoningTokens":15,"totalTokens":130,"costUsd":0.125,"byok":false,
+        "latencyMs":900,"firstTokenMs":180,"finish":"stop"});
+    let _ = f.write_file("receipts/2026-12-12.jsonl", format!("{row}\n{row}\n"));
+    f
+}
+
+#[test]
+fn direct_reports_keep_their_cli_contract_across_periods() {
+    let f = fixture();
+    let mut tables = String::new();
+    for (agent, total) in [("openrouter", 130), ("grokbot", 370), ("t3code", 140)] {
+        for kind in ["daily", "weekly", "monthly", "session"] {
+            if kind == "session" && agent != "openrouter" {
+                continue;
+            }
+            let text = run(&f, &[agent, kind, "--json"]);
+            assert!(!text.contains("private-project"));
+            let report: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                report["totals"]["totalTokens"], total,
+                "{agent} {kind}: {text}"
+            );
+            match agent {
+                "openrouter" => {
+                    assert_eq!(report["billing"]["recordedCostUsd"], 0.125);
+                    assert_eq!(report["generations"]["servedModelChanged"], 1);
+                    assert_eq!(report["generations"]["latencyMs"]["p95"], 900);
+                }
+                "grokbot" => assert_eq!(report["export"]["dayOnlyRecords"], 1),
+                "t3code" => assert_eq!(report["providers"]["claude"]["totalTokens"], 140),
+                _ => unreachable!(),
+            }
+            let table = run(&f, &[agent, kind]);
+            assert!(!table.contains("private-project"));
+            writeln!(tables, "{agent} {kind}\n{}", table.trim_end()).unwrap();
+        }
+        let no_cost = run(&f, &[agent, "daily", "--json", "--no-cost"]).to_lowercase();
+        assert!(
+            !no_cost.contains("cost") && !no_cost.contains("billing"),
+            "{no_cost}"
+        );
+    }
+    insta::assert_snapshot!("native_source_tables", tables);
+}
+
+#[test]
+fn combined_total_uses_provider_sessions_once_and_preserves_receipts() {
+    let f = fixture();
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        let text = run(&f, &[kind, "--json", "--by-agent"]);
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["totals"]["totalTokens"], 640, "{text}");
+        assert!(!text.contains("t3code"));
+        assert!(text.contains("grokbot") && text.contains("openrouter"));
+    }
+}

@@ -1,10 +1,9 @@
 //! A derived view can select sessions by native ID without maintaining a
 //! second token parser, fork detector or pricing implementation.
 use crate::{
-    CodexModelUsage,
+    CodexModelUsage, CodexTokenUsageEvent,
     aggregate::{add_model_usage, codex_event_key},
-    calculate_codex_model_cost, codex_model_missing_pricing,
-    loader::dedupe_codex_events,
+    calculate_codex_model_cost, codex_model_missing_pricing, merge_codex_service_tiers,
     non_cached_input_tokens,
     parser::{codex_session_id, visit_timed_file},
     paths::{codex_usage_sources, collect_deduped_codex_usage_files},
@@ -12,12 +11,12 @@ use crate::{
     resolve_codex_speed,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
 };
 use turbotokens_adapter_common::{
-    live::snapshot::{Clock, Sample},
+    live::snapshot::{Clock, Sample, SourceFile},
     recorded::RecordedTurn,
 };
 use turbotokens_core::{
@@ -29,21 +28,58 @@ use turbotokens_core::{
 #[derive(Default)]
 pub struct SelectedFiles {
     groups: Vec<super::paths::CodexUsageFileGroup>,
-}
-impl SelectedFiles {
-    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.groups.iter().flat_map(|group| group.files.iter())
-    }
+    linked: HashMap<PathBuf, (SourceFile, Option<String>)>,
 }
 
-pub fn selected_files(include: impl Fn(&str) -> bool) -> Result<SelectedFiles> {
-    let mut groups = collect_deduped_codex_usage_files(&codex_usage_sources()?);
-    for group in &mut groups {
-        group
-            .files
-            .retain(|p| include(&codex_session_id(&group.dir, p)));
+impl SelectedFiles {
+    // Locate only explicitly linked files and the exact parents named in
+    // their fork metadata. Parents supply replay prefixes but never add rows.
+    pub fn refresh(
+        &mut self,
+        selected: &HashSet<String>,
+        native_id: fn(&str) -> Option<&str>,
+    ) -> Result<Vec<SourceFile>> {
+        if selected.is_empty() {
+            *self = Self::default();
+            return Ok(Vec::new());
+        }
+        let mut groups = collect_deduped_codex_usage_files(&codex_usage_sources()?);
+        let mut linked = HashMap::new();
+        let mut sources = Vec::new();
+        let mut parents = HashSet::new();
+        for group in &groups {
+            for path in &group.files {
+                let name = codex_session_id(&group.dir, path);
+                if !native_id(&name).is_some_and(|id| selected.contains(&id.to_ascii_lowercase())) {
+                    continue;
+                }
+                let source = SourceFile::file(path.clone())?;
+                let parent = match self.linked.get(path) {
+                    Some((old, parent)) if old == &source => parent.clone(),
+                    _ => super::replay::fork_parent(path),
+                };
+                if let Some(id) = &parent {
+                    parents.insert(id.to_ascii_lowercase());
+                }
+                sources.push(source.clone());
+                linked.insert(path.clone(), (source, parent));
+            }
+        }
+        for group in &mut groups {
+            group.files.retain(|path| {
+                linked.contains_key(path)
+                    || (!parents.is_empty()
+                        && native_id(&codex_session_id(&group.dir, path))
+                            .is_some_and(|id| parents.contains(&id.to_ascii_lowercase())))
+            });
+            for path in group.files.iter().filter(|p| !linked.contains_key(*p)) {
+                sources.push(SourceFile::file(path.clone())?.as_dependency());
+            }
+        }
+        self.groups = groups;
+        self.linked = linked;
+        Ok(sources)
     }
-    Ok(SelectedFiles { groups })
 }
 
 pub fn selected_entries(
@@ -58,49 +94,52 @@ pub fn selected_entries(
             .map(|g| (g.dir.as_path(), g.files.as_slice())),
         shared.single_thread,
     );
-    let mut events = vec![];
-    let mut undated = HashSet::new();
+    let mut events = Vec::<(CodexTokenUsageEvent, bool)>::new();
+    let mut indexes = HashMap::<_, usize>::new();
     for group in &files.groups {
-        for path in &group.files {
+        for path in group.files.iter().filter(|p| files.linked.contains_key(*p)) {
             visit_timed_file(
                 &group.dir,
                 path,
                 replay.replay_prefix(path),
-                |event, timed| {
-                    if !timed && let Some(timestamp) = parse_ts_timestamp(&event.timestamp) {
-                        undated.insert(codex_event_key(
-                            &event,
-                            timestamp,
-                            event.model.as_deref().unwrap_or_default(),
-                            AgentReportKind::Daily,
-                        ));
+                |mut event, timed| {
+                    let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
+                        return Ok(());
+                    };
+                    let Some(raw) = event.model.as_deref().filter(|s| !s.is_empty()) else {
+                        return Ok(());
+                    };
+                    let model = model_aliases::resolve_model_name(raw).into_owned();
+                    let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
+                    if let Some(index) = indexes.get(&key) {
+                        let (retained, known_time) = &mut events[*index];
+                        retained.service_tier =
+                            merge_codex_service_tiers(retained.service_tier, event.service_tier);
+                        *known_time |= timed;
+                    } else {
+                        indexes.insert(key, events.len());
+                        event.model = Some(model);
+                        events.push((event, timed));
                     }
-                    events.push(event);
                     Ok(())
                 },
             )?;
         }
     }
-    dedupe_codex_events(&mut events);
     let mut entries = Vec::with_capacity(events.len());
     let tz = parse_tz(shared.timezone.as_deref());
     let speed = resolve_codex_speed(CodexSpeed::Auto);
-    for event in events {
+    for (event, timed) in events {
         let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
             continue;
         };
-        let Some(raw) = event.model.as_deref().filter(|s| !s.is_empty()) else {
+        let Some(model) = event.model.clone() else {
             continue;
         };
-        let key = codex_event_key(&event, timestamp, raw, AgentReportKind::Daily);
+        let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
-        let clock = if undated.contains(&key) {
-            Clock::FileDay
-        } else {
-            Clock::Turn
-        };
-        let model = model_aliases::resolve_model_name(raw).into_owned();
+        let clock = if !timed { Clock::FileDay } else { Clock::Turn };
         let mut request = CodexModelUsage::default();
         add_model_usage(&mut request, &event, &model, true);
         let cost = calculate_codex_model_cost(&model, &request, pricing, speed);

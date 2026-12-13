@@ -5,6 +5,7 @@
 
 mod feed;
 mod insights;
+pub use insights::safe_label as safe_model_label;
 pub mod snapshot;
 pub use feed::{Feed, Frame, run_feed};
 

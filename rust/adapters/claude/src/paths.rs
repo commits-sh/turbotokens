@@ -172,6 +172,23 @@ pub fn extract_project(path: &Path) -> String {
     "unknown".to_string()
 }
 
+/// Return only the native ID from known log layouts. In a nested config
+/// root the first occurrence of "projects" may belong to a home directory.
+pub fn native_session_id(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    let parent = path.parent()?;
+    if parent.parent()?.file_name()? == "projects" {
+        return Some(stem);
+    }
+    if parent.file_name()? == "subagents"
+        && !stem.strip_prefix("agent-")?.is_empty()
+        && parent.ancestors().nth(3)?.file_name()? == "projects"
+    {
+        return parent.parent()?.file_name()?.to_str();
+    }
+    None
+}
+
 pub fn extract_session_parts(path: &Path) -> (String, String) {
     let parts = path
         .components()

@@ -129,7 +129,7 @@ mod tests {
             turbotokens_adapter_zcode::run,
         ];
 
-        assert_eq!(runs.len(), 20);
+        assert_eq!(runs.len(), 21);
     }
 
     #[test]

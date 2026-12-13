@@ -4,7 +4,7 @@ use turbotokens_core::*;
 mod aggregate;
 mod linked;
 mod live;
-pub use linked::{SelectedFiles, selected_entries, selected_files};
+pub use linked::{SelectedFiles, selected_entries};
 mod loader;
 mod parser;
 mod paths;

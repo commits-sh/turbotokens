@@ -873,10 +873,12 @@ dependencies = [
 name = "turbotokens"
 version = "1.3.0"
 dependencies = [
+ "insta",
  "memchr",
  "mimalloc",
  "serde",
  "serde_json",
+ "sqlite",
  "turbotokens-adapter-all",
  "turbotokens-adapter-amp",
  "turbotokens-adapter-antigravity",
@@ -1214,6 +1216,7 @@ dependencies = [
 name = "turbotokens-adapter-t3code"
 version = "1.3.0"
 dependencies = [
+ "jiff",
  "serde",
  "serde_json",
  "sqlite",

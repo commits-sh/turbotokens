@@ -221,6 +221,10 @@ struct CodexSessionMetadata {
     timestamp: Option<TimestampMs>,
 }
 
+pub(super) fn fork_parent(path: &Path) -> Option<String> {
+    read_codex_session_metadata(path).parent_id
+}
+
 fn read_codex_session_metadata(path: &Path) -> CodexSessionMetadata {
     let Ok(file) = File::open(path) else {
         return CodexSessionMetadata::default();
