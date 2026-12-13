@@ -422,10 +422,13 @@ fn missing_pricing_warnings(rows: &[UsageSummary], offline: bool) -> Vec<String>
 }
 
 fn unpriced_models(rows: &[UsageSummary]) -> impl Iterator<Item = &str> {
-    rows.iter()
-        .flat_map(|row| &row.model_breakdowns)
-        .filter(|breakdown| breakdown.missing_pricing)
-        .map(|breakdown| breakdown.model_name.as_str())
+    rows.iter().flat_map(|row| {
+        row.model_breakdowns
+            .iter()
+            .filter(|model| model.missing_pricing)
+            .map(|model| model.model_name.as_str())
+            .chain(row.unpriced_unattributed.then_some("<synthetic>"))
+    })
 }
 
 pub fn print_missing_pricing_warnings_for_models<'a>(
@@ -646,6 +649,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: vec!["gpt-5".to_string()],
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,
@@ -867,6 +871,7 @@ mod tests {
                 "gpt-5.2-codex".to_string(),
                 "claude-sonnet-4-20250514".to_string(),
             ],
+            unpriced_unattributed: false,
             model_breakdowns: vec![
                 ModelBreakdown {
                     model_name: "gpt-5.2-codex".to_string(),

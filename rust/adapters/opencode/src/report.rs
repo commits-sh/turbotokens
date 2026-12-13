@@ -167,6 +167,7 @@ mod tests {
                 "gpt-5.2-codex".to_string(),
                 "claude-sonnet-4-20250514".to_string(),
             ],
+            unpriced_unattributed: false,
             model_breakdowns: vec![ModelBreakdown {
                 model_name: "gpt-5.2-codex".to_string(),
                 input_tokens: 100,

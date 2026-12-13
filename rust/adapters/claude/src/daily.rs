@@ -182,7 +182,7 @@ fn daily_report_key(
         return None;
     }
     let mut hasher = FxHasher::default();
-    hasher.write(b"report-v2");
+    hasher.write(b"report-v3");
     // Binary identity: a rebuild can change the embedded pricing snapshot.
     if let Ok(exe) = std::env::current_exe()
         && let Ok(metadata) = exe.metadata()
@@ -296,6 +296,7 @@ fn encode_summaries(summaries: &[UsageSummary]) -> Vec<u8> {
             }
             None => writer.push_u8(0),
         }
+        writer.push_u8(u8::from(summary.unpriced_unattributed));
         writer.push_u32(summary.models_used.len() as u32);
         for model in &summary.models_used {
             writer.push_str(model);
@@ -348,6 +349,11 @@ fn decode_summaries(bytes: &[u8]) -> Option<Vec<UsageSummary>> {
         let message_count = match reader.read_u8()? {
             0 => None,
             1 => Some(reader.read_u64()?),
+            _ => return None,
+        };
+        let unpriced_unattributed = match reader.read_u8()? {
+            0 => false,
+            1 => true,
             _ => return None,
         };
         let models_count = reader.read_u32()? as usize;
@@ -403,6 +409,7 @@ fn decode_summaries(bytes: &[u8]) -> Option<Vec<UsageSummary>> {
             credits,
             message_count,
             models_used,
+            unpriced_unattributed,
             model_breakdowns,
             project,
             versions,
@@ -995,6 +1002,7 @@ pub(crate) struct DailyAccumulator {
     models: Vec<String>,
     breakdowns: Vec<ModelBreakdown>,
     breakdown_indexes: FxHashMap<String, usize>,
+    unpriced_unattributed: bool,
 }
 
 impl DailyAccumulator {
@@ -1025,6 +1033,8 @@ impl DailyAccumulator {
             if entry.missing_pricing_model.is_some() {
                 breakdown.missing_pricing = true;
             }
+        } else if entry.missing_pricing_model.is_some() {
+            self.unpriced_unattributed = true;
         }
     }
 
@@ -1052,6 +1062,7 @@ impl DailyAccumulator {
             credits: None,
             message_count: None,
             models_used: self.models.clone(),
+            unpriced_unattributed: self.unpriced_unattributed,
             model_breakdowns: breakdowns,
             project: None,
             versions: None,
@@ -1339,6 +1350,7 @@ mod tests {
                 credits: None,
                 message_count: Some(3),
                 models_used: vec!["claude-sonnet-4-20250514".to_string()],
+                unpriced_unattributed: false,
                 model_breakdowns: vec![crate::ModelBreakdown {
                     model_name: "claude-sonnet-4-20250514".to_string(),
                     input_tokens: 123,
@@ -1369,6 +1381,7 @@ mod tests {
                 credits: Some(2.5),
                 message_count: None,
                 models_used: Vec::new(),
+                unpriced_unattributed: false,
                 model_breakdowns: Vec::new(),
                 project: None,
                 versions: None,

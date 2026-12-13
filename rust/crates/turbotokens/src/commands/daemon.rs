@@ -192,6 +192,12 @@ fn handle_connection(
                     }
                 }
             }
+            response.unpriced_unattributed = Some(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| row.unpriced_unattributed.then_some(i))
+                    .collect(),
+            );
             response.unpriced = Some(unpriced);
             response.rows = Some(rows);
             write_response(reader.get_mut(), &response)?;
@@ -232,6 +238,7 @@ fn empty_response(
         started_with: Some(started_with.clone()),
         rows: None,
         unpriced: None,
+        unpriced_unattributed: None,
         error: None,
     }
 }
@@ -400,8 +407,11 @@ mod tests {
         let unpriced = usage_line("b", 42)
             .replace("claude-sonnet-4-20250514", "unpricedfixture987654")
             .replace(r#","costUSD":0.01"#, "");
+        let hidden = usage_line("c", 42)
+            .replace("claude-sonnet-4-20250514", "<synthetic>")
+            .replace(r#","costUSD":0.01"#, "");
         let fixture = fs_fixture!({
-            "projects/demo/test.jsonl": format!("{}\n{unpriced}\n", usage_line("a", 42)),
+            "projects/demo/test.jsonl": format!("{}\n{unpriced}\n{hidden}\n", usage_line("a", 42)),
         });
         let shared = crate::cli::SharedArgs {
             mode: CostMode::Auto,
@@ -422,6 +432,7 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap();
+        assert!(rows[0].unpriced_unattributed);
         let models = &rows[0].model_breakdowns;
         assert_eq!(models.len(), 2);
         for model in models {

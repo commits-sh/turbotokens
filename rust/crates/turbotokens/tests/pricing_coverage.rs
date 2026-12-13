@@ -68,6 +68,18 @@ fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
     missing["monthly"][0]["agents"][0]["agent"] = json!("missing-agent");
     std::fs::write(&previous, missing.to_string()).unwrap();
     reject(&[]);
+    let mut incomplete = report.clone();
+    incomplete["monthly"][0]["agents"][0]["modelBreakdowns"] = json!([]);
+    std::fs::write(&previous, incomplete.to_string()).unwrap();
+    reject(&[]);
+
+    // New months also need validation even when their net effect is positive.
+    std::fs::write(&previous, &first.stdout).unwrap();
+    std::fs::write(fixture.path("projects/demo/extra.jsonl"), concat!(
+        r#"{"timestamp":"2026-03-02T00:00:00Z","sessionId":"s","requestId":"r3","version":"2.1.0","costUSD":-1.0,"message":{"id":"c","model":"fixture","usage":{"input_tokens":100,"output_tokens":10}}}"#, "\n",
+        r#"{"timestamp":"2026-04-02T00:00:00Z","sessionId":"s","requestId":"r4","version":"2.1.0","costUSD":2.0,"message":{"id":"d","model":"fixture","usage":{"input_tokens":100,"output_tokens":10}}}"#, "\n"
+    )).unwrap();
+    reject(&[]);
     std::fs::write(&previous, "{}").unwrap();
     reject(&[]);
 }
@@ -208,5 +220,53 @@ fn codex_and_combined_reports_check_the_same_unpriced_tokens_before_jq() {
         assert!(!blocked.status.success());
         assert!(blocked.stdout.is_empty());
         assert!(String::from_utf8_lossy(&blocked.stderr).contains("TURBOTOKENS_REQUIRE_PRICING"));
+    }
+}
+
+#[test]
+fn hidden_claude_usage_retains_pricing_flags_without_changing_json() {
+    let fixture = fs_fixture!({
+        "projects/demo/test.jsonl": concat!(
+            r#"{"timestamp":"2026-01-02T00:00:00Z","sessionId":"s","requestId":"r","version":"2.1.0","costUSD":0.06,"message":{"id":"a","model":"fixture","usage":{"input_tokens":100,"output_tokens":10}}}"#, "\n",
+            r#"{"timestamp":"2026-01-02T00:01:00Z","sessionId":"s","requestId":"q","version":"2.1.0","message":{"id":"b","model":"<synthetic>","usage":{"input_tokens":100,"output_tokens":10}}}"#, "\n"
+        ),
+        "config.json": "{}",
+    });
+    for args in [
+        &["claude", "daily"][..],
+        &["claude", "session"],
+        &["monthly", "--by-agent"],
+    ] {
+        let run = |strict: bool| {
+            Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+                .current_dir(fixture.root())
+                .env_clear()
+                .env("HOME", fixture.root())
+                .env("USERPROFILE", fixture.root())
+                .env("CLAUDE_CONFIG_DIR", fixture.root())
+                .env("TURBOTOKENS_CACHE_DIR", fixture.path("cache"))
+                .env(
+                    "TURBOTOKENS_REQUIRE_PRICING",
+                    if strict { "1" } else { "0" },
+                )
+                .args(args)
+                .args(["--offline", "--json", "--config", "config.json"])
+                .output()
+                .unwrap()
+        };
+        let first = run(false);
+        assert!(first.status.success(), "{args:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&first.stdout).unwrap()["totals"]["totalTokens"],
+            220
+        );
+        let text = String::from_utf8(first.stdout).unwrap();
+        assert!(!text.contains("unpricedUnattributed") && !text.contains("<synthetic>"));
+        let strict = run(true);
+        assert!(
+            !strict.status.success() && strict.stdout.is_empty(),
+            "{args:?}"
+        );
+        assert!(String::from_utf8_lossy(&strict.stderr).contains("<synthetic>"));
     }
 }

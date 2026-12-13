@@ -1830,6 +1830,7 @@ fn model_without_date_suffix(model: &str) -> &str {
 /// Maps model aliases to canonical pricing keys before fuzzy matching.
 fn pricing_alias(model: &str) -> Option<&'static str> {
     match model {
+        "openai/gpt-6.2-astra" => Some("gpt-6.2-astra"),
         "gpt-5.6" => Some("gpt-5.6-sol"),
         "gpt-5.3-spark" => Some("gpt-5.3-codex-spark"),
         "gemini-pro-orchestrator-argon" => Some("gemini-4-argon"),
@@ -2793,6 +2794,27 @@ mod tests {
         assert!(!changed.cache_read_explicit);
         assert_eq!(changed.cache_read, changed.input * 0.1);
         assert_eq!(changed.cache_create, changed.input * 1.25);
+    }
+
+    #[test]
+    fn direct_astra_uses_priority_rates_before_fuzzy_provider_matches() {
+        let pricing = PricingMap::from_snapshot(
+            r#"{"openrouter/openai/gpt-6.2-astra":{"i":8e-6,"o":40e-6}}"#,
+        );
+        assert_eq!(
+            pricing
+                .find("openai/gpt-6.2-astra")
+                .unwrap()
+                .fast_multiplier,
+            2.0
+        );
+        assert_eq!(
+            pricing
+                .find("openrouter/openai/gpt-6.2-astra")
+                .unwrap()
+                .fast_multiplier,
+            1.0
+        );
     }
 
     #[test]

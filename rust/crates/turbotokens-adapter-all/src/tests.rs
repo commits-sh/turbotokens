@@ -33,6 +33,7 @@ fn test_agent_rows(agent: &'static str) -> AgentRows {
             metadata: None,
             metadata_agents: Some(vec![agent]),
             agent_breakdowns: None,
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project_path: None,
         }],
@@ -95,6 +96,7 @@ fn aggregates_daily_agent_rows_by_period() {
                 metadata: None,
                 metadata_agents: Some(vec!["codex"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: Vec::new(),
                 project_path: None,
             },
@@ -111,6 +113,7 @@ fn aggregates_daily_agent_rows_by_period() {
                 metadata: None,
                 metadata_agents: Some(vec!["claude"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: Vec::new(),
                 project_path: None,
             },
@@ -154,6 +157,7 @@ fn merges_same_agent_daily_rows_into_one_monthly_breakdown() {
                 metadata: None,
                 metadata_agents: Some(vec!["claude"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "claude-sonnet-4-20250514".to_string(),
                     input_tokens: 10,
@@ -178,6 +182,7 @@ fn merges_same_agent_daily_rows_into_one_monthly_breakdown() {
                 metadata: None,
                 metadata_agents: Some(vec!["claude"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "claude-opus-4-20250514".to_string(),
                     input_tokens: 20,
@@ -202,6 +207,7 @@ fn merges_same_agent_daily_rows_into_one_monthly_breakdown() {
                 metadata: None,
                 metadata_agents: Some(vec!["codex"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "gpt-5".to_string(),
                     input_tokens: 30,
@@ -277,6 +283,7 @@ fn renders_all_report_json_with_period_and_agent_metadata() {
         metadata: None,
         metadata_agents: Some(vec!["codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     }];
@@ -317,6 +324,7 @@ fn renders_by_agent_json_breakdowns_when_requested() {
                 metadata: None,
                 metadata_agents: Some(vec!["claude"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "claude-sonnet-4-20250514".to_string(),
                     input_tokens: 50,
@@ -341,6 +349,7 @@ fn renders_by_agent_json_breakdowns_when_requested() {
                 metadata: None,
                 metadata_agents: Some(vec!["codex"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "gpt-5".to_string(),
                     input_tokens: 100,
@@ -353,6 +362,7 @@ fn renders_by_agent_json_breakdowns_when_requested() {
                 project_path: None,
             },
         ]),
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     }];
@@ -406,6 +416,7 @@ fn omits_by_agent_json_breakdowns_by_default() {
             metadata: None,
             metadata_agents: Some(vec!["codex"]),
             agent_breakdowns: None,
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project_path: None,
         }],
@@ -432,6 +443,7 @@ fn renders_multi_section_json_with_command_totals() {
         metadata: None,
         metadata_agents: Some(vec!["codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     }];
@@ -449,6 +461,7 @@ fn renders_multi_section_json_with_command_totals() {
         metadata: Some(json!({ "lastActivity": "2026-01-02T00:00:00.000Z" })),
         metadata_agents: None,
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     }];
@@ -824,6 +837,7 @@ fn table_snapshot(
         metadata: None,
         metadata_agents: None,
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     };
@@ -1055,6 +1069,7 @@ fn aggregates_model_breakdowns_across_agents() {
                 metadata: None,
                 metadata_agents: Some(vec!["codex"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![ModelBreakdown {
                     model_name: "gpt-5".to_string(),
                     input_tokens: 10,
@@ -1079,6 +1094,7 @@ fn aggregates_model_breakdowns_across_agents() {
                 metadata: None,
                 metadata_agents: Some(vec!["claude"]),
                 agent_breakdowns: None,
+                unpriced_unattributed: false,
                 model_breakdowns: vec![
                     ModelBreakdown {
                         model_name: "gpt-5".to_string(),
@@ -1137,6 +1153,7 @@ fn displays_total_tokens_with_cache_tokens_like_typescript_table() {
         metadata: None,
         metadata_agents: Some(vec!["codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     };
@@ -1161,6 +1178,7 @@ fn report_title_uses_detected_agents_even_when_filtered_rows_are_sparse() {
         metadata: None,
         metadata_agents: Some(vec!["codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     }];
@@ -1204,9 +1222,11 @@ fn all_table_rows_match_main_agent_breakdown_display() {
             metadata: None,
             metadata_agents: Some(vec!["codex"]),
             agent_breakdowns: None,
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project_path: None,
         }]),
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     };
@@ -1241,6 +1261,7 @@ fn all_report_title_lists_detected_agents() {
         metadata: None,
         metadata_agents: Some(vec!["claude", "codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project_path: None,
     };

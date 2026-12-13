@@ -178,6 +178,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: Vec::new(),
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,

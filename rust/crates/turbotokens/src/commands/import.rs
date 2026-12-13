@@ -290,6 +290,7 @@ fn parse_row(
         credits: None,
         message_count: None,
         models_used: parsed.models_used,
+        unpriced_unattributed: false,
         model_breakdowns: parsed.model_breakdowns,
         project: None,
         versions: None,

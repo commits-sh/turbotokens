@@ -350,11 +350,13 @@ pub(super) fn check_pricing<'a>(
     rows: impl IntoIterator<Item = &'a AllRow>,
     shared: &SharedArgs,
 ) -> Result<()> {
-    let models = rows
-        .into_iter()
-        .flat_map(|row| &row.model_breakdowns)
-        .filter(|model| model.missing_pricing)
-        .map(|model| model.model_name.as_str());
+    let models = rows.into_iter().flat_map(|row| {
+        row.model_breakdowns
+            .iter()
+            .filter(|model| model.missing_pricing)
+            .map(|model| model.model_name.as_str())
+            .chain(row.unpriced_unattributed.then_some("<synthetic>"))
+    });
     crate::check_report_pricing(models, shared)
 }
 

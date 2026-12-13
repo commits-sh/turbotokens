@@ -97,6 +97,9 @@ pub(crate) fn try_daily_from_socket_with_paths(
     // Older daemons omit pricing coverage. Fall back to a direct load if
     // this report needs prices or if the positions don't match the rows.
     if !shared.no_cost && shared.mode != crate::cli::CostMode::Display {
+        for row in response.unpriced_unattributed? {
+            rows.get_mut(row)?.unpriced_unattributed = true;
+        }
         for (row, model) in response.unpriced? {
             rows.get_mut(row)?
                 .model_breakdowns
@@ -203,6 +206,8 @@ pub(crate) struct DaemonResponse {
     /// deliberately omits missing_pricing, so keep it on the private wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unpriced: Option<Vec<(usize, usize)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unpriced_unattributed: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
 }

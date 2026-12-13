@@ -166,68 +166,25 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
     let generation_rows = read_generation_rows(&connection, path)?;
     let step_rows = read_step_rows(&connection, path)?;
     let model_id_names = build_model_id_map(&generation_rows, &step_rows);
-    let generation_model = generation_rows
-        .iter()
-        .rev()
-        .find_map(|(_, metadata)| {
-            metadata
-                .model
-                .as_deref()
-                .and_then(normalize_antigravity_model)
-                .filter(|model| !is_unresolved_model_name(model))
-                .or_else(|| {
-                    metadata
-                        .model_id
-                        .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                        .filter(|model| !is_unresolved_model_name(model))
-                })
-        })
-        .or_else(|| {
-            generation_rows.iter().rev().find_map(|(_, metadata)| {
-                metadata
-                    .model
-                    .as_deref()
-                    .and_then(normalize_antigravity_model)
-                    .or_else(|| {
-                        metadata
-                            .model_id
-                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                    })
-            })
-        });
+    let generation_model = generation_rows.iter().rev().find_map(|(_, metadata)| {
+        db_row_model(
+            metadata.model.as_deref(),
+            metadata.model_id,
+            metadata.usage.as_ref(),
+            &model_id_names,
+        )
+    });
 
     let mut events = Vec::new();
     let mut identity_timestamps = HashMap::new();
     for (_idx, metadata) in step_rows {
-        let model = metadata
-            .model
-            .as_deref()
-            .and_then(normalize_antigravity_model)
-            .filter(|model| !is_unresolved_model_name(model))
-            .or_else(|| {
-                metadata
-                    .model_id
-                    .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                    .filter(|model| !is_unresolved_model_name(model))
-            })
-            .or_else(|| {
-                generation_model
-                    .as_deref()
-                    .filter(|model| !is_unresolved_model_name(model))
-                    .map(ToString::to_string)
-            })
-            .or_else(|| {
-                metadata
-                    .model
-                    .as_deref()
-                    .and_then(normalize_antigravity_model)
-                    .or_else(|| {
-                        metadata
-                            .model_id
-                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                    })
-                    .or_else(|| generation_model.clone())
-            });
+        let model = db_row_model(
+            metadata.model.as_deref(),
+            metadata.model_id,
+            metadata.usage.as_ref(),
+            &model_id_names,
+        )
+        .or_else(|| generation_model.clone());
         let timestamp = metadata.timestamp.map(|timestamp| (timestamp, 3));
         if let Some(usage) = metadata.usage {
             append_usage_event(
@@ -267,49 +224,12 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
 
     let mut current_model: Option<String> = None;
     for (_idx, metadata) in generation_rows {
-        let row_model = metadata
-            .model
-            .as_deref()
-            .and_then(normalize_antigravity_model)
-            .filter(|model| !is_unresolved_model_name(model))
-            .or_else(|| {
-                metadata
-                    .model_id
-                    .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                    .filter(|model| !is_unresolved_model_name(model))
-            })
-            .or_else(|| {
-                metadata.usage.as_ref().and_then(|usage| {
-                    usage
-                        .model_id
-                        .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                        .filter(|model| !is_unresolved_model_name(model))
-                })
-            })
-            .or_else(|| {
-                metadata
-                    .model
-                    .as_deref()
-                    .and_then(normalize_antigravity_model)
-                    .or_else(|| {
-                        metadata
-                            .model_id
-                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                    })
-                    .or_else(|| {
-                        metadata.usage.as_ref().and_then(|usage| {
-                            usage
-                                .model_id
-                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                        })
-                    })
-            });
-        if let Some(model) = row_model
-            && (!is_unresolved_model_name(&model)
-                || current_model
-                    .as_deref()
-                    .is_none_or(is_unresolved_model_name))
-        {
+        if let Some(model) = db_row_model(
+            metadata.model.as_deref(),
+            metadata.model_id,
+            metadata.usage.as_ref(),
+            &model_id_names,
+        ) {
             current_model = Some(model);
         }
         let model = current_model.clone();
@@ -349,14 +269,28 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
         }
     }
 
+    // Only an exact response can supersede a known numeric fallback. Read
+    // the sibling once, and never import its counters a second time.
     if events
         .iter()
         .any(|event| is_unresolved_model_name(&event.model))
-        && let Some(transcript_model) = read_sibling_transcript_model(path, &session_id)
     {
+        let labels = read_sibling_transcript_models(path, &session_id).unwrap_or_default();
         for event in &mut events {
-            if is_unresolved_model_name(&event.model) {
-                event.model = transcript_model.clone();
+            if !is_unresolved_model_name(&event.model) {
+                continue;
+            }
+            if let Some(model) = event
+                .identities
+                .iter()
+                .filter_map(|key| key.split_once(':'))
+                .find_map(|(_, id)| labels.by_id.get(id))
+            {
+                event.model.clone_from(model);
+            } else if let Some(model) = placeholder_fallback(&event.model) {
+                event.model = model;
+            } else if let Some(model) = &labels.unambiguous {
+                event.model.clone_from(model);
             }
         }
     }
@@ -369,7 +303,10 @@ fn build_model_id_map(
 ) -> HashMap<u64, String> {
     let mut map = HashMap::new();
     for (_, metadata) in generation_rows {
-        let Some(model_id) = metadata.model_id else {
+        let Some(model_id) = metadata
+            .model_id
+            .or_else(|| metadata.usage.as_ref()?.model_id)
+        else {
             continue;
         };
         if let Some(model) = metadata
@@ -383,7 +320,10 @@ fn build_model_id_map(
         }
     }
     for (_, metadata) in step_rows {
-        let Some(model_id) = metadata.model_id else {
+        let Some(model_id) = metadata
+            .model_id
+            .or_else(|| metadata.usage.as_ref()?.model_id)
+        else {
             continue;
         };
         if let Some(model) = metadata
@@ -397,6 +337,33 @@ fn build_model_id_map(
         }
     }
     map
+}
+
+// Keep unresolved IDs intact until the exact turn and the conversation's
+// label map have both been checked. Only absent labels inherit context.
+fn db_row_model(
+    raw: Option<&str>,
+    model_id: Option<u64>,
+    usage: Option<&ModelUsage>,
+    names: &HashMap<u64, String>,
+) -> Option<String> {
+    let raw = raw.map(str::trim);
+    let id = model_id
+        .or_else(|| raw.and_then(parse_placeholder_model_id))
+        .or_else(|| usage?.model_id);
+    if let Some(label) = raw
+        .filter(|label| !is_unresolved_model_name(label))
+        .and_then(normalize_antigravity_model)
+    {
+        return Some(label);
+    }
+    id.map(|id| {
+        names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| model_name_from_id(id))
+    })
+    .or_else(|| raw.and_then(normalize_antigravity_model))
 }
 
 fn resolve_model_id(model_id: u64, model_id_names: &HashMap<u64, String>) -> Option<String> {
@@ -435,41 +402,24 @@ impl DbModelResolver {
             .iter()
             .rev()
             .find_map(|(_, metadata)| {
-                metadata
-                    .model
-                    .as_deref()
-                    .and_then(normalize_antigravity_model)
-                    .filter(|model| !is_unresolved_model_name(model))
-                    .or_else(|| {
-                        metadata
-                            .model_id
-                            .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                            .filter(|model| !is_unresolved_model_name(model))
-                    })
-                    .or_else(|| {
-                        metadata.usage.as_ref().and_then(|usage| {
-                            usage
-                                .model_id
-                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                                .filter(|model| !is_unresolved_model_name(model))
-                        })
-                    })
+                db_row_model(
+                    metadata.model.as_deref(),
+                    metadata.model_id,
+                    metadata.usage.as_ref(),
+                    &model_id_names,
+                )
             })
             .or_else(|| {
                 step_rows.iter().rev().find_map(|(_, metadata)| {
-                    metadata
-                        .model
-                        .as_deref()
-                        .and_then(normalize_antigravity_model)
-                        .filter(|model| !is_unresolved_model_name(model))
-                        .or_else(|| {
-                            metadata
-                                .model_id
-                                .and_then(|model_id| resolve_model_id(model_id, &model_id_names))
-                                .filter(|model| !is_unresolved_model_name(model))
-                        })
+                    db_row_model(
+                        metadata.model.as_deref(),
+                        metadata.model_id,
+                        metadata.usage.as_ref(),
+                        &model_id_names,
+                    )
                 })
-            });
+            })
+            .and_then(|raw| normalize_antigravity_model(&raw));
         Some(Self {
             model_id_names,
             fallback_model,
@@ -481,11 +431,8 @@ impl DbModelResolver {
             if !is_unresolved_model_name(model) {
                 return Some(model.to_string());
             }
-            if let Some(model_id) = parse_placeholder_model_id(model)
-                && let Some(resolved) = resolve_model_id(model_id, &self.model_id_names)
-                && !is_unresolved_model_name(&resolved)
-            {
-                return Some(resolved);
+            if let Some(model_id) = parse_placeholder_model_id(model) {
+                return resolve_model_id(model_id, &self.model_id_names);
             }
         }
         self.fallback_model.clone()
@@ -493,7 +440,7 @@ impl DbModelResolver {
 }
 
 fn parse_placeholder_model_id(model: &str) -> Option<u64> {
-    let lower = model.to_ascii_lowercase();
+    let lower = model.split('(').next()?.trim().to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("model_placeholder_m") {
         return rest.parse::<u64>().ok().map(|n| n.saturating_add(1_000));
     }
@@ -590,7 +537,7 @@ pub(super) fn parse_transcript_line(
     // the static table. Both live and historical paths share this parser.
     let model = parsed.model.as_deref().and_then(|raw| {
         if parse_placeholder_model_id(raw.trim()).is_some() {
-            Some(raw.trim().to_ascii_lowercase())
+            Some(raw.split('(').next()?.trim().to_ascii_lowercase())
         } else {
             normalize_antigravity_model(raw)
         }
@@ -769,19 +716,14 @@ fn resolve_transcript_line_model(
         .as_ref()
         .and_then(|resolver| resolver.resolve(line_model))
     {
-        if !is_unresolved_model_name(&resolved) {
-            *last_model = Some(resolved.clone());
-        }
+        *last_model = Some(resolved.clone());
         return resolved;
     }
-    if let Some(mapped) = line_model.and_then(placeholder_fallback) {
-        *last_model = Some(mapped.clone());
-        return mapped;
-    }
-    if let Some(previous) = last_model.as_deref() {
-        return previous.to_string();
-    }
-    line_model.unwrap_or(DEFAULT_MODEL).to_string()
+    let model = line_model
+        .and_then(placeholder_fallback)
+        .unwrap_or_else(|| line_model.unwrap_or(DEFAULT_MODEL).to_string());
+    *last_model = Some(model.clone());
+    model
 }
 
 pub(super) fn placeholder_fallback(model: &str) -> Option<String> {
@@ -796,7 +738,13 @@ pub(super) fn infer_provider_for_model(model: &str) -> Option<u64> {
         .then_some(API_PROVIDER_GOOGLE_GEMINI)
 }
 
-fn read_sibling_transcript_model(db_path: &Path, session_id: &str) -> Option<String> {
+#[derive(Default)]
+struct TranscriptModels {
+    by_id: HashMap<String, String>,
+    unambiguous: Option<String>,
+}
+
+fn read_sibling_transcript_models(db_path: &Path, session_id: &str) -> Option<TranscriptModels> {
     let conversations_dir = db_path.parent()?;
     if conversations_dir.file_name() != Some(std::ffi::OsStr::new("conversations")) {
         return None;
@@ -810,41 +758,48 @@ fn read_sibling_transcript_model(db_path: &Path, session_id: &str) -> Option<Str
         .join("transcript.jsonl");
     let file = fs::File::open(&transcript_path).ok()?;
     let reader = BufReader::new(file);
-    let mut resolved: Option<String> = None;
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            continue;
-        };
+    let mut labels = TranscriptModels::default();
+    let mut mixed = false;
+    for line in reader.lines().map_while(std::result::Result::ok) {
         if !line.contains("\"model\"") {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(row) = serde_json::from_str::<RawTranscriptLine>(&line) else {
             continue;
         };
-        let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if !matches!(kind, "PLANNER_RESPONSE" | "CHECKPOINT") {
+        if !matches!(row.kind.as_deref(), Some("PLANNER_RESPONSE" | "CHECKPOINT")) {
             continue;
         }
-        if let Some(model) = value
-            .get("model")
-            .and_then(serde_json::Value::as_str)
-            .and_then(normalize_antigravity_model)
-            .filter(|model| !is_unresolved_model_name(model))
+        let Some(raw) = row.model.as_deref() else {
+            continue;
+        };
+        if is_unresolved_model_name(raw.trim()) {
+            mixed = true;
+            continue;
+        }
+        let Some(model) = normalize_antigravity_model(raw) else {
+            continue;
+        };
+        if labels
+            .unambiguous
+            .as_ref()
+            .is_some_and(|name| name != &model)
         {
-            // Only apply the session-level fallback when the transcript agrees
-            // on a single concrete model, so multi-model sessions cannot
-            // misattribute an earlier turn's unmapped model.
-            if let Some(existing) = resolved.as_deref()
-                && existing != model
-            {
-                return None;
-            }
-            resolved = Some(model);
+            mixed = true;
+        }
+        labels.unambiguous = Some(model.clone());
+        for id in [row.response_id, row.message_id]
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
+        {
+            labels.by_id.insert(id, model.clone());
         }
     }
-    resolved
+    if mixed {
+        labels.unambiguous = None;
+    }
+    Some(labels)
 }
 
 fn read_generation_rows(
@@ -1046,25 +1001,21 @@ fn append_usage_event(
     let reasoning_tokens = usage
         .reasoning_tokens
         .max(total_output_tokens.saturating_sub(output_tokens));
-    let usage_model = usage
-        .model_id
-        .and_then(|model_id| resolve_model_id(model_id, context.model_id_names));
-    let context_model = context.model.and_then(normalize_antigravity_model);
-    let context_matches_usage_id = match (usage.model_id, context.row_model_id) {
-        (None, _) => true,
-        (Some(u), Some(r)) => u == r,
-        (Some(_), None) => true,
-    };
-    let model = match (usage_model, context_model) {
-        (Some(usage_model), _) if !is_unresolved_model_name(&usage_model) => usage_model,
-        (_, Some(context_model))
-            if context_matches_usage_id && !is_unresolved_model_name(&context_model) =>
-        {
-            context_model
-        }
-        (Some(usage_model), _) => usage_model,
-        (None, Some(context_model)) => context_model,
-        (None, None) => DEFAULT_MODEL.to_string(),
+    // A retry can have a different ID from its parent. Do not substitute
+    // the parent model for an explicit, unresolved ID on the retry.
+    let model = match usage.model_id {
+        Some(id) => context
+            .model_id_names
+            .get(&id)
+            .cloned()
+            .or_else(|| {
+                (context.row_model_id == Some(id))
+                    .then_some(context.model)
+                    .flatten()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| model_name_from_id(id)),
+        None => context.model.unwrap_or(DEFAULT_MODEL).to_string(),
     };
     let provider = usage.provider.or(context.provider);
     let (message_id, message_id_rank) = usage.preferred_message_id();

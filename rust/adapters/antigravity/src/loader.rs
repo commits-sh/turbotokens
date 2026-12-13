@@ -1145,6 +1145,80 @@ mod tests {
     }
 
     #[test]
+    fn database_and_transcript_labels_precede_the_numeric_model_fallback() {
+        let fixture = Fixture::new();
+        let path = fixture.path("conversations/s.db");
+        let record = |id| UsageFixture {
+            input_tokens: 1_000_000,
+            response_id: Some(id),
+            ..UsageFixture::default()
+        };
+        create_database(
+            &path,
+            &[
+                (
+                    1,
+                    metadata_blob(Some("MODEL_PLACEHOLDER_M532"), Some(record("a")), None, &[]),
+                ),
+                (
+                    2,
+                    metadata_blob(
+                        None,
+                        Some(UsageFixture {
+                            model_id: Some(1533),
+                            ..record("b")
+                        }),
+                        None,
+                        &[],
+                    ),
+                ),
+                (
+                    3,
+                    metadata_blob(
+                        None,
+                        Some(UsageFixture {
+                            model_id: Some(1534),
+                            ..record("c")
+                        }),
+                        None,
+                        &[],
+                    ),
+                ),
+            ],
+            &[(
+                1,
+                step_metadata_blob(
+                    Some("Gemini 4 Carbon (High)"),
+                    Some(UsageFixture {
+                        model_id: Some(1532),
+                        ..UsageFixture::default()
+                    }),
+                    None,
+                    &[],
+                    None,
+                ),
+            )],
+            &[],
+        );
+        let _ = fixture.write_file("brain/s/.system_generated/logs/transcript.jsonl",
+            r#"{"type":"PLANNER_RESPONSE","response_id":"b","model":"Gemini 4 Carbon","input_tokens":1000000}"#);
+        let entries = load_from_fixture(&fixture, true);
+        assert_eq!(entries.len(), 3);
+        for (id, model, expected) in [
+            ("a", "gemini-4-carbon", 4.0),
+            ("b", "gemini-4-carbon", 4.0),
+            ("c", "gemini-4-neon", 3.0),
+        ] {
+            let entry = entries
+                .iter()
+                .find(|e| e.data.message.id.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(entry.model.as_deref(), Some(model));
+            assert!((entry.cost - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
     fn resolves_unknown_placeholder_ids_from_gen_metadata_and_prefers_concrete_context() {
         let fixture = Fixture::new();
         // Model ID 1999 is not in the static placeholder table, so steps referencing

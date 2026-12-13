@@ -69,6 +69,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: vec!["GLM-5.3".to_string()],
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,
