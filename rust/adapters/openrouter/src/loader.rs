@@ -44,9 +44,17 @@ pub(crate) fn read_file(path: &Path) -> Result<Vec<Receipt>> {
 }
 
 pub(crate) fn load(shared: &SharedArgs) -> Result<(Vec<LoadedEntry>, HashMap<String, Details>)> {
+    let files = receipt_files()?.into_iter().map(|p| read_file(&p));
+    combine(shared, files)
+}
+
+pub(crate) fn combine(
+    shared: &SharedArgs,
+    files: impl IntoIterator<Item = Result<Vec<Receipt>>>,
+) -> Result<(Vec<LoadedEntry>, HashMap<String, Details>)> {
     let mut rows = BTreeMap::new();
-    for file in receipt_files()? {
-        for receipt in read_file(&file)? {
+    for file in files {
+        for receipt in file? {
             if let Some(existing) = rows.get(&receipt.generation) {
                 if *existing != receipt {
                     return Err(cli_error(

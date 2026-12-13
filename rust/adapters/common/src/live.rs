@@ -3,7 +3,10 @@
 //! metrics endpoint. Each agent adapter owns its log parsing and feeds this
 //! module plain [`LiveEvent`]s.
 
+mod feed;
 mod insights;
+pub mod snapshot;
+pub use feed::{Feed, Frame, run_feed};
 
 use std::{
     collections::VecDeque,
@@ -39,7 +42,7 @@ pub struct LiveEvent {
     pub model: Option<String>,
     pub usage: TokenUsageRaw,
     pub cost: f64,
-    /// Live source: `claude`, `codex`, `grok`, `antigravity`, or `gemini`.
+    /// Stable live source name used by the CLI.
     pub agent: &'static str,
 }
 
@@ -201,6 +204,20 @@ impl LiveBook {
             && !session.models.contains(model)
         {
             session.models.push(model.clone());
+        }
+    }
+
+    // A changed cumulative balance supplies activity information only for
+    // its observed growth. The full balance is already in the reporting day.
+    fn observe_counter_growth(&mut self, event: &LiveEvent) {
+        if let Some(window) = self.insights.as_mut() {
+            window.add(event);
+        }
+        if let Some(session) = self
+            .sessions
+            .get_mut(&(event.project.clone(), event.session_id.clone()))
+        {
+            session.last_activity_ms = session.last_activity_ms.max(event.timestamp_ms);
         }
     }
 

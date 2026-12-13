@@ -21,6 +21,10 @@ pub fn receipts_dir() -> Option<PathBuf> {
 }
 
 pub fn receipt_files() -> Result<Vec<PathBuf>> {
+    discover(false)
+}
+
+fn discover(first_only: bool) -> Result<Vec<PathBuf>> {
     let Some(dir) = receipts_dir() else {
         return Ok(vec![]);
     };
@@ -41,6 +45,9 @@ pub fn receipt_files() -> Result<Vec<PathBuf>> {
             && entry.file_type()?.is_file()
         {
             files.push(entry.path());
+            if first_only {
+                break;
+            }
         }
     }
     files.sort();
@@ -48,5 +55,5 @@ pub fn receipt_files() -> Result<Vec<PathBuf>> {
 }
 
 pub fn has_data() -> bool {
-    receipt_files().is_ok_and(|files| !files.is_empty())
+    discover(true).is_ok_and(|files| !files.is_empty())
 }

@@ -3,7 +3,9 @@ use serde_json::json;
 use turbotokens_adapter_common::recorded;
 use turbotokens_core::{Result, cli::AgentCommandArgs};
 
+mod live;
 mod loader;
+pub use live::run_live;
 mod parser;
 mod paths;
 

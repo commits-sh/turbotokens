@@ -5,7 +5,7 @@ use turbotokens_core::{LoadedEntry, TokenUsageRaw, format_date_tz, parse_ts_time
 
 /// These are Codie receipts, not prompts, completions, or account exports.
 /// Never ingest a second tool's provider-wide totals alongside its own records.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Receipt {
     schema: String,
@@ -23,7 +23,7 @@ pub(crate) struct Receipt {
     pub details: Details,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Details {
     pub reasoning_tokens: u64,
@@ -35,12 +35,18 @@ pub(crate) struct Details {
 }
 
 fn valid_model(s: &str) -> bool {
+    let s = s
+        .strip_suffix(":free")
+        .or_else(|| s.strip_suffix(":tee"))
+        .unwrap_or(s);
+    let part = |p: &str| {
+        !matches!(p, "" | "." | "..")
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
     s.len() <= 256
-        && s.split_once('/').is_some_and(|(vendor, name)| {
-            !vendor.is_empty() && !name.is_empty() && !name.contains('/')
-        })
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
+        && s.split_once('/')
+            .is_some_and(|(vendor, name)| part(vendor) && part(name))
 }
 
 impl Receipt {
