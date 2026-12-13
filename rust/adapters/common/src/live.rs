@@ -268,6 +268,7 @@ impl LiveBook {
         let mut sessions = self
             .sessions
             .iter()
+            .filter(|(_, stats)| stats.last_activity_ms > 0)
             .map(|((_, session_id), stats)| SessionView {
                 project: stats.project.to_string(),
                 session_id: session_id.to_string(),
@@ -548,13 +549,33 @@ impl TotalsStream {
 }
 
 pub fn write_human_line(out: &mut impl Write, event: &LiveEvent) -> io::Result<()> {
+    write_labeled_human_line(out, event, None, false)
+}
+
+fn write_labeled_human_line(
+    out: &mut impl Write,
+    event: &LiveEvent,
+    source: Option<&str>,
+    no_cost: bool,
+) -> io::Result<()> {
+    let when = match source {
+        Some("date") => event.date.clone(),
+        Some("fileDay") => format!("{} (file date)", event.date),
+        Some("sessionStart") => format!("{} (session start)", event.date),
+        _ => format_rfc3339_millis(TimestampMs::from_millis(event.timestamp_ms)),
+    };
+    let cost = if no_cost {
+        String::new()
+    } else {
+        format!("  ${:.4}", event.cost)
+    };
     writeln!(
         out,
-        "{}  {}  {} tok  ${:.4}  {}/{}",
-        format_rfc3339_millis(TimestampMs::from_millis(event.timestamp_ms)),
+        "{}  {}  {} tok{}  {}/{}",
+        when,
         escape_terminal_text(event.model.as_deref().unwrap_or("unknown")),
         format_number(event.total_tokens()),
-        event.cost,
+        cost,
         escape_terminal_text(&event.project),
         escape_terminal_text(&event.session_id),
     )?;

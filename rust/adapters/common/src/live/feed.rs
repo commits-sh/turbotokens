@@ -3,7 +3,7 @@
 use super::{
     AlertState, AlertThresholds, Burn, Dashboard, DashboardView, LiveBook, LiveEvent, LiveMetrics,
     LiveOutput, MetricsServer, TotalsStream, detect_output, map_stream_result, render_prometheus,
-    write_human_line, write_json_line,
+    write_json_line, write_labeled_human_line,
 };
 use serde_json::{Value, json};
 use std::{
@@ -157,8 +157,9 @@ pub fn run_feed<F: Feed>(
                         }
                     }
                     LiveOutput::Human => {
-                        for event in &events {
-                            write_human_line(&mut out, event)?;
+                        for (n, event) in events.iter().enumerate() {
+                            let label = frame.time_labels.get(n).copied().flatten();
+                            write_labeled_human_line(&mut out, event, label, shared.no_cost)?;
                         }
                     }
                     LiveOutput::Dashboard

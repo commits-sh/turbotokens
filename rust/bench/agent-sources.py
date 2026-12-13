@@ -123,6 +123,10 @@ def bots(p):
         quiet(s)
         p.export.write_text(export + row + day)
         verify(s.next(), 1110, 740, 370)
+        p.export.write_text(export + row.replace(",20,370,", ",18,368,") + day)
+        verify(s.next(), 1108, 738, 368)
+        p.export.write_text(export + row + day)
+        verify(s.next(), 1110, 740, 370)
     daily = p.report("grokbot", "daily")
     assert daily["export"]["dayOnlyRecords"] == 1 and daily["billing"]["recordedCostUsd"] == 0.75
     assert p.report("daily")["totals"]["totalTokens"] == 390 + 1110
@@ -158,7 +162,24 @@ def muse(p):
             f.write(json.dumps(missing) + "\n")
         verify(stream.next(), 420, 280, 140)
     assert p.report("muse", "daily")["totals"]["totalTokens"] == 420
-    print("muse: partial writes, backups and file-dated records checked")
+    with p.stream("muse") as stream:
+        verify(stream.next(), 420, 280, 0)
+        t = time_ns() // 1000
+        reminder = dict(usage_id="side", usage_family="provider",
+                        owner=dict(owner_id="private-child", owner_type="reminder_child", session_id="parent-run"),
+                        quantity=dict(reported=True, input_tokens=100, cached_tokens=40, output_tokens=30))
+        parent = row | dict(id="r", recorded_at=t, payload={"event": dict(kind="goal_usage_attribution", record=reminder)})
+        with path.open("a") as f:
+            f.write(json.dumps(parent) + "\n")
+        verify(stream.next(), 550, 410, 130)
+        child = path.parent / "subagent" / "private-child" / "session.jsonl"
+        child.parent.mkdir(parents=True)
+        actual = row | dict(id="child-r", recorded_at=t, stream={"id": "private-child"},
+                            payload={"event": dict(kind="model_completed", model="muse-spark-1.3",
+                                                   usage=usage | {"cache_write_tokens": 0})})
+        child.write_text(json.dumps(actual) + "\n")
+        verify(stream.next(), 550, 410, 130)
+    print("muse: partial writes, mirrored logs, file dates and reminder replacement checked")
 
 
 def hermes(p):
@@ -196,11 +217,34 @@ def hermes(p):
             updated = stream.next()
             verify(updated, 177, 17, 17)
             assert abs(updated["cost"] - .33) < 1e-9, updated
+            conn.execute("UPDATE sessions SET output_tokens=33, estimated_cost_usd=.31")
+            conn.execute("UPDATE session_model_usage SET output_tokens=23,estimated_cost_usd=.21,last_seen=? WHERE model='lab/b'", (time.time(),))
+            conn.commit()
+            verify(stream.next(), 163, 3, 3)
+            # The same growth is later reclassified as a cache hit. No new activity.
+            conn.execute("UPDATE sessions SET output_tokens=30, cache_read_tokens=23")
+            conn.execute("UPDATE session_model_usage SET output_tokens=20,cache_read_tokens=13 WHERE model='lab/b'")
+            conn.commit()
+            moved = stream.next()
+            verify(moved, 163, 3, 3)
+            assert moved["insights"]["last60s"]["cacheReadTokens"] == 3, moved
+            conn.execute("UPDATE sessions SET estimated_cost_usd=.32")
+            conn.execute("UPDATE session_model_usage SET estimated_cost_usd=.22 WHERE model='lab/b'")
+            conn.commit()
+            priced = stream.next()
+            verify(priced, 163, 3, 3)
+            assert abs(priced["insights"]["last60s"]["cost"] - .02) < 1e-8, priced
+            conn.execute("UPDATE sessions SET cache_read_tokens=20,estimated_cost_usd=.30")
+            conn.execute("UPDATE session_model_usage SET cache_read_tokens=10,estimated_cost_usd=.2 WHERE model='lab/b'")
+            conn.commit()
+            fixed = stream.next()
+            verify(fixed, 160, 0, 0)
+            assert not fixed["insights"]["activeWithin90s"], fixed
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             quiet(stream)
-        assert p.report("hermes", "daily")["totals"]["totalTokens"] == 177
+        assert p.report("hermes", "daily")["totals"]["totalTokens"] == 160
         with p.stream("hermes") as stream:
-            verify(stream.next(), 177, 0, 0)
+            verify(stream.next(), 160, 0, 0)
     print("hermes: session residual, model reallocation, reasoning, WAL updates and restart checked")
 
 

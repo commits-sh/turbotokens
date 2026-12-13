@@ -80,9 +80,7 @@ fn is_grok_bot(model: &str) -> bool {
                     && slot
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                    && slot != "ops"
-                    && !slot.starts_with("ops-")
-                    && !slot.ends_with("-ops")
+                    && !slot.split(['-', '.', '_']).any(|part| part == "ops")
             })
         })
 }
@@ -105,8 +103,12 @@ fn number(text: &str) -> Option<u64> {
 
 fn cost(text: &str) -> Option<f64> {
     let text = text.strip_prefix('$').unwrap_or(text).trim();
-    if text.contains(',') {
-        number(text.split('.').next()?)?;
+    let (whole, decimal) = text.split_once('.').unwrap_or((text, ""));
+    if !whole.is_empty() {
+        number(whole)?;
+    }
+    if !decimal.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
     text.replace(',', "")
         .parse::<f64>()
@@ -244,6 +246,9 @@ mod tests {
             "grok-code-fast",
             "bot.",
             "bot.ops",
+            "bot.ops.run",
+            "grok-bot.ops.extra",
+            "grok-bot-foo-ops-v2",
             "other",
             "bot-ops-abc",
             "grok-bot-xyz-ops",
@@ -277,5 +282,7 @@ mod tests {
         assert_eq!(number("12,34"), None);
         assert_eq!(cost("$1,234.56"), Some(1234.56));
         assert_eq!(cost("Included"), None);
+        assert_eq!(cost("$1.23,45"), None);
+        assert_eq!(cost("$.25"), Some(0.25));
     }
 }

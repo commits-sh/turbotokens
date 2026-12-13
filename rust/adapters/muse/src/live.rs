@@ -112,10 +112,22 @@ impl Reader for Sessions {
             cache.insert(file.path.clone(), cursor);
         }
         self.cache = cache;
-        Ok(combine(parsed, shared, pricing, |entry, timed| Sample {
-            entry,
-            clock: if timed { Clock::Turn } else { Clock::FileDay },
-        }))
+        Ok(combine(
+            parsed,
+            shared,
+            pricing,
+            |mut entry, timed, owner| {
+                // Attribute the fallback to its child before that child's own log
+                // exists so its eventual arrival can replace the provisional row.
+                if let Some(id) = owner {
+                    entry.session_id = id.into();
+                }
+                Sample {
+                    entry,
+                    clock: if timed { Clock::Turn } else { Clock::FileDay },
+                }
+            },
+        ))
     }
 }
 

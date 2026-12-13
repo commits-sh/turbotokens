@@ -27,18 +27,50 @@ pub(super) fn read(path: &Path) -> sqlite::Result<Ledger> {
     }
     // Hermes records reasoning as a detail of output in the current model
     // ledger. Older session-only databases keep their original adapter contract.
-    let query = if modern {
-        "SELECT id, COALESCE(NULLIF(TRIM(model),''),'unknown'), billing_provider, started_at,
-                message_count,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
-                0, estimated_cost_usd, NULLIF(actual_cost_usd,0) FROM sessions"
+    let columns = db.prepare("SELECT * FROM sessions LIMIT 0")?;
+    let has = |field: &str| columns.column_names().iter().any(|name| name == field);
+    // Some Hermes builds migrate the two tables independently. Only insert
+    // known column expressions here, never names taken from the database.
+    let column =
+        |name: &'static str, fallback: &'static str| if has(name) { name } else { fallback };
+    let model = if modern {
+        "COALESCE(NULLIF(TRIM(model),''),'unknown')"
     } else {
-        "SELECT id,model,billing_provider,started_at,message_count,input_tokens,output_tokens,
-                cache_read_tokens,cache_write_tokens,reasoning_tokens,estimated_cost_usd,actual_cost_usd
-         FROM sessions WHERE model IS NOT NULL AND TRIM(model) != ''"
+        "model"
     };
+    let filter = if modern {
+        ""
+    } else {
+        " WHERE model IS NOT NULL AND TRIM(model) != ''"
+    };
+    let actual = match (modern, has("actual_cost_usd")) {
+        (_, false) => "NULL",
+        (true, true) => "NULLIF(actual_cost_usd,0)",
+        _ => "actual_cost_usd",
+    };
+    let query = format!(
+        "SELECT id, {model}, {}, started_at, {}, input_tokens, output_tokens,
+                {}, {}, {}, {}, {actual} FROM sessions{filter}",
+        column("billing_provider", "NULL"),
+        column("message_count", "0"),
+        column("cache_read_tokens", "0"),
+        column("cache_write_tokens", "0"),
+        if modern {
+            "0"
+        } else {
+            column("reasoning_tokens", "0")
+        },
+        column("estimated_cost_usd", "NULL")
+    );
     let mut sessions = db.prepare(query)?;
     while sessions.next()? == State::Row {
         let Some(mut raw) = read_session_row(&sessions) else {
+            // A model row can be committed before the session counters.
+            if let Ok(id) = sessions.read::<String, _>(0)
+                && let Some(row) = ledger.get_mut(&id).and_then(|rows| rows.first_mut())
+            {
+                row.raw.message_count = sessions.read::<i64, _>(4).unwrap_or(0).max(0) as u64;
+            }
             continue;
         };
         let rows = ledger.entry(raw.session_id.clone()).or_default();
@@ -96,6 +128,37 @@ pub(super) fn read(path: &Path) -> sqlite::Result<Ledger> {
 fn read_models(db: &Connection, ledger: &mut Ledger) -> sqlite::Result<()> {
     let columns = db.prepare("SELECT * FROM session_model_usage LIMIT 0")?;
     let has = |field: &str| columns.column_names().iter().any(|name| name == field);
+    if !["session_id", "model", "input_tokens", "output_tokens"]
+        .iter()
+        .all(|k| has(k))
+    {
+        return Ok(());
+    }
+    let provider = if has("billing_provider") {
+        "u.billing_provider"
+    } else {
+        "''"
+    };
+    let reads = if has("cache_read_tokens") {
+        "SUM(u.cache_read_tokens)"
+    } else {
+        "0"
+    };
+    let writes = if has("cache_write_tokens") {
+        "SUM(u.cache_write_tokens)"
+    } else {
+        "0"
+    };
+    let actual = if has("actual_cost_usd") {
+        "NULLIF(u.actual_cost_usd,0)"
+    } else {
+        "NULL"
+    };
+    let estimate = if has("estimated_cost_usd") {
+        "u.estimated_cost_usd"
+    } else {
+        "NULL"
+    };
     let seen = if has("last_seen") {
         "MAX(u.last_seen)"
     } else {
@@ -107,12 +170,14 @@ fn read_models(db: &Connection, ledger: &mut Ledger) -> sqlite::Result<()> {
         "0"
     };
     // Do not select billing URLs, task labels, message content or workspace paths.
-    let query=format!("SELECT u.session_id, COALESCE(NULLIF(TRIM(u.model),''),'unknown'),
-            u.billing_provider, s.started_at, 0, SUM(u.input_tokens), SUM(u.output_tokens),
-            SUM(u.cache_read_tokens), SUM(u.cache_write_tokens), 0,
-            SUM(COALESCE(NULLIF(u.actual_cost_usd,0),u.estimated_cost_usd,0)), NULL, {seen}, {included}
+    let query = format!(
+        "SELECT u.session_id, COALESCE(NULLIF(TRIM(u.model),''),'unknown'),
+            {provider}, s.started_at, 0, SUM(u.input_tokens), SUM(u.output_tokens),
+            {reads}, {writes}, 0,
+            SUM(COALESCE({actual},{estimate})), NULL, {seen}, {included}
          FROM session_model_usage AS u JOIN sessions AS s ON u.session_id=s.id
-         GROUP BY u.session_id,2,3 ORDER BY u.session_id,2,3");
+         GROUP BY u.session_id,2,3 ORDER BY u.session_id,2,3"
+    );
     let mut stmt = db.prepare(query)?;
     while stmt.next()? == State::Row {
         let Some(raw) = read_session_row(&stmt) else {
@@ -185,5 +250,32 @@ mod tests {
         assert_eq!(rows[1].raw.cost_usd, Some(0.20));
         assert_eq!(rows[1].seen, None);
         assert!(rows.iter().all(|r| r.raw.reasoning_tokens == 0));
+    }
+
+    #[test]
+    fn partial_migrations_preserve_session_totals_and_message_counts() {
+        let tmp = Fixture::new();
+        let p = tmp.path("state.db");
+        let db = sqlite::open(&p).unwrap();
+        db.execute(
+            "
+            CREATE TABLE sessions(id TEXT,model TEXT,started_at REAL,message_count INTEGER,
+                input_tokens INTEGER,output_tokens INTEGER);
+            CREATE TABLE session_model_usage(session_id TEXT,model TEXT,
+                input_tokens INTEGER,output_tokens INTEGER,estimated_cost_usd REAL);
+            INSERT INTO sessions VALUES ('s','a',1800000000,4,0,0),('t','c',1800000000,3,75,25);
+            INSERT INTO session_model_usage VALUES ('s','b',13,5,0.20);
+        ",
+        )
+        .unwrap();
+        let result = read(&p).unwrap();
+        assert_eq!(result["s"][0].raw.message_count, 4);
+        assert_eq!(result["s"][0].raw.cost_usd, Some(0.20));
+        assert_eq!(result["t"][0].raw.usage.input_tokens, 75);
+        db.execute(
+            "DROP TABLE session_model_usage; CREATE TABLE session_model_usage(session_id TEXT);",
+        )
+        .unwrap();
+        assert_eq!(read(&p).unwrap()["t"][0].raw.usage.output_tokens, 25);
     }
 }

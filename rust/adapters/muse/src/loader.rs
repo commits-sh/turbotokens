@@ -34,14 +34,14 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
             MuseSessionFile::default()
         })
     });
-    Ok(combine(loaded, shared, pricing, |entry, _| entry))
+    Ok(combine(loaded, shared, pricing, |entry, _, _| entry))
 }
 
 pub(super) fn combine<T>(
     loaded: Vec<MuseSessionFile>,
     shared: &SharedArgs,
     pricing: &PricingMap,
-    project: impl Fn(LoadedEntry, bool) -> T,
+    project: impl Fn(LoadedEntry, bool, Option<String>) -> T,
 ) -> Vec<T> {
     let tz = parse_tz(shared.timezone.as_deref());
     let reminders = ReminderIndex::new(&loaded);
@@ -68,6 +68,7 @@ pub(super) fn combine<T>(
                 seen_usage_ids.insert(usage_id.clone());
             }
             let timed = entry.timed;
+            let owner = entry.reminder.as_ref().map(|r| r.owner_id.clone());
             entries.push((
                 muse_entry_to_loaded(
                     entry,
@@ -78,13 +79,14 @@ pub(super) fn combine<T>(
                     pricing,
                 ),
                 timed,
+                owner,
             ));
         }
     }
-    entries.sort_by_key(|(entry, _)| entry.timestamp);
+    entries.sort_by_key(|(entry, _, _)| entry.timestamp);
     entries
         .into_iter()
-        .map(|(entry, timed)| project(entry, timed))
+        .map(|(entry, timed, owner)| project(entry, timed, owner))
         .collect()
 }
 

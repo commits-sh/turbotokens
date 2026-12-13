@@ -12,6 +12,10 @@ impl Reader for Export {
     const AGENT: &'static str = "grokbot";
     const LABEL: &'static str = "Grok Bot · local CSV snapshot";
 
+    fn group(event: &turbotokens_adapter_common::live::LiveEvent) -> std::sync::Arc<str> {
+        std::sync::Arc::from(format!("{}@{}", event.session_id, event.timestamp_ms))
+    }
+
     fn files(&mut self) -> Result<Vec<SourceFile>> {
         let path = export_path()
             .ok_or_else(|| cli_error("Set GROK_BOT_USAGE_CSV to one Cursor usage CSV export."))?;

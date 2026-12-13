@@ -102,6 +102,10 @@ pub trait Reader {
     const AGENT: &'static str;
     const LABEL: &'static str;
     const PRICING: bool = false;
+    /// A logical balance can move between records as an export is revised.
+    fn group(event: &LiveEvent) -> Arc<str> {
+        event.session_id.clone()
+    }
     fn files(&mut self) -> Result<Vec<SourceFile>>;
     fn rows(
         &mut self,
@@ -185,7 +189,11 @@ impl<R: Reader> Snapshot<R> {
             let mut usage = entry.data.message.usage;
             usage.output_tokens = usage.output_tokens.saturating_add(entry.extra_total_tokens);
             let event = LiveEvent {
-                timestamp_ms: entry.timestamp.as_millis(),
+                timestamp_ms: if clock == Clock::FileDay {
+                    0
+                } else {
+                    entry.timestamp.as_millis()
+                },
                 date: entry.date,
                 project: entry.project,
                 session_id: entry.session_id,
@@ -197,12 +205,10 @@ impl<R: Reader> Snapshot<R> {
             let key = entry.data.message.id.ok_or_else(|| {
                 turbotokens_core::cli_error("Missing local usage record identifier.")
             })?;
-            if matches!(clock, Clock::Counter(_)) {
-                growth_limit
-                    .entry(event.session_id.clone())
-                    .or_default()
-                    .add(event.usage, event.cost);
-            }
+            growth_limit
+                .entry(R::group(&event))
+                .or_default()
+                .add(event.usage, event.cost);
             ordered.push(key.clone());
             if rows.insert(key, (event, clock)).is_some() {
                 return Err(turbotokens_core::cli_error(
@@ -214,37 +220,70 @@ impl<R: Reader> Snapshot<R> {
         if !seed && !rollover && self.rows == rows {
             return Ok(());
         }
-        // Historical counters can move from a residual to the proper model
-        // after a transaction or schema upgrade. Never report that reallocation
-        // as a new inference. Cap all models together at net session growth.
+        // A better source can replace a provisional estimate, e.g. a Muse
+        // child replacing its parent's attribution. Reconcile the logical
+        // balance before emitting per-record differences.
         let mut imported = std::collections::HashSet::new();
-        for (id, total) in growth_limit.iter_mut() {
+        let mut net = HashMap::new();
+        let mut corrections = Vec::new();
+        for (id, prev) in &self.session_high {
+            let current = growth_limit.get(id);
+            let removed = prev
+                .total()
+                .saturating_sub(current.map_or(0, TokenTotals::total));
+            if removed > 0 {
+                self.burn.retract(&[id.to_string()], removed);
+            }
+            if let Some(current) = current
+                && !self.counter_deltas.is_empty()
+                && current != prev
+            {
+                corrections.push((id.clone(), prev.clone()));
+            }
+        }
+        self.session_high
+            .retain(|k, _| growth_limit.contains_key(k));
+        for (id, total) in &mut growth_limit {
             if !self.session_high.contains_key(id) {
                 imported.insert(id.clone());
             }
-            let high = self.session_high.entry(id.clone()).or_default();
-            diff(&mut total.input_tokens, &mut high.input_tokens);
-            diff(&mut total.output_tokens, &mut high.output_tokens);
-            diff(&mut total.cache_read_tokens, &mut high.cache_read_tokens);
+            let prev = self.session_high.entry(id.clone()).or_default();
+            net.insert(id.clone(), total.total().saturating_sub(prev.total()));
+            diff(&mut total.input_tokens, &mut prev.input_tokens);
+            diff(&mut total.output_tokens, &mut prev.output_tokens);
+            diff(&mut total.cache_read_tokens, &mut prev.cache_read_tokens);
             diff(
                 &mut total.cache_creation_tokens,
-                &mut high.cache_creation_tokens,
+                &mut prev.cache_creation_tokens,
             );
             let cost = total.cost;
-            total.cost = (cost - high.cost).max(0.0);
-            high.cost = high.cost.max(cost);
+            total.cost = (cost - prev.cost).max(0.0);
+            prev.cost = cost;
         }
         self.book.today = today;
         self.book.reset();
         let now = utc_now().as_millis();
-        self.counter_deltas
-            .retain(|e| e.timestamp_ms > now - 300_000 && growth_limit.contains_key(&e.session_id));
+        self.counter_deltas.retain(|e| {
+            e.total_tokens() > 0
+                && e.timestamp_ms > now - 300_000
+                && growth_limit.contains_key(&e.session_id)
+        });
+        let old_count = self.counter_deltas.len();
         for key in &ordered {
             let (row, clock) = &rows[key];
             self.book.add_with_time(row, *clock == Clock::Turn);
             let mut delta = row.clone();
+            let group = R::group(row);
             let prev = self.high.entry(key.clone()).or_default();
+            if !self.rows.contains_key(key) && !imported.contains(&group) {
+                *prev = TokenTotals::default();
+            }
             growth(&mut delta, prev);
+            cap(
+                &mut delta,
+                growth_limit.get_mut(&group).unwrap(),
+                net.get_mut(&group).unwrap(),
+            );
             let mut label = None;
             let mut timed = false;
             match clock {
@@ -252,7 +291,6 @@ impl<R: Reader> Snapshot<R> {
                 Clock::FileDay => label = Some("fileDay"),
                 Clock::DateOnly => label = Some("date"),
                 Clock::Counter(last_seen) => {
-                    cap(&mut delta, growth_limit.get_mut(&row.session_id).unwrap());
                     label = Some("sessionStart");
                     let existing =
                         !imported.contains(&row.session_id) || row.timestamp_ms >= self.started;
@@ -275,7 +313,7 @@ impl<R: Reader> Snapshot<R> {
             }
             if !seed && timed {
                 self.burn
-                    .record_keyed(delta.timestamp_ms, delta.total_tokens(), Some(key));
+                    .record_keyed(delta.timestamp_ms, delta.total_tokens(), Some(&group));
                 self.book.push_recent(delta.clone());
                 if matches!(clock, Clock::Counter(_))
                     && delta.timestamp_ms > now - 300_000
@@ -287,6 +325,16 @@ impl<R: Reader> Snapshot<R> {
             events.push(delta);
             self.time_labels.push(label);
         }
+        for (id, before) in corrections {
+            correct_counter_growth(
+                &mut self.counter_deltas[..old_count],
+                &id,
+                &before,
+                &self.session_high[&id],
+                &growth_limit[&id],
+            );
+        }
+        self.counter_deltas.retain(|e| e.total_tokens() > 0);
         for delta in &self.counter_deltas {
             self.book.observe_counter_growth(delta);
         }
@@ -321,8 +369,7 @@ impl<R: Reader> Feed for Snapshot<R> {
     }
 }
 
-/// Use bucket-by-bucket high water marks for cumulative counters. Restoring a
-/// deleted file, copying it or writing an older export cannot create a burst.
+/// Track all four disjoint token buckets. A correction becomes the next baseline.
 fn growth(delta: &mut LiveEvent, high: &mut TokenTotals) {
     let u = &mut delta.usage;
     diff(&mut u.input_tokens, &mut high.input_tokens);
@@ -334,20 +381,21 @@ fn growth(delta: &mut LiveEvent, high: &mut TokenTotals) {
     diff(&mut u.cache_read_input_tokens, &mut high.cache_read_tokens);
     let cost = delta.cost;
     delta.cost = (cost - high.cost).max(0.);
-    high.cost = high.cost.max(cost);
+    high.cost = cost;
 }
 
 fn diff(value: &mut u64, high: &mut u64) {
     let n = *value;
     *value = n.saturating_sub(*high);
-    *high = (*high).max(n);
+    *high = n;
 }
 
-fn cap(delta: &mut LiveEvent, budget: &mut TokenTotals) {
-    fn take(n: &mut u64, left: &mut u64) {
-        *n = (*n).min(*left);
+fn cap(delta: &mut LiveEvent, budget: &mut TokenTotals, net: &mut u64) {
+    let mut take = |n: &mut u64, left: &mut u64| {
+        *n = (*n).min(*left).min(*net);
         *left -= *n;
-    }
+        *net -= *n;
+    };
     let u = &mut delta.usage;
     take(&mut u.input_tokens, &mut budget.input_tokens);
     take(&mut u.output_tokens, &mut budget.output_tokens);
@@ -361,4 +409,87 @@ fn cap(delta: &mut LiveEvent, budget: &mut TokenTotals) {
     );
     delta.cost = delta.cost.min(budget.cost);
     budget.cost -= delta.cost;
+}
+
+// A writer can replace recent input with a cache hit, or revise the charge
+// after the fact. Change the observed buckets in place, preserving their age.
+// Only genuinely new tokens consume the growth budget in cap().
+fn correct_counter_growth(
+    events: &mut [LiveEvent],
+    session: &str,
+    before: &TokenTotals,
+    after: &TokenTotals,
+    unused: &TokenTotals,
+) {
+    fn buckets(t: &TokenTotals) -> [u64; 4] {
+        [
+            t.input_tokens,
+            t.output_tokens,
+            t.cache_read_tokens,
+            t.cache_creation_tokens,
+        ]
+    }
+    let mut removed = before.total().saturating_sub(after.total());
+    let mut reductions = buckets(before);
+    for (n, new) in reductions.iter_mut().zip(buckets(after)) {
+        *n = n.saturating_sub(new);
+    }
+    let mut increases = buckets(unused);
+    let mut discount = (before.cost - after.cost).max(0.);
+    let mut surcharge = if before.total() == after.total() {
+        (after.cost - before.cost).max(0.)
+    } else {
+        0.
+    };
+    let matching = |e: &&mut LiveEvent| e.session_id.as_ref() == session;
+    for event in events.iter_mut().rev().filter(matching) {
+        let u = &mut event.usage;
+        let mut counts = [
+            &mut u.input_tokens,
+            &mut u.output_tokens,
+            &mut u.cache_read_input_tokens,
+            &mut u.cache_creation_input_tokens,
+        ];
+        let mut shifted = 0;
+        for (n, left) in counts.iter_mut().zip(&mut reductions) {
+            let cut = (**n).min(*left);
+            **n -= cut;
+            *left -= cut;
+            let deleted = cut.min(removed);
+            removed -= deleted;
+            shifted += cut - deleted;
+        }
+        for (n, left) in counts.into_iter().zip(&mut increases) {
+            let moved = shifted.min(*left);
+            *n += moved;
+            *left -= moved;
+            shifted -= moved;
+        }
+        let refund = event.cost.min(discount);
+        event.cost -= refund;
+        discount -= refund;
+        if event.total_tokens() > 0 {
+            event.cost += std::mem::take(&mut surcharge);
+        }
+    }
+    // The correction may target a different bucket from the original
+    // increment. Never leave more recent growth than the revised balance.
+    if removed > 0 {
+        for event in events.iter_mut().rev().filter(matching) {
+            let u = &mut event.usage;
+            for n in [
+                &mut u.input_tokens,
+                &mut u.output_tokens,
+                &mut u.cache_read_input_tokens,
+                &mut u.cache_creation_input_tokens,
+            ] {
+                let cut = (*n).min(removed);
+                *n -= cut;
+                removed -= cut;
+            }
+            if removed == 0 {
+                break;
+            }
+        }
+    }
 }
