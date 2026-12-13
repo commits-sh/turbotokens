@@ -1,7 +1,7 @@
 # turbotokens-adapter-antigravity
 
-The Antigravity adapter: it turns local Antigravity SQLite conversation
-databases into the usage entries the reports render. It is a separate source
+The Antigravity adapter reads SQLite conversations and token-bearing CLI
+transcripts for reports and live accounting. It is a separate source
 boundary from the Gemini CLI adapter, so unified reports preserve source
 attribution.
 
@@ -17,8 +17,13 @@ Anything that is not specific to this source belongs in `turbotokens-core` or
 
 ## Data source
 
-The adapter reads `.db` files (and guarded single-model `transcript.jsonl`
-histories) below these default roots:
+Reports prefer a session's SQLite usage. If the database is missing or has
+no usage yet, reports use `brain/<session>/.system_generated/logs/transcript.jsonl`.
+A later database takes precedence on the next report. Live mode tails the
+transcript if present and uses SQLite for other sessions. A partially flushed
+session can differ between readers until both sources catch up.
+
+The reader checks these default roots.
 
 - `~/.gemini/antigravity/`
 - `~/.gemini/antigravity-cli/`

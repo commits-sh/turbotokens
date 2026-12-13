@@ -610,6 +610,7 @@ pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageE
     let mut db_resolver: Option<Option<DbModelResolver>> = None;
     let mut last_model: Option<String> = None;
     let mut events = Vec::new();
+    let mut anonymous = HashMap::<String, usize>::new();
     for line in crate::fast::byte_lines(&bytes) {
         let Some(usage) = parse_transcript_line(line, fallback_timestamp) else {
             continue;
@@ -629,8 +630,7 @@ pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageE
         let mut identities = Vec::new();
         if let Some(id) = usage.message_id.as_deref() {
             identities.push(format!("transcript-id:{id}"));
-        }
-        if let Some(step) = usage.step_index {
+        } else if let Some(step) = usage.step_index {
             identities.push(format!(
                 "transcript-step:{session_id}:{step}:{}:{}:{}:{}:{}",
                 usage.kind,
@@ -640,7 +640,7 @@ pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageE
                 usage.output_tokens
             ));
         } else {
-            identities.push(format!(
+            let key = format!(
                 "transcript-anon:{session_id}:{}:{}:{}:{}:{}:{}",
                 usage.timestamp.as_millis(),
                 usage.kind,
@@ -648,7 +648,10 @@ pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageE
                 usage.cache_creation_tokens,
                 usage.cache_read_tokens,
                 usage.output_tokens
-            ));
+            );
+            let count = anonymous.entry(key.clone()).or_default();
+            *count += 1;
+            identities.push(format!("{key}:{count}"));
         }
         events.push(AntigravityUsageEvent {
             timestamp: usage.timestamp,

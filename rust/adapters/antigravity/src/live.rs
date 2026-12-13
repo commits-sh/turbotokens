@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    loader::deduplicate_events,
+    loader::{AnonymousHistory, deduplicate_events},
     parser::{
         AntigravityUsageEvent, DEFAULT_MODEL, DbModelResolver, TranscriptUsageLine,
         calculate_antigravity_cost, event_to_loaded, file_modified_timestamp,
@@ -376,12 +376,6 @@ impl TranscriptFileState {
     }
 }
 
-struct DbFileState {
-    session_id: String,
-    stamp: DbStamp,
-    seen_anonymous: HashMap<(i64, TokenSignature), usize>,
-}
-
 struct AntigravityLiveState {
     tz: Option<jiff::tz::TimeZone>,
     mode: CostMode,
@@ -393,7 +387,8 @@ struct AntigravityLiveState {
     /// Sessions that have emitted token-bearing events from `transcript.jsonl`.
     /// Their sibling SQLite `.db` files are skipped to prevent double-counting.
     transcript_sessions: HashSet<String>,
-    db_states: HashMap<PathBuf, DbFileState>,
+    db_states: HashMap<PathBuf, DbStamp>,
+    db_history: AnonymousHistory,
     seen_db_identities: HashSet<String>,
     /// Counts of `[input, cache_create, cache_read, total_output]` emitted from
     /// `.db` files per session so a transcript flushing later never duplicates
@@ -424,6 +419,7 @@ impl AntigravityLiveState {
             session_dedup: HashMap::new(),
             transcript_sessions: HashSet::new(),
             db_states: HashMap::new(),
+            db_history: AnonymousHistory::default(),
             seen_db_identities: HashSet::new(),
             db_emitted_signatures: HashMap::new(),
             accepted: Vec::new(),
@@ -445,69 +441,23 @@ impl AntigravityLiveState {
         }
         // Seed remaining DB-only conversations (and older conversations whose
         // transcripts predate inline token counts).
-        let mut parsed_db_events: Vec<(PathBuf, Vec<AntigravityUsageEvent>)> = Vec::new();
+        let mut combined = Vec::new();
         for db_path in dbs {
-            let session_id = db_session_id(db_path);
-            if self.transcript_sessions.contains(&session_id) {
+            if self.transcript_sessions.contains(&db_session_id(db_path)) {
                 continue;
             }
-            let Some(stamp) = DbStamp::from_path(db_path) else {
-                continue;
-            };
-            let Ok(db_events) = parse_sqlite_file(db_path) else {
-                continue;
-            };
-            self.db_states.insert(
-                db_path.clone(),
-                DbFileState {
-                    session_id,
-                    stamp,
-                    seen_anonymous: HashMap::new(),
-                },
-            );
-            parsed_db_events.push((db_path.clone(), db_events));
-        }
-        // Deduplicate across all seeded databases just like `loader::load_entries`,
-        // plus high-water-mark anonymous rows per session so active + backup DB
-        // copies never double-count identical anonymous turns.
-        let mut combined = Vec::new();
-        let mut dbs_by_session: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        let mut session_anon_high_water: HashMap<String, HashMap<(i64, TokenSignature), usize>> =
-            HashMap::new();
-        for (db_path, db_events) in parsed_db_events {
-            let session_id = db_session_id(&db_path);
-            dbs_by_session
-                .entry(session_id.clone())
-                .or_default()
-                .push(db_path);
-            let mut file_anon_counts: HashMap<(i64, TokenSignature), usize> = HashMap::new();
-            let high_water = session_anon_high_water.entry(session_id).or_default();
-            for event in db_events {
-                if event.identities.is_empty() {
-                    let sig: TokenSignature = [
-                        event.input_tokens,
-                        event.cache_creation_tokens,
-                        event.cache_read_tokens,
-                        event.total_output_tokens,
-                    ];
-                    let key = (event.timestamp.as_millis(), sig);
-                    let count = file_anon_counts.entry(key).or_default();
-                    *count += 1;
-                    let seen = high_water.entry(key).or_default();
-                    if *count <= *seen {
-                        continue;
-                    }
-                    *seen = *count;
-                }
-                combined.push(event);
+            if let Some(stamp) = DbStamp::from_path(db_path)
+                && let Ok(mut rows) = parse_sqlite_file(db_path)
+            {
+                self.db_states.insert(db_path.clone(), stamp);
+                self.db_history.filter_file(&mut rows);
+                combined.extend(rows);
             }
         }
         let mut deduped = deduplicate_events(combined);
         deduped.sort_by_key(|event| event.timestamp);
         for event in deduped {
-            if let Some(db_paths) = dbs_by_session.get(&event.session_id).cloned() {
-                self.accept_db_event(&db_paths, event, events);
-            }
+            self.accept_db_event(event, events);
         }
     }
 
@@ -717,96 +667,30 @@ impl AntigravityLiveState {
         let Some(stamp) = DbStamp::from_path(db_path) else {
             return;
         };
-        if self
-            .db_states
-            .get(db_path)
-            .is_some_and(|state| state.stamp == stamp)
-        {
+        if self.db_states.get(db_path) == Some(&stamp) {
             return;
         }
-        let Ok(raw_events) = parse_sqlite_file(db_path) else {
+        let Ok(mut rows) = parse_sqlite_file(db_path) else {
             return;
         };
-        self.db_states
-            .entry(db_path.to_path_buf())
-            .and_modify(|state| state.stamp = stamp.clone())
-            .or_insert_with(|| DbFileState {
-                session_id: session_id.clone(),
-                stamp,
-                seen_anonymous: HashMap::new(),
-            });
-        let mut deduped = deduplicate_events(raw_events);
+        self.db_states.insert(db_path.to_path_buf(), stamp);
+        self.db_history.filter_file(&mut rows);
+        let mut deduped = deduplicate_events(rows);
         deduped.sort_by_key(|event| event.timestamp);
-        let mut poll_anonymous_counts: HashMap<(i64, TokenSignature), usize> = HashMap::new();
         for event in deduped {
-            if !event.identities.is_empty() {
-                if event
-                    .identities
-                    .iter()
-                    .any(|id| self.seen_db_identities.contains(id))
-                {
-                    continue;
-                }
-                self.accept_db_event(&[db_path.to_path_buf()], event, events);
-            } else {
-                let sig: TokenSignature = [
-                    event.input_tokens,
-                    event.cache_creation_tokens,
-                    event.cache_read_tokens,
-                    event.total_output_tokens,
-                ];
-                let key = (event.timestamp.as_millis(), sig);
-                let occ = poll_anonymous_counts.entry(key).or_default();
-                *occ += 1;
-                let already_seen = self
-                    .db_states
-                    .get(db_path)
-                    .and_then(|state| state.seen_anonymous.get(&key).copied())
-                    .unwrap_or(0);
-                if *occ <= already_seen {
-                    continue;
-                }
-                let matching_db_paths: Vec<PathBuf> = self
-                    .db_states
-                    .iter()
-                    .filter(|(_, state)| state.session_id == event.session_id)
-                    .map(|(path, _)| path.clone())
-                    .collect();
-                self.accept_db_event(&matching_db_paths, event, events);
-            }
+            self.accept_db_event(event, events);
         }
     }
 
-    fn accept_db_event(
-        &mut self,
-        db_paths: &[PathBuf],
-        event: AntigravityUsageEvent,
-        events: &mut Vec<LiveEvent>,
-    ) {
-        if !event.identities.is_empty() {
-            if event
-                .identities
-                .iter()
-                .any(|id| self.seen_db_identities.contains(id))
-            {
-                return;
-            }
-            for id in &event.identities {
-                self.seen_db_identities.insert(id.clone());
-            }
-        } else {
-            let sig: TokenSignature = [
-                event.input_tokens,
-                event.cache_creation_tokens,
-                event.cache_read_tokens,
-                event.total_output_tokens,
-            ];
-            let key = (event.timestamp.as_millis(), sig);
-            for db_path in db_paths {
-                if let Some(state) = self.db_states.get_mut(db_path) {
-                    *state.seen_anonymous.entry(key).or_default() += 1;
-                }
-            }
+    fn accept_db_event(&mut self, event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
+        let seen = event
+            .identities
+            .iter()
+            .any(|id| self.seen_db_identities.contains(id));
+        self.seen_db_identities
+            .extend(event.identities.iter().cloned());
+        if seen {
+            return;
         }
 
         let sig: TokenSignature = [
@@ -1598,10 +1482,17 @@ mod tests {
 
         let mut state = live_state();
         let mut events = Vec::new();
-        state.seed(&[], &[db1.clone(), db2.clone()], &mut events);
+        state.seed(&[], std::slice::from_ref(&db1), &mut events);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].usage.input_tokens, 150);
-        // Touch db2 so its stamp changes; polling must NOT re-emit the seeded anonymous row.
+        // A backup appearing after startup and the original disappearing and
+        // returning must not replay a single turn.
+        events.clear();
+        state.poll_all(&[], std::slice::from_ref(&db2), &mut events);
+        state.poll_all(&[], &[], &mut events);
+        state.poll_all(&[], &[db1.clone(), db2.clone()], &mut events);
+        assert!(events.is_empty());
+        // Touch db2 so its stamp changes. Only the actual new turn is emitted.
         let conn = sqlite::open(&db2).unwrap();
         let extra_blob = metadata_blob(
             Some("gemini-4-neon"),

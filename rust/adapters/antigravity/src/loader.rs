@@ -16,7 +16,49 @@ use super::{
     paths::{conversation_db_paths, transcript_paths, transcript_session_id},
 };
 
-/// Loads Antigravity generation metadata from all discovered conversation databases.
+/// Copies of one database may appear under multiple roots or come back after
+/// a restart of the writer. Keep the highest multiplicity per session, not
+/// per path. Two indistinguishable rows inside one file are still two turns.
+type AnonymousRows = HashMap<(i64, [u64; 4]), usize>;
+
+#[derive(Default)]
+pub(super) struct AnonymousHistory(HashMap<String, AnonymousRows>);
+
+impl AnonymousHistory {
+    pub(super) fn filter_file(&mut self, events: &mut Vec<AntigravityUsageEvent>) {
+        let mut occurrences = AnonymousRows::new();
+        events.retain(|event| {
+            if !event.identities.is_empty() {
+                return true;
+            }
+            let key = (
+                event.timestamp.as_millis(),
+                [
+                    event.input_tokens,
+                    event.cache_creation_tokens,
+                    event.cache_read_tokens,
+                    event.total_output_tokens,
+                ],
+            );
+            let count = occurrences.entry(key).or_default();
+            *count += 1;
+            let high = self
+                .0
+                .entry(event.session_id.clone())
+                .or_default()
+                .entry(key)
+                .or_default();
+            if *count <= *high {
+                return false;
+            }
+            *high = *count;
+            true
+        });
+    }
+}
+
+/// Prefer the conversation database for each session. The CLI can write a
+/// transcript before it creates a database or records any usage there.
 pub fn load_entries(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<LoadedEntry>> {
     crate::progress::track_usage_load(
         crate::progress::UsageLoadAgent("Antigravity"),
@@ -29,8 +71,20 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
     let timezone = parse_tz(shared.timezone.as_deref());
     let database_paths = conversation_db_paths()?;
     let mut parsed_events = Vec::new();
+    let mut history = AnonymousHistory::default();
+    let mut db_sessions = HashSet::new();
     for database_path in database_paths {
-        parsed_events.extend(parse_sqlite_file(&database_path)?);
+        let mut rows = parse_sqlite_file(&database_path)?;
+        if let Some(first) = rows.first() {
+            db_sessions.insert(first.session_id.clone());
+        }
+        history.filter_file(&mut rows);
+        parsed_events.extend(rows);
+    }
+    for path in transcript_paths()? {
+        if !db_sessions.contains(&transcript_session_id(&path)) {
+            parsed_events.extend(parse_transcript_file(&path)?);
+        }
     }
     let mut events = deduplicate_events(parsed_events);
     events.sort_by_key(|event| event.timestamp);
@@ -58,16 +112,18 @@ pub fn load_statusline_entries(
     let mut parsed_events = Vec::new();
     let mut db_sessions = HashSet::new();
 
+    let mut history = AnonymousHistory::default();
     for database_path in conversation_db_paths()? {
         if !db_recently_modified(&database_path, cutoff) {
             continue;
         }
-        if let Ok(db_events) = parse_sqlite_file(&database_path)
+        if let Ok(mut db_events) = parse_sqlite_file(&database_path)
             && !db_events.is_empty()
         {
             if let Some(stem) = database_path.file_stem().and_then(|stem| stem.to_str()) {
                 db_sessions.insert(stem.to_string());
             }
+            history.filter_file(&mut db_events);
             parsed_events.extend(db_events);
         }
     }
@@ -133,10 +189,12 @@ pub fn load_session_entries(
     }
     let timezone = parse_tz(shared.timezone.as_deref());
     let mut parsed_events = Vec::new();
+    let mut history = AnonymousHistory::default();
     for database_path in conversation_db_paths()? {
         if database_path.file_stem().and_then(|stem| stem.to_str()) == Some(trimmed)
-            && let Ok(db_events) = parse_sqlite_file(&database_path)
+            && let Ok(mut db_events) = parse_sqlite_file(&database_path)
         {
+            history.filter_file(&mut db_events);
             parsed_events.extend(db_events);
         }
     }
@@ -365,6 +423,98 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].model.as_deref(), Some("gemini-2.5-pro"));
         assert_eq!(entries[0].data.message.usage.input_tokens, 4);
+    }
+
+    #[test]
+    fn falls_back_per_session_and_never_adds_a_transcript_to_its_database() {
+        let fixture = Fixture::new();
+        let row = r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":80,"output_tokens":17}"#;
+        for session in ["early", "empty", "settled"] {
+            fixture.write_file(
+                format!("brain/{session}/.system_generated/logs/transcript.jsonl"),
+                row,
+            );
+        }
+        create_database(&fixture.path("conversations/empty.db"), &[], &[], &[]);
+        let blob = metadata_blob(
+            Some("gemini-4-neon"),
+            Some(UsageFixture {
+                input_tokens: 200,
+                total_output_tokens: 35,
+                visible_output_tokens: 35,
+                response_id: Some("settled-message"),
+                ..UsageFixture::default()
+            }),
+            Some((1_796_698_800, 0)),
+            &[],
+        );
+        create_database(
+            &fixture.path("conversations/settled.db"),
+            &[(1, blob)],
+            &[],
+            &[],
+        );
+        let entries = load_from_fixture(&fixture, true);
+        assert_eq!(entries.len(), 3);
+        for entry in entries {
+            let u = entry.data.message.usage;
+            let expected = if entry.session_id.as_ref() == "settled" {
+                (200, 0, 35)
+            } else {
+                (100, 80, 17)
+            };
+            assert_eq!(
+                (u.input_tokens, u.cache_read_input_tokens, u.output_tokens),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn anonymous_turns_retain_multiplicity_across_mirrors() {
+        let fixture = Fixture::new();
+        let anon = r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":100,"output_tokens":17}"#;
+        let blob = metadata_blob(
+            Some("gemini-4-neon"),
+            Some(UsageFixture {
+                input_tokens: 100,
+                total_output_tokens: 17,
+                visible_output_tokens: 17,
+                ..UsageFixture::default()
+            }),
+            Some((1_796_698_800, 0)),
+            &[],
+        );
+        for name in ["one", "two"] {
+            fixture.write_file(
+                format!("{name}/brain/t/.system_generated/logs/transcript.jsonl"),
+                format!("{anon}\n{anon}\n"),
+            );
+            create_database(
+                &fixture.path(format!("{name}/conversations/d.db")),
+                &[(1, blob.clone()), (2, blob.clone())],
+                &[],
+                &[],
+            );
+        }
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(format!(
+                "{},{}",
+                fixture.path("one").display(),
+                fixture.path("two").display()
+            ))),
+        )]);
+        let entries = load_entries(&shared(true), &PricingMap::load_embedded()).unwrap();
+        for session in ["t", "d"] {
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|e| e.session_id.as_ref() == session)
+                    .count(),
+                2
+            );
+        }
     }
 
     #[test]
