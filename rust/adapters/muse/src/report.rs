@@ -1,4 +1,15 @@
-pub use turbotokens_adapter_common::period::{report_from_rows, summarize_entries};
+pub use turbotokens_adapter_common::period::report_from_rows;
+
+pub fn summarize_entries(
+    entries: &[crate::LoadedEntry],
+    kind: crate::cli::AgentReportKind,
+) -> crate::Result<Vec<crate::UsageSummary>> {
+    turbotokens_adapter_common::period::summarize_with_week_start(
+        entries,
+        kind,
+        crate::cli::WeekDay::Sunday,
+    )
+}
 
 #[cfg(test)]
 mod tests {

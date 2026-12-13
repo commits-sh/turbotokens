@@ -51,7 +51,7 @@ pub fn summarize_entries(
             Ok(summarize_summaries_by_bucket(
                 &daily,
                 BucketKind::Weekly,
-                WeekDay::Sunday,
+                WeekDay::Monday,
             ))
         }
     }
@@ -110,6 +110,9 @@ mod tests {
             usage_limit_reset_time: None,
             missing_pricing_model: None,
         };
+        let weekly =
+            summarize_entries(std::slice::from_ref(&entry), AgentReportKind::Weekly).unwrap();
+        assert_eq!(weekly[0].week.as_deref(), Some("2025-06-09"));
         let rows = summarize_entries(&[entry], AgentReportKind::Daily).unwrap();
         let report = report_from_rows(&rows, AgentReportKind::Daily);
 

@@ -1,6 +1,6 @@
 //! Costs reported by a service are separate from list-price estimates.
 //! Do not send requests to a pricing service to fill in an absent charge.
-use std::sync::Arc;
+use std::{io::IsTerminal, sync::Arc};
 
 use serde_json::json;
 use turbotokens_core::{
@@ -79,7 +79,11 @@ pub fn check_charges(
         } else {
             "records have"
         };
-        eprintln!("Partial cost for {source}. {missing} {subject} no recorded charge.");
+        let heading = format!("Partial cost for {source}.");
+        let detail = format!("{missing} {subject} no recorded charge.");
+        let narrow = std::io::stderr().is_terminal()
+            && heading.len() + 1 + detail.len() > turbotokens_core::terminal_width();
+        eprintln!("{heading}{}{detail}", if narrow { "\n" } else { " " });
     }
     Ok(missing)
 }
@@ -104,7 +108,7 @@ pub fn report(
                 "complete": missing == 0,
                 "unpricedRows": missing,
                 "zeroChargeRows": entries.iter().filter(|r| r.data.cost_usd == Some(0.0)).count(),
-                "recordedCostUsd": entries.iter().filter_map(|r| r.data.cost_usd).sum::<f64>(),
+                "recordedCostUsd": entries.iter().filter_map(|r| r.data.cost_usd).fold(0.0, |sum, cost| sum + cost),
             });
         }
         enrich(&entries, &mut value);

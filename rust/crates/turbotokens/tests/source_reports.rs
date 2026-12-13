@@ -96,6 +96,9 @@ fn direct_reports_keep_their_cli_contract_across_periods() {
                 report["totals"]["totalTokens"], total,
                 "{agent} {kind}: {text}"
             );
+            if kind == "weekly" {
+                assert_eq!(report["weekly"][0]["week"], "2026-12-07", "{agent}");
+            }
             match agent {
                 "openrouter" => {
                     assert_eq!(report["billing"]["recordedCostUsd"], 0.125);
@@ -174,4 +177,26 @@ fn sample_role_comparison_reproduces_the_documented_tradeoff() {
         assert_eq!(group["latencyMs"]["p95"], elapsed);
         assert_eq!(group["outputLimitReached"], limit);
     }
+}
+
+#[test]
+fn weekend_charges_stay_together_until_the_next_monday() {
+    let f = fixture();
+    let sample = include_str!("../../../../examples/fixtures/openrouter/2026-12-12.jsonl");
+    for (day, ch) in [("12", "a"), ("13", "b"), ("14", "c")] {
+        let mut receipt: Value = serde_json::from_str(sample.lines().next().unwrap()).unwrap();
+        receipt["timestamp"] = json!(format!("2026-12-{day}T12:00:00Z"));
+        receipt["generation"] = json!(ch.repeat(64));
+        let _ = f.write_file(
+            format!("receipts/2026-12-{day}.jsonl"),
+            format!("{receipt}\n"),
+        );
+    }
+    let value: Value = serde_json::from_str(&run(&f, &["openrouter", "weekly", "--json"])).unwrap();
+    let rows = value["weekly"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["week"], "2026-12-07");
+    assert_eq!(rows[0]["messageCount"], 2);
+    assert_eq!(rows[1]["week"], "2026-12-14");
+    assert_eq!(rows[1]["messageCount"], 1);
 }

@@ -38,12 +38,16 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
             shared.no_cost,
         );
     }
+    const TITLE: &str = "Muse Token Usage Report";
+    if turbotokens_adapter_common::period::try_print_narrow(TITLE, &rows, args.kind, &shared)? {
+        return Ok(());
+    }
     // Muse has not recorded a cache write so far; the column appears once it does.
     let table_options = UsageTableOptions {
         show_cache_creation: rows.iter().any(|row| row.cache_creation_tokens > 0),
     };
     print_usage_table_with_options(
-        "Muse Token Usage Report",
+        TITLE,
         turbotokens_core::first_column(args.kind),
         &rows,
         &shared,

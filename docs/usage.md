@@ -50,6 +50,8 @@ The default output path is `turbotokens.html`. Existing files are protected. `--
 
 ## Choose a local source
 
+Weekly reports for OpenRouter, Grok Bot, T3 Code and Hermes start on Monday, like the combined report. Muse and ZCode keep their Sunday start. In a source build, `--last 1` respects those boundaries. Use explicit dates when comparing reports with different weekly calendars.
+
 These additions require a [source build](../README.md#build-from-source). See [installation](installation.md) for the v1.3.0 release. Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
 
 | Command | Where usage comes from | When the count moves |

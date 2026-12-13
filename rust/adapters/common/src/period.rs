@@ -26,6 +26,16 @@ pub fn summarize_entries(
     entries: &[LoadedEntry],
     kind: AgentReportKind,
 ) -> Result<Vec<turbotokens_core::UsageSummary>> {
+    summarize_with_week_start(entries, kind, WeekDay::Monday)
+}
+
+/// The unified CLI and new sources use Monday. Muse has published Sunday
+/// buckets since before this helper was shared.
+pub fn summarize_with_week_start(
+    entries: &[LoadedEntry],
+    kind: AgentReportKind,
+    week_start: WeekDay,
+) -> Result<Vec<turbotokens_core::UsageSummary>> {
     match kind {
         AgentReportKind::Daily => summarize_by_key(
             entries,
@@ -37,7 +47,7 @@ pub fn summarize_entries(
             Ok(summarize_summaries_by_bucket(
                 &daily,
                 BucketKind::Monthly,
-                WeekDay::Sunday,
+                week_start,
             ))
         }
         AgentReportKind::Session => {
@@ -58,7 +68,7 @@ pub fn summarize_entries(
             Ok(summarize_summaries_by_bucket(
                 &daily,
                 BucketKind::Weekly,
-                WeekDay::Sunday,
+                week_start,
             ))
         }
     }
@@ -81,6 +91,26 @@ pub fn print_report(
     kind: AgentReportKind,
     shared: &turbotokens_core::cli::SharedArgs,
 ) -> Result<()> {
+    if try_print_narrow(title, rows, kind, shared)? {
+        return Ok(());
+    }
+    turbotokens_core::print_usage_table(
+        title,
+        turbotokens_core::first_column(kind),
+        rows,
+        shared,
+        false,
+        None,
+    )
+}
+
+/// Return false to keep the caller's normal formatting and table options.
+pub fn try_print_narrow(
+    title: &str,
+    rows: &[turbotokens_core::UsageSummary],
+    kind: AgentReportKind,
+    shared: &turbotokens_core::cli::SharedArgs,
+) -> Result<bool> {
     use std::io::{self, IsTerminal, Write};
     let width = turbotokens_core::terminal_width();
     let stdout = io::stdout();
@@ -91,14 +121,7 @@ pub fn print_report(
         62
     };
     if !stdout.is_terminal() || width >= minimum || rows.is_empty() {
-        return turbotokens_core::print_usage_table(
-            title,
-            turbotokens_core::first_column(kind),
-            rows,
-            shared,
-            false,
-            None,
-        );
+        return Ok(false);
     }
     let mut out = io::BufWriter::new(stdout.lock());
     narrow_report(&mut out, width, title, rows, shared)?;
@@ -106,7 +129,7 @@ pub fn print_report(
     if !shared.no_cost {
         turbotokens_core::print_missing_pricing_warnings(rows, shared.offline);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn narrow_report(
