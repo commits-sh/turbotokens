@@ -374,6 +374,7 @@ pub(crate) fn run_live(args: LiveArgs) -> Result<()> {
         LiveAgent::GrokBot => crate::adapter::grokbot::run_live(&args),
         LiveAgent::OpenRouter => crate::adapter::openrouter::run_live(&args),
         LiveAgent::Muse => crate::adapter::muse::run_live(&args),
+        LiveAgent::Hermes => crate::adapter::hermes::run_live(&args),
         LiveAgent::Gemini => crate::adapter::gemini::run_live(&args),
     }
 }

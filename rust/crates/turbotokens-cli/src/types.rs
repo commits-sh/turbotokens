@@ -138,6 +138,7 @@ pub enum LiveAgent {
     GrokBot,
     OpenRouter,
     Muse,
+    Hermes,
     Gemini,
 }
 

@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -121,6 +122,8 @@ struct Snapshot<R> {
     files: Vec<SourceFile>,
     rows: HashMap<String, (LiveEvent, Clock)>,
     high: HashMap<String, TokenTotals>,
+    session_high: HashMap<Arc<str>, TokenTotals>,
+    started: i64,
     counter_deltas: Vec<LiveEvent>,
     time_labels: Vec<Option<&'static str>>,
     book: LiveBook,
@@ -155,6 +158,8 @@ impl<R: Reader> Snapshot<R> {
             files: Vec::new(),
             rows: HashMap::new(),
             high: HashMap::new(),
+            session_high: HashMap::new(),
+            started: utc_now().as_millis(),
             counter_deltas: Vec::new(),
             time_labels: Vec::new(),
             burn: Burn::default(),
@@ -175,6 +180,7 @@ impl<R: Reader> Snapshot<R> {
         let data = self.reader.rows(&files, &self.shared, &self.pricing)?;
         let mut rows = HashMap::with_capacity(data.len());
         let mut ordered = Vec::with_capacity(data.len());
+        let mut growth_limit = HashMap::<Arc<str>, TokenTotals>::new();
         for Sample { entry, clock } in data {
             let mut usage = entry.data.message.usage;
             usage.output_tokens = usage.output_tokens.saturating_add(entry.extra_total_tokens);
@@ -191,6 +197,12 @@ impl<R: Reader> Snapshot<R> {
             let key = entry.data.message.id.ok_or_else(|| {
                 turbotokens_core::cli_error("Missing local usage record identifier.")
             })?;
+            if matches!(clock, Clock::Counter(_)) {
+                growth_limit
+                    .entry(event.session_id.clone())
+                    .or_default()
+                    .add(event.usage, event.cost);
+            }
             ordered.push(key.clone());
             if rows.insert(key, (event, clock)).is_some() {
                 return Err(turbotokens_core::cli_error(
@@ -202,11 +214,31 @@ impl<R: Reader> Snapshot<R> {
         if !seed && !rollover && self.rows == rows {
             return Ok(());
         }
+        // Historical counters can move from a residual to the proper model
+        // after a transaction or schema upgrade. Never report that reallocation
+        // as a new inference. Cap all models together at net session growth.
+        let mut imported = std::collections::HashSet::new();
+        for (id, total) in growth_limit.iter_mut() {
+            if !self.session_high.contains_key(id) {
+                imported.insert(id.clone());
+            }
+            let high = self.session_high.entry(id.clone()).or_default();
+            diff(&mut total.input_tokens, &mut high.input_tokens);
+            diff(&mut total.output_tokens, &mut high.output_tokens);
+            diff(&mut total.cache_read_tokens, &mut high.cache_read_tokens);
+            diff(
+                &mut total.cache_creation_tokens,
+                &mut high.cache_creation_tokens,
+            );
+            let cost = total.cost;
+            total.cost = (cost - high.cost).max(0.0);
+            high.cost = high.cost.max(cost);
+        }
         self.book.today = today;
         self.book.reset();
         let now = utc_now().as_millis();
         self.counter_deltas
-            .retain(|e| e.timestamp_ms > now - 300_000);
+            .retain(|e| e.timestamp_ms > now - 300_000 && growth_limit.contains_key(&e.session_id));
         for key in &ordered {
             let (row, clock) = &rows[key];
             self.book.add_with_time(row, *clock == Clock::Turn);
@@ -220,8 +252,15 @@ impl<R: Reader> Snapshot<R> {
                 Clock::FileDay => label = Some("fileDay"),
                 Clock::DateOnly => label = Some("date"),
                 Clock::Counter(last_seen) => {
+                    cap(&mut delta, growth_limit.get_mut(&row.session_id).unwrap());
                     label = Some("sessionStart");
-                    if !seed && let Some(t) = last_seen {
+                    let existing =
+                        !imported.contains(&row.session_id) || row.timestamp_ms >= self.started;
+                    if !seed
+                        && existing
+                        && let Some(t) = last_seen
+                        && *t >= row.timestamp_ms
+                    {
                         delta.timestamp_ms = *t;
                         label = Some("lastSeen");
                         timed = true;
@@ -285,11 +324,6 @@ impl<R: Reader> Feed for Snapshot<R> {
 /// Use bucket-by-bucket high water marks for cumulative counters. Restoring a
 /// deleted file, copying it or writing an older export cannot create a burst.
 fn growth(delta: &mut LiveEvent, high: &mut TokenTotals) {
-    fn diff(value: &mut u64, high: &mut u64) {
-        let n = *value;
-        *value = n.saturating_sub(*high);
-        *high = (*high).max(n);
-    }
     let u = &mut delta.usage;
     diff(&mut u.input_tokens, &mut high.input_tokens);
     diff(&mut u.output_tokens, &mut high.output_tokens);
@@ -301,4 +335,30 @@ fn growth(delta: &mut LiveEvent, high: &mut TokenTotals) {
     let cost = delta.cost;
     delta.cost = (cost - high.cost).max(0.);
     high.cost = high.cost.max(cost);
+}
+
+fn diff(value: &mut u64, high: &mut u64) {
+    let n = *value;
+    *value = n.saturating_sub(*high);
+    *high = (*high).max(n);
+}
+
+fn cap(delta: &mut LiveEvent, budget: &mut TokenTotals) {
+    fn take(n: &mut u64, left: &mut u64) {
+        *n = (*n).min(*left);
+        *left -= *n;
+    }
+    let u = &mut delta.usage;
+    take(&mut u.input_tokens, &mut budget.input_tokens);
+    take(&mut u.output_tokens, &mut budget.output_tokens);
+    take(
+        &mut u.cache_read_input_tokens,
+        &mut budget.cache_read_tokens,
+    );
+    take(
+        &mut u.cache_creation_input_tokens,
+        &mut budget.cache_creation_tokens,
+    );
+    delta.cost = delta.cost.min(budget.cost);
+    budget.cost -= delta.cost;
 }

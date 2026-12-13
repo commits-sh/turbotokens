@@ -12,7 +12,7 @@ Examples:
   node examples/live.mjs --web claude codex
   node examples/live.mjs --once --json claude buildbox:codex
 
-Agents: claude, codex, gemini, grok, grokbot, openrouter, muse, antigravity
+Agents: claude, codex, gemini, grok, grokbot, openrouter, muse, hermes, antigravity
 Hosts must be SSH aliases with known host keys and non-interactive authentication.
 All clocks must agree. Use a single name per machine and separate histories.`;
 const FRESH_MS = 90_000;
@@ -26,7 +26,7 @@ export function parseSources(args) {
   if (!args.length) throw Error(USAGE);
   const seen = new Set();
   return args.map(arg => {
-    const match = /^(?:([A-Za-z0-9][A-Za-z0-9._-]*):)?(claude|codex|gemini|grok|grokbot|openrouter|muse|antigravity)$/.exec(arg);
+    const match = /^(?:([A-Za-z0-9][A-Za-z0-9._-]*):)?(claude|codex|gemini|grok|grokbot|openrouter|muse|hermes|antigravity)$/.exec(arg);
     if (!match) throw Error("Expected AGENT or HOST:AGENT. Use --help to see supported names.");
     const [,host,agent] = match;
     if (host && /^(?:local(?:host)?\.?$|127(?:\.|$))/i.test(host))

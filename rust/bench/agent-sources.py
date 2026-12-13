@@ -161,6 +161,49 @@ def muse(p):
     print("muse: partial writes, backups and file-dated records checked")
 
 
+def hermes(p):
+    import sqlite3
+    import time
+    from contextlib import closing
+    with closing(sqlite3.connect(p.hermes / "state.db")) as conn:
+        conn.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE sessions (id TEXT PRIMARY KEY,model TEXT,billing_provider TEXT,started_at REAL,
+                message_count INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER,reasoning_tokens INTEGER,estimated_cost_usd REAL,actual_cost_usd REAL);
+            CREATE TABLE session_model_usage (session_id TEXT,model TEXT,billing_provider TEXT,
+                input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_write_tokens INTEGER,
+                reasoning_tokens INTEGER,estimated_cost_usd REAL,actual_cost_usd REAL,last_seen REAL,cost_status TEXT);
+        """)
+        now = time.time() - 3
+        conn.execute("INSERT INTO sessions VALUES ('private-s','lab/a','openrouter',?,2,100,30,20,10,15,0.30,NULL)", (now,))
+        conn.execute("INSERT INTO session_model_usage VALUES ('private-s','lab/b','openrouter',50,20,10,5,10,0.2,0,?,'estimated')", (now,))
+        conn.commit()
+        v = p.report("hermes", "daily")
+        assert v["totals"]["totalTokens"] == 160 and abs(v["totals"]["totalCost"] - .3) < 1e-9, v
+        assert sorted(v["daily"][0]["modelsUsed"]) == ["lab/a", "lab/b"]
+        assert v["daily"][0]["messageCount"] == 2, v
+        with p.stream("hermes") as stream:
+            verify(stream.next(), 160, 0, 0)
+            # Attribute the remaining 75 tokens to a third model. No consumption.
+            conn.execute("INSERT INTO session_model_usage VALUES ('private-s','lab/c','openrouter',50,10,10,5,5,.1,0,?,'estimated')", (now,))
+            conn.commit()
+            verify(stream.next(), 160, 0, 0)
+            # Seventeen more tokens in both views of the session. Count exactly once.
+            conn.execute("UPDATE sessions SET output_tokens=47, reasoning_tokens=22, estimated_cost_usd=.33")
+            conn.execute("UPDATE session_model_usage SET output_tokens=37,reasoning_tokens=17,estimated_cost_usd=.23,last_seen=? WHERE model='lab/b'", (time.time(),))
+            conn.commit()
+            updated = stream.next()
+            verify(updated, 177, 17, 17)
+            assert abs(updated["cost"] - .33) < 1e-9, updated
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            quiet(stream)
+        assert p.report("hermes", "daily")["totals"]["totalTokens"] == 177
+        with p.stream("hermes") as stream:
+            verify(stream.next(), 177, 0, 0)
+    print("hermes: session residual, model reallocation, reasoning, WAL updates and restart checked")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--turbotokens", type=Path, required=True)
@@ -170,3 +213,4 @@ if __name__ == "__main__":
         routers(probe)
         bots(probe)
         muse(probe)
+        hermes(probe)
