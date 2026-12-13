@@ -3,6 +3,8 @@
 //! metrics endpoint. Each agent adapter owns its log parsing and feeds this
 //! module plain [`LiveEvent`]s.
 
+mod insights;
+
 use std::{
     collections::VecDeque,
     io::{self, IsTerminal, Write},
@@ -143,6 +145,7 @@ pub struct LiveBook {
     pub model_totals: FxHashMap<String, TokenTotals>,
     pub sessions: FxHashMap<(Arc<str>, Arc<str>), SessionStats>,
     pub recent: VecDeque<LiveEvent>,
+    insights: Option<insights::Window>,
 }
 
 impl LiveBook {
@@ -153,7 +156,23 @@ impl LiveBook {
         }
     }
 
+    pub fn enable_insights(&mut self) {
+        self.insights = Some(insights::Window::default());
+    }
+
+    pub fn reset(&mut self) {
+        let old_revision = self.insights.as_ref().map(|w| w.revision);
+        *self = Self::new(std::mem::take(&mut self.today));
+        if let Some(old) = old_revision {
+            let window = self.insights.get_or_insert_default();
+            window.revision = old.wrapping_add(1);
+        }
+    }
+
     pub fn add_contribution(&mut self, event: &LiveEvent) {
+        if let Some(window) = self.insights.as_mut() {
+            window.add(event);
+        }
         if event.date == self.today {
             self.today_totals.add(event.usage, event.cost);
             if let Some(model) = &event.model {
@@ -178,6 +197,9 @@ impl LiveBook {
     }
 
     pub fn subtract_contribution(&mut self, event: &LiveEvent) {
+        if let Some(window) = self.insights.as_mut() {
+            window.subtract(event);
+        }
         if event.date == self.today {
             self.today_totals.subtract(event.usage, event.cost);
             if let Some(model) = &event.model
@@ -207,7 +229,8 @@ impl LiveBook {
         self.sessions
             .values()
             .filter(|session| {
-                now.saturating_sub(session.last_activity_ms) < ACTIVITY_WINDOW.as_millis() as i64
+                (0..ACTIVITY_WINDOW.as_millis() as i64)
+                    .contains(&now.saturating_sub(session.last_activity_ms))
             })
             .count() as u64
     }
@@ -237,7 +260,15 @@ pub struct Burn {
 }
 
 impl Burn {
-    pub fn push(&mut self, tokens: u64) {
+    /// Late file sync or clock skew must not look like new inference. This
+    /// guard affects the arrival rate only, never the accounting totals.
+    pub fn record(&mut self, timestamp_ms: i64, tokens: u64) {
+        if (0..=90_000).contains(&utc_now().as_millis().saturating_sub(timestamp_ms)) {
+            self.push(tokens);
+        }
+    }
+
+    fn push(&mut self, tokens: u64) {
         if tokens > 0 {
             self.window.push_back((Instant::now(), tokens));
         }
@@ -400,7 +431,7 @@ pub fn write_json_line(out: &mut impl Write, value: &serde_json::Value) -> io::R
 pub struct TotalsStream {
     agent: &'static str,
     no_cost: bool,
-    last: Option<(Instant, String, TokenTotals)>,
+    last: Option<(Instant, String, TokenTotals, u64)>,
 }
 
 const TOTALS_HEARTBEAT: Duration = Duration::from_secs(15);
@@ -421,18 +452,21 @@ impl TotalsStream {
         burn: &mut Burn,
     ) -> io::Result<()> {
         let totals = &book.today_totals;
-        if let Some((sent, date, previous)) = &self.last
+        let revision = book.insights.as_ref().map_or(0, |w| w.revision);
+        if let Some((sent, date, previous, last_revision)) = &self.last
+            && *last_revision == revision
             && date == &book.today
             && previous == totals
             && sent.elapsed() < TOTALS_HEARTBEAT
         {
             return Ok(());
         }
+        let now = utc_now();
         let mut value = json!({
             "type": "totals",
             "agent": self.agent,
             "date": book.today,
-            "observedAt": format_rfc3339_millis(utc_now()),
+            "observedAt": format_rfc3339_millis(now),
             "inputTokens": totals.input_tokens,
             "outputTokens": totals.output_tokens,
             "cacheCreationTokens": totals.cache_creation_tokens,
@@ -446,8 +480,11 @@ impl TotalsStream {
                 value["zeroCostTokens"] = json!(totals.zero_cost_tokens);
             }
         }
+        if let Some(window) = &book.insights {
+            value["insights"] = window.report(book, now.as_millis(), self.no_cost);
+        }
         write_json_line(out, &value)?;
-        self.last = Some((Instant::now(), book.today.clone(), totals.clone()));
+        self.last = Some((Instant::now(), book.today.clone(), totals.clone(), revision));
         Ok(())
     }
 }
@@ -977,7 +1014,7 @@ mod tests {
         );
     }
 
-    fn event_with_control_labels() -> LiveEvent {
+    pub(super) fn event_with_control_labels() -> LiveEvent {
         LiveEvent {
             timestamp_ms: 1_785_175_200_000,
             date: "2026-07-27".to_string(),
@@ -1369,6 +1406,17 @@ mod tests {
         assert_eq!(format_rate(1_000.0), "1.0k");
         assert_eq!(format_rate(18_400.0), "18.4k");
         assert_eq!(format_rate(2_300_000.0), "2.3M");
+    }
+
+    #[test]
+    fn late_backfill_and_future_data_cannot_spike_the_current_rate() {
+        let now = utc_now().as_millis();
+        let mut burn = Burn::default();
+        burn.record(now - 91_000, 7000);
+        burn.record(now + 600_000, 8000);
+        assert_eq!(burn.rate(), 0.0);
+        burn.record(now, 300);
+        assert_eq!(burn.rate(), 300.0);
     }
 
     #[test]

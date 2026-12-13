@@ -430,7 +430,7 @@ mod tests {
         let fixture = Fixture::new();
         let row = r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":80,"output_tokens":17}"#;
         for session in ["early", "empty", "settled"] {
-            fixture.write_file(
+            let _ = fixture.write_file(
                 format!("brain/{session}/.system_generated/logs/transcript.jsonl"),
                 row,
             );
@@ -486,7 +486,7 @@ mod tests {
             &[],
         );
         for name in ["one", "two"] {
-            fixture.write_file(
+            let _ = fixture.write_file(
                 format!("{name}/brain/t/.system_generated/logs/transcript.jsonl"),
                 format!("{anon}\n{anon}\n"),
             );

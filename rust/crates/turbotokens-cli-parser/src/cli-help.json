@@ -147,6 +147,10 @@
 			"description": "Stream today's totals and tokens/min as NDJSON, without history or session identifiers"
 		},
 		{
+			"flags": "--insights",
+			"description": "Include model names, cache shares and 60s/300s activity windows (implies --totals)"
+		},
+		{
 			"flags": "--no-cost",
 			"description": "Omit the cost field from --totals"
 		},
