@@ -4,7 +4,6 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
     thread,
     time::{Duration, SystemTime},
 };
@@ -18,18 +17,17 @@ use turbotokens_adapter_common::live::{
 };
 
 use crate::{
-    PricingMap, Result, TimestampMs, TokenUsageRaw,
+    PricingMap, Result, TimestampMs,
     cli::{CostMode, LiveArgs, SharedArgs},
     format_date_tz, json_float, log_level, parse_tz, utc_now,
 };
 
 use super::{
-    loader::{AnonymousHistory, deduplicate_events},
+    loader::{AnonymousHistory, EventIndex, deduplicate_events},
     parser::{
-        AntigravityUsageEvent, DEFAULT_MODEL, DbModelResolver, TranscriptUsageLine,
-        calculate_antigravity_cost, event_to_loaded, file_modified_timestamp,
-        infer_provider_for_model, is_unresolved_model_name, parse_sqlite_file,
-        parse_transcript_line,
+        AntigravityUsageEvent, DEFAULT_MODEL, DbModelResolver, TranscriptKeys, event_to_loaded,
+        file_modified_timestamp, is_unresolved_model_name, parse_sqlite_file,
+        parse_transcript_line, transcript_event,
     },
     paths::{
         conversation_db_paths, data_dirs, sibling_db_path_for_transcript, transcript_paths,
@@ -299,12 +297,6 @@ impl FileIdentity {
     }
 }
 
-#[derive(Default)]
-struct SessionTranscriptDedup {
-    seen_step_keys: HashSet<String>,
-    seen_anonymous: HashMap<(i64, TokenSignature), usize>,
-}
-
 struct TranscriptFileState {
     cursor: ByteCursor,
     identity: Option<FileIdentity>,
@@ -315,7 +307,7 @@ struct TranscriptFileState {
     db_resolver_stamp: Option<DbStamp>,
     /// Multiplicity of each anonymous `(timestamp_ms, signature)` key read from
     /// this file since byte 0 (reset on truncation or atomic replacement).
-    file_anonymous: HashMap<(i64, TokenSignature), usize>,
+    file_anonymous: HashMap<String, usize>,
 }
 
 impl TranscriptFileState {
@@ -386,18 +378,17 @@ struct AntigravityLiveState {
     transcript_cursors: HashMap<PathBuf, TranscriptFileState>,
     /// Per-session transcript deduplication state shared across all discovered
     /// Antigravity roots (for example active + `.gemini/antigravity-backup`).
-    session_dedup: HashMap<String, SessionTranscriptDedup>,
+    transcript_keys: TranscriptKeys,
     /// Sessions that have emitted token-bearing events from `transcript.jsonl`.
     /// Their sibling SQLite `.db` files are skipped to prevent double-counting.
     transcript_sessions: HashSet<String>,
     db_states: HashMap<PathBuf, DbStamp>,
     db_history: AnonymousHistory,
-    seen_db_identities: HashSet<String>,
+    index: EventIndex,
     /// Counts of `[input, cache_create, cache_read, total_output]` emitted from
     /// `.db` files per session so a transcript flushing later never duplicates
     /// an already-emitted DB turn.
     db_emitted_signatures: HashMap<String, HashMap<TokenSignature, usize>>,
-    accepted: Vec<LiveEvent>,
     book: LiveBook,
     burn: Burn,
     alert_state: AlertState,
@@ -419,13 +410,12 @@ impl AntigravityLiveState {
             mode: shared.mode,
             pricing,
             transcript_cursors: HashMap::new(),
-            session_dedup: HashMap::new(),
+            transcript_keys: TranscriptKeys::default(),
             transcript_sessions: HashSet::new(),
             db_states: HashMap::new(),
             db_history: AnonymousHistory::default(),
-            seen_db_identities: HashSet::new(),
+            index: EventIndex::default(),
             db_emitted_signatures: HashMap::new(),
-            accepted: Vec::new(),
             book: LiveBook::new(today),
             burn: Burn::default(),
             alert_state: AlertState::new(thresholds),
@@ -529,53 +519,40 @@ impl AntigravityLiveState {
     }
 
     fn feed_transcript_bytes(&mut self, path: &Path, bytes: &[u8], events: &mut Vec<LiveEvent>) {
-        let mut parsed_lines: Vec<(String, String, TranscriptUsageLine)> = Vec::new();
-        {
-            let file = self
-                .transcript_cursors
-                .entry(path.to_path_buf())
-                .or_insert_with(|| TranscriptFileState::new(path));
-            let dedup = self
-                .session_dedup
-                .entry(file.session_id.clone())
-                .or_default();
-            let fallback_timestamp = file.fallback_timestamp;
-            let mut raw_lines = Vec::new();
-            file.cursor.feed(bytes, |line| {
-                if let Some(parsed) = parse_transcript_line(line, fallback_timestamp) {
-                    raw_lines.push(parsed);
-                }
-            });
-            for usage in raw_lines {
-                let sig: TokenSignature = [
-                    usage.input_tokens,
-                    usage.cache_creation_tokens,
-                    usage.cache_read_tokens,
-                    usage.output_tokens,
-                ];
-                let is_duplicate = if let Some(key) = transcript_dedup_key(&usage) {
-                    !dedup.seen_step_keys.insert(key)
-                } else {
-                    let anon_key = (usage.timestamp.as_millis(), sig);
-                    let file_count = file.file_anonymous.entry(anon_key).or_default();
-                    *file_count += 1;
-                    let session_seen = dedup.seen_anonymous.entry(anon_key).or_default();
-                    if *file_count <= *session_seen {
-                        true
-                    } else {
-                        *session_seen = *file_count;
-                        false
-                    }
-                };
-                if is_duplicate {
-                    continue;
-                }
-                let model = file.resolve_model(path, usage.model.as_deref());
-                parsed_lines.push((file.session_id.clone(), model, usage));
+        let file = self
+            .transcript_cursors
+            .entry(path.to_path_buf())
+            .or_insert_with(|| TranscriptFileState::new(path));
+        let fallback_timestamp = file.fallback_timestamp;
+        let mut raw_lines = Vec::new();
+        file.cursor.feed(bytes, |line| {
+            if let Some(parsed) = parse_transcript_line(line, fallback_timestamp) {
+                raw_lines.push(parsed);
             }
+        });
+        let mut parsed = Vec::new();
+        for usage in raw_lines {
+            let model = file.resolve_model(path, usage.model.as_deref());
+            parsed.push(transcript_event(
+                &file.session_id,
+                model,
+                usage,
+                &mut self.transcript_keys,
+                &mut file.file_anonymous,
+            ));
         }
-        for (session_id, model, usage_line) in parsed_lines {
-            self.accept_transcript_event(session_id, model, usage_line, events);
+        for event in parsed {
+            self.transcript_sessions.insert(event.session_id.clone());
+            let sig = [
+                event.input_tokens,
+                event.cache_creation_tokens,
+                event.cache_read_tokens,
+                event.total_output_tokens,
+            ];
+            let matched = self.consume_db_emitted_signature(&event.session_id, &sig);
+            if !matched || self.index.contains(&event) {
+                self.record_event(event, events);
+            }
         }
     }
 
@@ -598,68 +575,6 @@ impl AntigravityLiveState {
             self.db_emitted_signatures.remove(session_id);
         }
         matched
-    }
-
-    fn accept_transcript_event(
-        &mut self,
-        session_id: String,
-        model: String,
-        line: TranscriptUsageLine,
-        events: &mut Vec<LiveEvent>,
-    ) {
-        self.transcript_sessions.insert(session_id.clone());
-        let sig: TokenSignature = [
-            line.input_tokens,
-            line.cache_creation_tokens,
-            line.cache_read_tokens,
-            line.output_tokens,
-        ];
-        if let Some(id) = line.message_id.as_deref() {
-            let response_key = format!("response:{id}");
-            let provider_key = format!("provider:{id}");
-            let message_key = format!("message:{id}");
-            if self.seen_db_identities.contains(&response_key)
-                || self.seen_db_identities.contains(&provider_key)
-                || self.seen_db_identities.contains(&message_key)
-            {
-                let _ = self.consume_db_emitted_signature(&session_id, &sig);
-                return;
-            }
-            self.seen_db_identities.insert(response_key);
-            self.seen_db_identities.insert(provider_key);
-            self.seen_db_identities.insert(message_key);
-        }
-        if self.consume_db_emitted_signature(&session_id, &sig) {
-            return;
-        }
-        let usage = TokenUsageRaw {
-            input_tokens: line.input_tokens,
-            output_tokens: line.output_tokens,
-            cache_creation_input_tokens: line.cache_creation_tokens,
-            cache_read_input_tokens: line.cache_read_tokens,
-            speed: None,
-            cache_creation: None,
-        };
-        let provider = infer_provider_for_model(&model);
-        let cost = calculate_antigravity_cost(
-            &model,
-            provider,
-            usage,
-            self.mode,
-            &self.pricing,
-            line.timestamp,
-        );
-        let live_event = LiveEvent {
-            timestamp_ms: line.timestamp.as_millis(),
-            date: format_date_tz(line.timestamp, self.tz.as_ref()),
-            project: Arc::from("antigravity"),
-            session_id: Arc::from(session_id),
-            model: Some(model),
-            usage,
-            cost,
-            agent: "antigravity",
-        };
-        self.record_live_event(live_event, events);
     }
 
     fn poll_db_file(&mut self, db_path: &Path, events: &mut Vec<LiveEvent>) {
@@ -686,37 +601,30 @@ impl AntigravityLiveState {
     }
 
     fn accept_db_event(&mut self, event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
-        let seen = event
-            .identities
-            .iter()
-            .any(|id| self.seen_db_identities.contains(id));
-        self.seen_db_identities
-            .extend(event.identities.iter().cloned());
-        if seen {
-            return;
+        if !self.index.contains(&event) {
+            let sig = [
+                event.input_tokens,
+                event.cache_creation_tokens,
+                event.cache_read_tokens,
+                event.total_output_tokens,
+            ];
+            *self
+                .db_emitted_signatures
+                .entry(event.session_id.clone())
+                .or_default()
+                .entry(sig)
+                .or_default() += 1;
         }
+        self.record_event(event, events);
+    }
 
-        let sig: TokenSignature = [
-            event.input_tokens,
-            event.cache_creation_tokens,
-            event.cache_read_tokens,
-            event.total_output_tokens,
-        ];
-        *self
-            .db_emitted_signatures
-            .entry(event.session_id.clone())
-            .or_default()
-            .entry(sig)
-            .or_default() += 1;
-
+    fn to_live(&self, event: AntigravityUsageEvent) -> LiveEvent {
         let loaded = event_to_loaded(event, self.tz.as_ref(), self.mode, &self.pricing);
         let mut usage = loaded.data.message.usage;
-        // Fold reasoning tokens into output_tokens so live totalTokens and burn
-        // match transcript lines and report totals.
         usage.output_tokens = usage
             .output_tokens
             .saturating_add(loaded.extra_total_tokens);
-        let live_event = LiveEvent {
+        LiveEvent {
             timestamp_ms: loaded.timestamp.as_millis(),
             date: loaded.date,
             project: loaded.project,
@@ -725,21 +633,53 @@ impl AntigravityLiveState {
             usage,
             cost: loaded.cost,
             agent: "antigravity",
-        };
-        self.record_live_event(live_event, events);
+        }
     }
 
-    fn record_live_event(&mut self, live_event: LiveEvent, events: &mut Vec<LiveEvent>) {
-        self.book.add_contribution(&live_event);
-        if self.live {
-            self.burn
-                .record(live_event.timestamp_ms, live_event.total_tokens());
+    fn record_event(&mut self, event: AntigravityUsageEvent, events: &mut Vec<LiveEvent>) {
+        let mut previous = Vec::new();
+        let Some(winner) = self.index.insert(event, &mut previous).cloned() else {
+            return;
+        };
+        let timed = winner.timestamp_rank != 0;
+        let row = self.to_live(winner);
+        let mut delta = row.clone();
+        let merged = previous.len() > 1;
+        for old in previous {
+            let was_timed = old.timestamp_rank != 0;
+            let old = self.to_live(old);
+            self.book.subtract_with_time(&old, was_timed);
+            delta.usage.input_tokens = delta
+                .usage
+                .input_tokens
+                .saturating_sub(old.usage.input_tokens);
+            delta.usage.output_tokens = delta
+                .usage
+                .output_tokens
+                .saturating_sub(old.usage.output_tokens);
+            delta.usage.cache_creation_input_tokens = delta
+                .usage
+                .cache_creation_input_tokens
+                .saturating_sub(old.usage.cache_creation_token_count());
+            delta.usage.cache_read_input_tokens = delta
+                .usage
+                .cache_read_input_tokens
+                .saturating_sub(old.usage.cache_read_input_tokens);
+            delta.cost = (delta.cost - old.cost).max(0.0);
         }
-        self.book.push_recent(live_event.clone());
-        if live_event.date >= self.book.today {
-            self.accepted.push(live_event.clone());
+        self.book.add_with_time(&row, timed);
+        // A bridge between earlier rows can retract usage. Such a correction
+        // is visible through replacement totals and cannot be an unsigned delta.
+        if merged || delta.total_tokens() == 0 {
+            return;
         }
-        events.push(live_event);
+        if self.live && timed {
+            self.burn.record(delta.timestamp_ms, delta.total_tokens());
+        }
+        if timed {
+            self.book.push_recent(delta.clone());
+        }
+        events.push(delta);
     }
 
     fn files_watched(&self) -> usize {
@@ -805,13 +745,13 @@ impl AntigravityLiveState {
         if today == self.book.today {
             return;
         }
-        self.accepted.retain(|event| event.date >= today);
         let mut today_totals = TokenTotals::default();
         let mut model_totals = crate::fast::FxHashMap::<String, TokenTotals>::default();
-        for event in &self.accepted {
-            if event.date != today {
+        for raw in self.index.events() {
+            if format_date_tz(raw.timestamp, self.tz.as_ref()) != today {
                 continue;
             }
+            let event = self.to_live(raw.clone());
             today_totals.add(event.usage, event.cost);
             if let Some(model) = &event.model {
                 model_totals
@@ -846,22 +786,6 @@ fn db_session_id(path: &Path) -> String {
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown")
         .to_string()
-}
-
-fn transcript_dedup_key(usage: &TranscriptUsageLine) -> Option<String> {
-    if let Some(id) = usage.message_id.as_deref() {
-        return Some(format!("id:{id}"));
-    }
-    usage.step_index.map(|step| {
-        format!(
-            "step:{step}:{}:{}:{}:{}:{}",
-            usage.kind,
-            usage.input_tokens,
-            usage.cache_creation_tokens,
-            usage.cache_read_tokens,
-            usage.output_tokens
-        )
-    })
 }
 
 #[cfg(test)]
@@ -914,6 +838,64 @@ mod tests {
         format!(
             r#"{{"step_index":{step},"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"{ts}","input_tokens":{input},"cache_read_tokens":{cache_read},"cache_write_tokens":{cache_write},"output_tokens":{output}}}"#
         )
+    }
+
+    #[test]
+    fn growing_response_with_an_enriched_mirror_only_emits_growth() {
+        let path = Path::new("/synthetic/brain/s/.system_generated/logs/transcript.jsonl");
+        let row = |id: Option<&str>, out: u64| {
+            format!(
+                "{}\n",
+                json!({
+                    "type":"PLANNER_RESPONSE", "step_index":1, "response_id":id,
+                    "created_at":"2026-12-08T03:00:00Z", "model":"gemini-4-neon",
+                    "input_tokens":100, "output_tokens":out
+                })
+            )
+        };
+        for first in [None, Some("one")] {
+            let mut state = live_state();
+            let mut events = Vec::new();
+            for (id, out) in [
+                (first, 20),
+                (Some("one"), 20),
+                (None, 20),
+                (Some("one"), 50),
+                (Some("one"), 20),
+                (Some("two"), 20),
+            ] {
+                state.feed_transcript_bytes(path, row(id, out).as_bytes(), &mut events);
+            }
+            assert_eq!(
+                events
+                    .iter()
+                    .map(LiveEvent::total_tokens)
+                    .collect::<Vec<_>>(),
+                [120, 30, 120]
+            );
+            assert_eq!(state.book.today_totals.total(), 270);
+            assert_eq!(state.book.model_totals["gemini-4-neon"].total(), 270);
+        }
+    }
+
+    #[test]
+    fn undated_copy_gets_a_report_day_but_cannot_create_live_activity() {
+        let fixture = Fixture::new();
+        let row = r#"{"type":"PLANNER_RESPONSE","input_tokens":100,"output_tokens":20}"#;
+        let mut state = live_state();
+        state.live = true;
+        let mut events = Vec::new();
+        for root in ["a", "b"] {
+            let path = fixture.write_file(
+                format!("{root}/brain/anon/.system_generated/logs/transcript.jsonl"),
+                format!("{row}\n"),
+            );
+            state.feed_transcript_bytes(&path, format!("{row}\n").as_bytes(), &mut events);
+        }
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].total_tokens(), 120);
+        assert_eq!(state.book.sessions_active(), 0);
+        assert_eq!(state.burn.rate(), 0.0);
     }
 
     #[test]
@@ -1524,11 +1506,23 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].usage.input_tokens, 250);
 
-        // Verify seen_db_identities also suppresses a transcript line with matching message_id
-        // even if its token counts differ slightly from the DB row.
-        state
-            .seen_db_identities
-            .insert("response:shared-resp-99".to_string());
+        // A transcript from a renamed copy must not add an already
+        // counted database response, even if the copy is incomplete.
+        let same = metadata_blob(
+            Some("gemini-4-neon"),
+            Some(UsageFixture {
+                response_id: Some("shared-resp-99"),
+                input_tokens: 12,
+                total_output_tokens: 6,
+                visible_output_tokens: 6,
+                ..UsageFixture::default()
+            }),
+            Some((1_796_698_810, 0)),
+            &[],
+        );
+        let db = fixture.path("copy/conversations/from-db.db");
+        create_database(&db, &[(1, same)], &[], &[]);
+        state.poll_all(&[], &[db], &mut events);
         events.clear();
         state.feed_transcript_bytes(
             Path::new("/tmp/agy/brain/id-session/.system_generated/logs/transcript.jsonl"),

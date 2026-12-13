@@ -101,8 +101,10 @@ model names. Session IDs, project paths and messages stay out of the feed.
 | How fast is it consuming tokens? | `tokensPerSecond60s` divides all usage over the previous 60 seconds by 60. `outputTokensPerSecond60s` counts just generated output. Both include idle time. Neither measures model decoding speed. |
 | Was this a burst? | `tokensByMinute` gives five trailing one-minute buckets, oldest first. Their sum matches `last300s.totalTokens`. The final bucket matches `last60s.totalTokens`. |
 | How much of the prompt came from cache? | `cacheReadShareToday` divides cache reads by uncached input plus cache reads and writes. It is null when there are no input tokens. `last60s`, `last300s` and each row of `modelsToday` include the same ratio for that group. |
-| Where did my budget go? | `modelsToday` lists today's usage by model, largest token count first. Check `zeroCostTokens` before relying on a cost estimate. `unattributedModelTokensToday` counts tokens without a model label. |
+| Where did my budget go? | `modelsToday` lists today's usage by model, largest token count first. Check `zeroCostTokens` before relying on a cost estimate. `unattributedModelTokensToday` counts tokens without a label or with a path-like label that was withheld. |
 
+Codex exec records and Antigravity turns dated only by file modification
+time count toward their report day and stay out of the activity windows.
 The windows use source timestamps, including recent history available at
 startup. A reader restart can show 120 recent tokens and a top-level
 `tokensPerMinute` of zero. The latter measures arrivals since startup. Source

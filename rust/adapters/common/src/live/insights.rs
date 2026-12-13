@@ -71,7 +71,7 @@ impl Window {
         let mut models: Vec<_> = book
             .model_totals
             .iter()
-            .filter(|(_, row)| row.total() != 0 || row.cost != 0.0)
+            .filter(|(name, row)| safe_label(name) && (row.total() != 0 || row.cost != 0.0))
             .collect();
         models.sort_unstable_by(|(a, ta), (b, tb)| {
             tb.total().cmp(&ta.total()).then_with(|| a.cmp(b))
@@ -99,6 +99,20 @@ impl Window {
             "modelsToday": models,
         })
     }
+}
+
+// Some local servers log a full file path as the model. Keep it out of
+// the aggregate feed. Provider/model IDs are allowed.
+fn safe_label(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && !name.starts_with(['/', '~', '.'])
+        && !name.contains(['\\', '@'])
+        && !name.contains(":/")
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != ".." && part != ".")
+        && !name.chars().any(char::is_control)
 }
 
 fn merge(a: &mut TokenTotals, b: &TokenTotals) {
@@ -152,6 +166,7 @@ mod tests {
         // Deliberately evaluate a little after ingestion to make every boundary deterministic.
         let now = utc_now().as_millis() + 1000;
         let mut e = event_with_control_labels();
+        e.model = Some("vendor/model".into());
         let mut book = LiveBook::new(e.date.clone());
         book.enable_insights();
         for age in [-10, 1, 59_999, 60_000, 90_000, 299_999, 300_000] {
@@ -178,9 +193,35 @@ mod tests {
     }
 
     #[test]
+    fn private_model_paths_and_file_dates_stay_out_of_activity() {
+        let now = utc_now().as_millis();
+        let mut e = event_with_control_labels();
+        e.timestamp_ms = now;
+        let mut book = LiveBook::new(e.date.clone());
+        book.enable_insights();
+        for label in [
+            "/Users/alice/model",
+            "C:\\Users\\bob",
+            "~/model",
+            "a/../b",
+            "file:///repo",
+            "person@example.org",
+        ] {
+            e.model = Some(label.to_owned());
+            book.add_with_time(&e, false);
+        }
+        let d = book.insights.as_ref().unwrap().report(&book, now, false);
+        assert_eq!(d["activeWithin90s"], false);
+        assert_eq!(d["unattributedModelTokensToday"], 600);
+        assert_eq!(d["modelsToday"], json!([]));
+        assert_eq!(book.sessions_active(), 0);
+    }
+
+    #[test]
     fn rate_cache_share_and_cost_redaction_survive_replacements() {
         let now = utc_now().as_millis();
         let mut e = event_with_control_labels();
+        e.model = Some("vendor/model".into());
         e.timestamp_ms = now;
         e.usage.input_tokens = 10;
         e.usage.cache_creation_input_tokens = 10;

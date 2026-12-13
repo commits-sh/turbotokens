@@ -170,7 +170,13 @@ impl LiveBook {
     }
 
     pub fn add_contribution(&mut self, event: &LiveEvent) {
-        if let Some(window) = self.insights.as_mut() {
+        self.add_with_time(event, true);
+    }
+
+    /// File modification times are a fallback for report grouping. They
+    /// cannot establish when a turn took place.
+    pub fn add_with_time(&mut self, event: &LiveEvent, timed: bool) {
+        if timed && let Some(window) = self.insights.as_mut() {
             window.add(event);
         }
         if event.date == self.today {
@@ -188,7 +194,9 @@ impl LiveBook {
             .or_default();
         session.project = Arc::clone(&event.project);
         session.totals.add(event.usage, event.cost);
-        session.last_activity_ms = session.last_activity_ms.max(event.timestamp_ms);
+        if timed {
+            session.last_activity_ms = session.last_activity_ms.max(event.timestamp_ms);
+        }
         if let Some(model) = &event.model
             && !session.models.contains(model)
         {
@@ -197,7 +205,11 @@ impl LiveBook {
     }
 
     pub fn subtract_contribution(&mut self, event: &LiveEvent) {
-        if let Some(window) = self.insights.as_mut() {
+        self.subtract_with_time(event, true);
+    }
+
+    pub fn subtract_with_time(&mut self, event: &LiveEvent, timed: bool) {
+        if timed && let Some(window) = self.insights.as_mut() {
             window.subtract(event);
         }
         if event.date == self.today {

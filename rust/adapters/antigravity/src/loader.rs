@@ -10,8 +10,8 @@ use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, parse_tz};
 
 use super::{
     parser::{
-        AntigravityUsageEvent, event_to_loaded, merge_usage_event, parse_sqlite_file,
-        parse_transcript_file,
+        AntigravityUsageEvent, TranscriptKeys, event_to_loaded, merge_usage_event,
+        parse_sqlite_file, parse_transcript_file,
     },
     paths::{conversation_db_paths, transcript_paths, transcript_session_id},
 };
@@ -32,7 +32,11 @@ impl AnonymousHistory {
                 return true;
             }
             let key = (
-                event.timestamp.as_millis(),
+                if event.timestamp_rank > 0 {
+                    event.timestamp.as_millis()
+                } else {
+                    0
+                },
                 [
                     event.input_tokens,
                     event.cache_creation_tokens,
@@ -72,8 +76,14 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
     let database_paths = conversation_db_paths()?;
     let mut parsed_events = Vec::new();
     let mut history = AnonymousHistory::default();
+    let mut keys = TranscriptKeys::default();
     let mut db_sessions = HashSet::new();
     for database_path in database_paths {
+        // A newly created file may not have a SQLite header yet. Keep
+        // reporting errors for non-empty malformed databases.
+        if fs::metadata(&database_path)?.len() == 0 {
+            continue;
+        }
         let mut rows = parse_sqlite_file(&database_path)?;
         if let Some(first) = rows.first() {
             db_sessions.insert(first.session_id.clone());
@@ -83,7 +93,7 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
     }
     for path in transcript_paths()? {
         if !db_sessions.contains(&transcript_session_id(&path)) {
-            parsed_events.extend(parse_transcript_file(&path)?);
+            parsed_events.extend(parse_transcript_file(&path, &mut keys)?);
         }
     }
     let mut events = deduplicate_events(parsed_events);
@@ -113,6 +123,7 @@ pub fn load_statusline_entries(
     let mut db_sessions = HashSet::new();
 
     let mut history = AnonymousHistory::default();
+    let mut keys = TranscriptKeys::default();
     for database_path in conversation_db_paths()? {
         if !db_recently_modified(&database_path, cutoff) {
             continue;
@@ -133,7 +144,7 @@ pub fn load_statusline_entries(
         if db_sessions.contains(&session_id) || !path_recently_modified(&transcript_path, cutoff) {
             continue;
         }
-        if let Ok(transcript_events) = parse_transcript_file(&transcript_path) {
+        if let Ok(transcript_events) = parse_transcript_file(&transcript_path, &mut keys) {
             parsed_events.extend(transcript_events);
         }
     }
@@ -190,6 +201,7 @@ pub fn load_session_entries(
     let timezone = parse_tz(shared.timezone.as_deref());
     let mut parsed_events = Vec::new();
     let mut history = AnonymousHistory::default();
+    let mut keys = TranscriptKeys::default();
     for database_path in conversation_db_paths()? {
         if database_path.file_stem().and_then(|stem| stem.to_str()) == Some(trimmed)
             && let Ok(mut db_events) = parse_sqlite_file(&database_path)
@@ -201,7 +213,7 @@ pub fn load_session_entries(
     if parsed_events.is_empty() {
         for transcript_path in transcript_paths()? {
             if transcript_session_id(&transcript_path) == trimmed
-                && let Ok(transcript_events) = parse_transcript_file(&transcript_path)
+                && let Ok(transcript_events) = parse_transcript_file(&transcript_path, &mut keys)
             {
                 parsed_events.extend(transcript_events);
             }
@@ -215,51 +227,79 @@ pub fn load_session_entries(
         .collect())
 }
 
+/// The report and the incremental stream must choose the same winners.
+/// Index aliases as well as the first ID encountered, since a later copy
+/// can be the link between two earlier records.
+#[derive(Default)]
+pub(super) struct EventIndex {
+    slots: Vec<Option<AntigravityUsageEvent>>,
+    indexes: HashMap<String, usize>,
+}
+
+impl EventIndex {
+    pub(super) fn events(&self) -> impl Iterator<Item = &AntigravityUsageEvent> {
+        self.slots.iter().flatten()
+    }
+
+    pub(super) fn contains(&self, event: &AntigravityUsageEvent) -> bool {
+        event
+            .identities
+            .iter()
+            .any(|id| self.indexes.contains_key(id))
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        event: AntigravityUsageEvent,
+        previous: &mut Vec<AntigravityUsageEvent>,
+    ) -> Option<&AntigravityUsageEvent> {
+        let mut matches: Vec<_> = event
+            .identities
+            .iter()
+            .filter_map(|id| self.indexes.get(id).copied())
+            .collect();
+        matches.sort_unstable();
+        matches.dedup();
+        let index = if let Some(&first) = matches.first() {
+            if matches.len() == 1 && self.slots[first].as_ref() == Some(&event) {
+                return None;
+            }
+            let mut winner = self.slots[first].take().unwrap();
+            previous.push(winner.clone());
+            for &other in &matches[1..] {
+                let duplicate = self.slots[other].take().unwrap();
+                previous.push(duplicate.clone());
+                merge_usage_event(&mut winner, duplicate);
+            }
+            merge_usage_event(&mut winner, event);
+            let changed = previous.len() > 1 || winner != previous[0];
+            self.slots[first] = Some(winner);
+            if !changed {
+                return None;
+            }
+            first
+        } else {
+            self.slots.push(Some(event));
+            self.slots.len() - 1
+        };
+        let winner = self.slots[index].as_ref().unwrap();
+        for id in &winner.identities {
+            self.indexes.insert(id.clone(), index);
+        }
+        Some(winner)
+    }
+}
+
 pub(super) fn deduplicate_events(
     events: impl IntoIterator<Item = AntigravityUsageEvent>,
 ) -> Vec<AntigravityUsageEvent> {
-    let mut slots: Vec<Option<AntigravityUsageEvent>> = Vec::new();
-    let mut identity_indexes = HashMap::new();
+    let mut index = EventIndex::default();
+    let mut previous = Vec::new();
     for event in events {
-        let mut matching_indexes = event
-            .identities
-            .iter()
-            .filter_map(|identity| identity_indexes.get(identity).copied())
-            .collect::<Vec<_>>();
-        matching_indexes.sort_unstable();
-        matching_indexes.dedup();
-        let Some(target_index) = matching_indexes.first().copied() else {
-            let target_index = slots.len();
-            for identity in &event.identities {
-                identity_indexes.insert(identity.clone(), target_index);
-            }
-            slots.push(Some(event));
-            continue;
-        };
-
-        for duplicate_index in matching_indexes.into_iter().skip(1) {
-            if let Some(duplicate) = slots[duplicate_index].take() {
-                merge_usage_event(
-                    slots[target_index]
-                        .as_mut()
-                        .expect("deduplication target must exist"),
-                    duplicate,
-                );
-            }
-        }
-        merge_usage_event(
-            slots[target_index]
-                .as_mut()
-                .expect("deduplication target must exist"),
-            event,
-        );
-        if let Some(target) = slots[target_index].as_ref() {
-            for identity in &target.identities {
-                identity_indexes.insert(identity.clone(), target_index);
-            }
-        }
+        previous.clear();
+        index.insert(event, &mut previous);
     }
-    slots.into_iter().flatten().collect()
+    index.slots.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -429,12 +469,15 @@ mod tests {
     fn falls_back_per_session_and_never_adds_a_transcript_to_its_database() {
         let fixture = Fixture::new();
         let row = r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T02:00:00Z","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":80,"output_tokens":17}"#;
-        for session in ["early", "empty", "settled"] {
+        for session in ["early", "empty", "settled", "pending"] {
             let _ = fixture.write_file(
                 format!("brain/{session}/.system_generated/logs/transcript.jsonl"),
                 row,
             );
         }
+        let _ = fixture.write_file("conversations/pending.db", "");
+        let _ = fixture.write_file("brain/renamed/.system_generated/logs/transcript.jsonl",
+            r#"{"response_id":"settled-message","type":"PLANNER_RESPONSE","input_tokens":200,"output_tokens":35}"#);
         create_database(&fixture.path("conversations/empty.db"), &[], &[], &[]);
         let blob = metadata_blob(
             Some("gemini-4-neon"),
@@ -455,7 +498,7 @@ mod tests {
             &[],
         );
         let entries = load_from_fixture(&fixture, true);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         for entry in entries {
             let u = entry.data.message.usage;
             let expected = if entry.session_id.as_ref() == "settled" {
@@ -482,7 +525,7 @@ mod tests {
                 visible_output_tokens: 17,
                 ..UsageFixture::default()
             }),
-            Some((1_796_698_800, 0)),
+            None,
             &[],
         );
         for name in ["one", "two"] {
