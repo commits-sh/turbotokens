@@ -66,6 +66,7 @@ fn main() -> Result<()> {
         Some(Command::Muse(args)) => adapter::muse::run(args),
         Some(Command::OpenRouter(args)) => adapter::openrouter::run(args),
         Some(Command::GrokBot(args)) => adapter::grokbot::run(args),
+        Some(Command::T3Code(args)) => adapter::t3code::run(args),
         None => {
             let args = AgentCommandArgs {
                 shared: cli.shared,
@@ -104,7 +105,7 @@ mod tests {
 
     #[test]
     fn agent_commands_are_exposed_by_independent_crates() {
-        let runs: [fn(AgentCommandArgs) -> Result<()>; 20] = [
+        let runs: [fn(AgentCommandArgs) -> Result<()>; 21] = [
             turbotokens_adapter_amp::run,
             turbotokens_adapter_antigravity::run,
             turbotokens_adapter_codebuff::run,
@@ -120,6 +121,7 @@ mod tests {
             turbotokens_adapter_muse::run,
             turbotokens_adapter_openrouter::run,
             turbotokens_adapter_grokbot::run,
+            turbotokens_adapter_t3code::run,
             turbotokens_adapter_openclaw::run,
             turbotokens_adapter_opencode::run,
             turbotokens_adapter_pi::run,

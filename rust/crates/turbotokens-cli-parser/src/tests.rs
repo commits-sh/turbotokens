@@ -236,6 +236,7 @@ fn command_snapshot(command: Option<Command>) -> Value {
         Some(Command::Muse(args)) => agent_command_snapshot("muse", args),
         Some(Command::OpenRouter(args)) => agent_command_snapshot("openrouter", args),
         Some(Command::GrokBot(args)) => agent_command_snapshot("grokbot", args),
+        Some(Command::T3Code(args)) => agent_command_snapshot("t3code", args),
         Some(Command::Limits(args)) => json!({
             "type": "limits",
             "shared": shared_snapshot(&args.shared),
@@ -878,6 +879,7 @@ fn root_help_lists_agent_namespaces_without_nested_commands() {
         "muse",
         "openrouter",
         "grokbot",
+        "t3code",
     ];
 
     for agent in agents {
@@ -1520,16 +1522,17 @@ fn parses_zcode_weekly_and_session_options() {
 
 #[test]
 fn recorded_sources_offer_only_the_groupings_they_can_back() {
-    for name in ["grokbot", "openrouter"] {
+    for name in ["grokbot", "openrouter", "t3code"] {
         for period in ["daily", "weekly", "monthly"] {
             let cli = parse(&["turbotokens", name, period, "--offline", "--json"]);
             assert!(matches!(
                 cli.command,
-                Some(Command::OpenRouter(_) | Command::GrokBot(_))
+                Some(Command::OpenRouter(_) | Command::GrokBot(_) | Command::T3Code(_))
             ));
         }
     }
     let _ = parse_error(&["turbotokens", "grokbot", "session"]);
+    let _ = parse_error(&["turbotokens", "t3code", "session"]);
     let cli = parse(&["turbotokens", "openrouter", "session"]);
     assert!(matches!(cli.command, Some(Command::OpenRouter(_))));
 }

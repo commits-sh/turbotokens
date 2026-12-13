@@ -187,6 +187,10 @@ impl<R: Reader> Snapshot<R> {
         let mut growth_limit = HashMap::<Arc<str>, TokenTotals>::new();
         for Sample { entry, clock } in data {
             let mut usage = entry.data.message.usage;
+            // Claude can expose both cache lifetimes and their sum. Delta
+            // accounting must operate on a single effective write bucket.
+            usage.cache_creation_input_tokens = usage.cache_creation_token_count();
+            usage.cache_creation = None;
             usage.output_tokens = usage.output_tokens.saturating_add(entry.extra_total_tokens);
             let event = LiveEvent {
                 timestamp_ms: if clock == Clock::FileDay {

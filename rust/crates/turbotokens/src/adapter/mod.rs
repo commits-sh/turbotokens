@@ -19,4 +19,5 @@ pub(crate) use turbotokens_adapter_opencode as opencode;
 pub(crate) use turbotokens_adapter_openrouter as openrouter;
 pub(crate) use turbotokens_adapter_pi as pi;
 pub(crate) use turbotokens_adapter_qwen as qwen;
+pub(crate) use turbotokens_adapter_t3code as t3code;
 pub(crate) use turbotokens_adapter_zcode as zcode;

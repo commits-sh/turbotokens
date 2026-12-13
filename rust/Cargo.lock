@@ -899,6 +899,7 @@ dependencies = [
  "turbotokens-adapter-openrouter",
  "turbotokens-adapter-pi",
  "turbotokens-adapter-qwen",
+ "turbotokens-adapter-t3code",
  "turbotokens-adapter-zcode",
  "turbotokens-cli",
  "turbotokens-cli-parser",
@@ -1204,6 +1205,20 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "turbotokens-adapter-common",
+ "turbotokens-core",
+ "turbotokens-test-support",
+]
+
+[[package]]
+name = "turbotokens-adapter-t3code"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sqlite",
+ "turbotokens-adapter-claude",
+ "turbotokens-adapter-codex",
  "turbotokens-adapter-common",
  "turbotokens-core",
  "turbotokens-test-support",

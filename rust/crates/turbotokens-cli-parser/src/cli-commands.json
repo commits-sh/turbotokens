@@ -167,6 +167,10 @@
 			{
 				"name": "grokbot",
 				"description": "Show Grok Bot usage commands"
+			},
+			{
+				"name": "t3code",
+				"description": "Show Claude Code and Codex sessions linked by T3 Code"
 			}
 		]
 	},
@@ -1181,6 +1185,43 @@
 			"path": ["grokbot", "monthly"],
 			"description": "Show Grok Bot usage grouped by month",
 			"usage": "turbotokens grokbot monthly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code"],
+			"description": "Show native sessions linked by T3 Code. Includes activity outside T3. Already included in all-agent totals.",
+			"usage": "turbotokens t3code <COMMANDS>",
+			"commands": [
+				{
+					"name": "daily",
+					"description": "Show T3-linked session usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show T3-linked session usage grouped by week"
+				},
+				{
+					"name": "monthly",
+					"description": "Show T3-linked session usage grouped by month"
+				}
+			]
+		},
+		{
+			"path": ["t3code", "daily"],
+			"description": "Show T3-linked session usage grouped by date",
+			"usage": "turbotokens t3code daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code", "weekly"],
+			"description": "Show T3-linked session usage grouped by week",
+			"usage": "turbotokens t3code weekly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code", "monthly"],
+			"description": "Show T3-linked session usage grouped by month",
+			"usage": "turbotokens t3code monthly <OPTIONS>",
 			"options": "agent_period_options"
 		}
 	]

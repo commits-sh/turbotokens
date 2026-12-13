@@ -5,9 +5,9 @@ use crate::help::{print_help_and_exit, print_version_and_exit};
 use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
-    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, GROKBOT_AGENT_REPORTS, HeatmapArgs,
-    ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS,
-    OPENCODE_AGENT_REPORTS, OPENROUTER_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs,
+    DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HeatmapArgs, ImportArgs,
+    LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, OPENCODE_AGENT_REPORTS,
+    OPENROUTER_AGENT_REPORTS, PERIOD_AGENT_REPORTS, STANDARD_AGENT_REPORTS, SessionArgs,
     SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs, WrappedArgs,
     ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
@@ -286,10 +286,11 @@ fn parse_command(
                             "openrouter" => LiveAgent::OpenRouter,
                             "muse" => LiveAgent::Muse,
                             "hermes" => LiveAgent::Hermes,
+                            "t3code" => LiveAgent::T3Code,
                             "gemini" => LiveAgent::Gemini,
                             agent => {
                                 return Err(format!(
-                                    "Unknown live agent '{agent}'. Expected claude, codex, grok, antigravity, grokbot, openrouter, muse, hermes, or gemini."
+                                    "Unknown live agent '{agent}'. Expected claude, codex, grok, antigravity, grokbot, openrouter, muse, hermes, t3code, or gemini."
                                 ));
                             }
                         }
@@ -544,8 +545,15 @@ fn parse_command(
             parser,
             shared,
             "grokbot",
-            GROKBOT_AGENT_REPORTS,
+            PERIOD_AGENT_REPORTS,
             Command::GrokBot,
+        ),
+        "t3code" => parse_basic_agent_command(
+            parser,
+            shared,
+            "t3code",
+            PERIOD_AGENT_REPORTS,
+            Command::T3Code,
         ),
         _ => Err(format!("Unknown command '{command}'")),
     }
@@ -1124,6 +1132,7 @@ fn is_command(arg: &str) -> bool {
             | "muse"
             | "openrouter"
             | "grokbot"
+            | "t3code"
     )
 }
 
@@ -1308,6 +1317,7 @@ fn is_agent_command(command: &str) -> bool {
             | "muse"
             | "openrouter"
             | "grokbot"
+            | "t3code"
     )
 }
 
@@ -1322,7 +1332,7 @@ fn agent_report_supported(agent: &str, report: &str) -> bool {
             report,
             "daily" | "weekly" | "monthly" | "session" | "statusline" | "limits"
         ),
-        "grokbot" => matches!(report, "daily" | "weekly" | "monthly"),
+        "grokbot" | "t3code" => matches!(report, "daily" | "weekly" | "monthly"),
         "opencode" | "gemini" | "zcode" | "muse" | "openrouter" => {
             matches!(report, "daily" | "weekly" | "monthly" | "session")
                 || (agent == "gemini" && report == "limits")
@@ -1358,6 +1368,7 @@ fn agent_display_name(agent: &str) -> &'static str {
         "muse" => "Muse",
         "openrouter" => "OpenRouter",
         "grokbot" => "Grok Bot",
+        "t3code" => "T3 Code",
         _ => unreachable!("agent is prevalidated"),
     }
 }
@@ -1446,6 +1457,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
             | Command::ZCode(args)
             | Command::Muse(args)
             | Command::GrokBot(args)
+            | Command::T3Code(args)
             | Command::OpenRouter(args),
         ) => (&args.shared, args.kind != AgentReportKind::Session),
     };

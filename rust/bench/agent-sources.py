@@ -248,6 +248,73 @@ def hermes(p):
     print("hermes: session residual, model reallocation, reasoning, WAL updates and restart checked")
 
 
+def t3code(p):
+    import sqlite3
+    from contextlib import closing
+    session = common["session"]
+    claude_id = "00000001-0001-4000-9000-000000000001"
+    codex_id = "00000002-0002-4000-9000-000000000002"
+    weak_id = "00000003-0003-4000-9000-000000000003"
+    claude = p.root / ".claude" / "projects" / "private-project" / f"{claude_id}.jsonl"
+    codex = p.root / ".codex" / "sessions" / "2026" / "12" / "01" / f"rollout-2026-12-01T00-00-00-{codex_id}.jsonl"
+    db = p.root / ".t3" / "userdata" / "statev2.sqlite"
+    for file in (claude, codex, db):
+        file.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text(json.dumps(session("claude", stamp(3), 1, 20)) + "\n")
+    codex.write_text(json.dumps(session("codex", stamp(5), 2, 30)) + "\n")
+    unlinked = claude.with_name(f"{weak_id}.jsonl")
+    unlinked.write_text(json.dumps(session("claude", stamp(6), 3, 700)) + "\n")
+    copy = codex.with_name(f"copy-{codex_id}.jsonl")
+    copy.write_text(json.dumps(session("codex", stamp(8), 4, 800)) + "\n")
+    before = p.report("daily")["totals"]["totalTokens"]
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT,payload_json TEXT);
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES ('codex','malformed');
+        """)
+
+        def link(driver, native, strength="strong"):
+            payload = dict(driver=driver, cwd="private-location", nativeThreadRef=dict(
+                driver=driver, nativeId=native, strength=strength))
+            conn.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?)", (driver, json.dumps(payload)))
+            conn.commit()
+
+        link("claudeAgent", claude_id)
+        link("codex", codex_id)
+        link("codex", codex_id)
+        link("claudeAgent", weak_id, "weak")
+        assert p.report("daily")["totals"]["totalTokens"] == before
+        for period in ("daily", "weekly", "monthly"):
+            result = p.report("t3code", period)
+            assert result["scope"] == "T3-linked sessions", result
+            assert result["totals"]["totalTokens"] == 250, result
+            assert result["providers"]["claude"]["totalTokens"] == 120
+            assert result["providers"]["codex"]["totalTokens"] == 130
+            assert result["coverage"] == dict(claudeLinks=1, codexLinks=1, localSessionsWithUsage=2)
+            assert all(key not in json.dumps(result) for key in (claude_id, codex_id, weak_id))
+        with p.stream("t3code") as stream:
+            verify(stream.next(), 250, 250, 0)
+            link("codex", codex_id)
+            quiet(stream)
+            with codex.open("a") as f:
+                f.write(json.dumps(session("codex", stamp(2), 5, 40)) + "\n")
+            verify(stream.next(), 390, 390, 140)
+            with claude.open("a") as f:
+                f.write(json.dumps(session("claude", stamp(1), 6, 50)) + "\n")
+            verify(stream.next(), 540, 540, 290)
+            conn.execute("DELETE FROM orchestration_v2_projection_provider_threads WHERE driver='codex'")
+            conn.commit()
+            verify(stream.next(), 270, 270, 150)
+        with p.stream("t3code", ()) as stream:
+            assert stream.next()["type"] == "snapshot"
+            for _ in range(2):
+                turn = stream.next()
+                assert claude_id not in json.dumps(turn) and turn["project"] == "claude", turn
+        assert p.report("daily")["totals"]["totalTokens"] == before + 290
+    print("t3code: exact strong links, import scope, opt-in privacy, native replay and no combined double count checked")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--turbotokens", type=Path, required=True)
@@ -258,3 +325,4 @@ if __name__ == "__main__":
         bots(probe)
         muse(probe)
         hermes(probe)
+        t3code(probe)

@@ -161,7 +161,7 @@
 		},
 		{
 			"flags": "--agent <agent>",
-			"description": "Agent to watch (choices: claude | codex | grok | antigravity | grokbot | openrouter | muse | hermes | gemini)",
+			"description": "Agent to watch (choices: claude | codex | grok | antigravity | grokbot | openrouter | muse | hermes | t3code | gemini)",
 			"default": "claude"
 		},
 		{

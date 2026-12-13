@@ -389,3 +389,9 @@ exec "$TURBOTOKENS_BIN" "$@"
     await exit;
   }
 });
+
+test("T3 is a view of the same provider logs on a given device", () => {
+  assert.throws(() => parseSources(["claude", "t3code"]), /one view per host/);
+  assert.throws(() => parseSources(["laptop:t3code", "Laptop:codex"]), /one view per host/);
+  assert.equal(parseSources(["studio:t3code", "laptop:codex", "openrouter"]).length, 3);
+});
