@@ -94,6 +94,39 @@ The first line covers today so far in the selected time zone. For a historical r
 
 The rate covers new observed tokens over up to five minutes, with a minimum denominator of one minute. Startup history contributes to the daily total only. `zeroCostTokens` appears when some records had a zero estimate. These can be free models or missing prices. `--no-cost` omits both cost fields. See the [wire format](../examples/README.md#read-the-live-feed) and [multi-device example](../examples/live.mjs).
 
+### Measure recent activity
+
+Available from the current source checkout. Check for `--insights` in
+`turbotokens stream --help` before using this with a packaged binary.
+
+```sh
+turbotokens stream --agent codex --insights --offline
+turbotokens stream --agent claude --insights --offline --no-cost
+turbotokens stream --agent antigravity --insights --offline
+```
+
+`--insights` implies `--totals` and adds an `insights` object. It includes
+model names. Session IDs, project paths and messages stay out of the feed.
+`--no-cost` hides costs and zero-price counters at every level.
+
+| Question | Fields |
+| --- | --- |
+| Is the agent active? | Check the collector's `observedAt` first. Ignore a sample older than 90 seconds. `activeWithin90s` checks usage time at that observation. `lastActivityInWindowAt` is null after five idle minutes. |
+| How fast is it consuming tokens? | `tokensPerSecond60s` divides all usage over the previous 60 seconds by 60. `outputTokensPerSecond60s` counts just generated output. Both include idle time. Neither measures model decoding speed. |
+| Was this a burst? | `tokensByMinute` gives five trailing one-minute buckets, oldest first. Their sum matches `last300s.totalTokens`. The final bucket matches `last60s.totalTokens`. |
+| How much of the prompt came from cache? | `cacheReadShareToday` divides cache reads by uncached input plus cache reads and writes. It is null when there are no input tokens. `last60s`, `last300s` and each row of `modelsToday` include the same ratio for that group. |
+| Where did my budget go? | `modelsToday` lists today's usage by model, largest token count first. Check `zeroCostTokens` before relying on a cost estimate. `unattributedModelTokensToday` counts tokens without a label or with a path-like label that was withheld. |
+
+Codex exec records and Antigravity turns dated only by file modification
+time count toward their report day and stay out of the activity windows.
+The windows use source timestamps, including recent history available at
+startup. A reader restart can show 120 recent tokens and a top-level
+`tokensPerMinute` of zero. The latter measures arrivals since startup. Source
+builds exclude newly discovered events older than 90 seconds and future
+timestamps from that arrival rate. They still count toward their dated
+totals. The 60- and 300-second windows cross midnight, while today's
+breakdown resets in the chosen time zone. Replace each snapshot in full.
+
 ### Stream token events
 
 The `stream` command and the `agent` and `totalTokens` usage-event fields require **v1.1.3 or newer** (`v1.2.0+` for `--agent antigravity` and `--agent gemini`). See [installation](installation.md) for the currently published version.

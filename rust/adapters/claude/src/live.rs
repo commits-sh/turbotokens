@@ -39,6 +39,9 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             tokens: args.alert_tokens,
         },
     );
+    if args.insights {
+        state.book.enable_insights();
+    }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
         Some(addr) => Some(MetricsServer::start(addr)?),
@@ -298,7 +301,7 @@ impl LiveState {
     fn accept_outcome(&mut self, outcome: WatchOutcome, events: &mut Vec<LiveEvent>) {
         match outcome {
             WatchOutcome::Reset => {
-                self.book = LiveBook::new(self.book.today.clone());
+                self.book.reset();
                 self.burn = Burn::default();
                 for (entry, session_id) in self.index.entries_with_sessions() {
                     let event = event_for_entry(entry, session_id);
@@ -315,7 +318,7 @@ impl LiveState {
                 let event = event_for_entry(&entry, &session_id);
                 self.book.add_contribution(&event);
                 if self.live && !historical {
-                    self.burn.push(event.total_tokens());
+                    self.burn.record(event.timestamp_ms, event.total_tokens());
                 }
                 self.book.push_recent(event.clone());
                 if !historical {
@@ -349,7 +352,7 @@ impl LiveState {
                     && !historical
                     && let Some(growth) = response_growth(event, &previous_event)
                 {
-                    self.burn.push(growth.total_tokens());
+                    self.burn.record(growth.timestamp_ms, growth.total_tokens());
                     self.book.push_recent(growth.clone());
                     events.push(growth);
                 }
@@ -504,6 +507,15 @@ mod tests {
     use super::*;
     use crate::cli::CostMode;
 
+    // A consistent, recent timestamp for each test thread lets tests check
+    // live rates without depending on a fixed date or crossing UTC midnight.
+    fn test_stamp() -> String {
+        thread_local! {
+            static STAMP: String = crate::format_rfc3339_millis(crate::utc_now());
+        }
+        STAMP.with(Clone::clone)
+    }
+
     fn live_state() -> LiveState {
         let mut state = LiveState::new(
             &SharedArgs {
@@ -514,13 +526,14 @@ mod tests {
             AlertThresholds::default(),
         );
         // Match the fixed timestamp usage_line stamps on its entries.
-        state.book.today = "2026-07-27".to_string();
+        state.book.today = test_stamp()[..10].to_string();
         state
     }
 
     fn usage_line(message_id: &str, output_tokens: u64) -> String {
+        let stamp = test_stamp();
         format!(
-            r#"{{"timestamp":"2026-07-27T18:00:00.000Z","version":"1.2.3","sessionId":"sess-1","message":{{"id":"{message_id}","model":"claude-sonnet-4","usage":{{"input_tokens":100,"output_tokens":{output_tokens},"cache_creation_input_tokens":10,"cache_read_input_tokens":5}}}},"requestId":"req-{message_id}","costUSD":0.0123}}"#
+            r#"{{"timestamp":"{stamp}","version":"1.2.3","sessionId":"sess-1","message":{{"id":"{message_id}","model":"claude-sonnet-4","usage":{{"input_tokens":100,"output_tokens":{output_tokens},"cache_creation_input_tokens":10,"cache_read_input_tokens":5}}}},"requestId":"req-{message_id}","costUSD":0.0123}}"#
         )
     }
 
@@ -989,13 +1002,13 @@ mod tests {
             format!("{}\n", usage_line("msg-1", 20)).as_bytes(),
             &mut events,
         );
-        // The seeded entry is dated 2026-07-27, not the stale "today".
+        // The seeded entry is recent, outside the stale day.
         assert_eq!(state.book.today_totals.total(), 0);
 
         state.refresh_today();
 
         assert_ne!(state.book.today, "1999-01-01");
-        let expected = if state.book.today == "2026-07-27" {
+        let expected = if state.book.today == test_stamp()[..10] {
             135
         } else {
             0
@@ -1029,7 +1042,7 @@ mod tests {
                 "metric": "tokens",
                 "threshold": 100,
                 "value": 135,
-                "date": "2026-07-27",
+                "date": &test_stamp()[..10],
             })
         );
 

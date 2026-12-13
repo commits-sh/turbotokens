@@ -159,6 +159,8 @@ turbotokens stream --agent claude --offline
 turbotokens stream --agent claude --totals --offline  # v1.3.0+
 ```
 
+**Building from source?** [Live insights](docs/usage.md#measure-recent-activity) show how much input came from cache, which models account for today's spend and how many tokens arrived in each of the last five minutes. Model names appear only when you opt in to the detailed totals feed.
+
 **Use replacement totals for counters.** The default stream sends a snapshot and replays usage records from startup. Adding both counts history twice. The new `--totals` feed skips replay and leaves out session IDs, paths and model names. Replace the previous value for that device, agent and date. [Schema, example consumers and tests →](examples/README.md)
 
 ### Build from source

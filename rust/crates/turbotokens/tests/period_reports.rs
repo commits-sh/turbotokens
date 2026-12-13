@@ -96,3 +96,45 @@ fn weekly_and_monthly_share_days_without_caching_filters_or_stale_totals() {
     fs::remove_file(path).unwrap();
     check(&monthly, 0);
 }
+
+#[test]
+fn antigravity_daily_includes_a_transcript_mirrored_before_sqlite_is_ready() {
+    let row = json!({
+        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-12-12T23:00:00Z", "model": "gemini-4-neon",
+        "input_tokens": 100, "cache_read_tokens": 80, "output_tokens": 17
+    });
+    let fixture = fs_fixture!({
+        "active/brain/demo/.system_generated/logs/transcript.jsonl": format!("{row}\n{row}\n"),
+        "backup/brain/demo/.system_generated/logs/transcript.jsonl": format!("{row}\n"),
+        "config.json": "{}",
+    });
+    let run = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+        .current_dir(fixture.root())
+        .env("HOME", fixture.root())
+        .env("USERPROFILE", fixture.root())
+        .env("ANTIGRAVITY_DATA_DIR", "active,backup")
+        .args([
+            "antigravity",
+            "daily",
+            "--config",
+            "config.json",
+            "--offline",
+            "--timezone",
+            "UTC",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["daily"][0]["date"], "2026-12-12");
+    assert_eq!(report["totals"]["inputTokens"], 100);
+    assert_eq!(report["totals"]["outputTokens"], 17);
+    assert_eq!(report["totals"]["cacheReadTokens"], 80);
+    assert_eq!(report["totals"]["totalTokens"], 197);
+}

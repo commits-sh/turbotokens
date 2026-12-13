@@ -261,7 +261,7 @@ pub(super) fn visit_codex_session_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut visit_filtered,
+                        &mut |event, _| visit_filtered(event),
                     )?;
                 } else {
                     add_codex_exec_event_from_value(
@@ -270,7 +270,7 @@ pub(super) fn visit_codex_session_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut visit_filtered,
+                        &mut |event, _| visit_filtered(event),
                     )?;
                 };
             }
@@ -380,14 +380,16 @@ pub(super) fn add_codex_exec_event(
     fallback_timestamp: &str,
     current_model: &mut Option<String>,
     current_model_is_fallback: &mut bool,
-    visit: &mut impl FnMut(CodexTokenUsageEvent) -> Result<()>,
+    visit: &mut impl FnMut(CodexTokenUsageEvent, bool) -> Result<()>,
 ) -> Result<()> {
     let Some(raw_usage) = normalize_headless_codex_usage(value) else {
         return Ok(());
     };
     let parsed_model = codex_model_from_result(value);
+    let recorded = codex_timestamp_from_result(value);
+    let timed = recorded.is_some();
     let timestamps = CodexExecTimestamps {
-        event: codex_timestamp_from_result(value).unwrap_or_else(|| fallback_timestamp.to_string()),
+        event: recorded.unwrap_or_else(|| fallback_timestamp.to_string()),
         model: codex_model_timestamp_from_result(value)
             .unwrap_or_else(|| fallback_timestamp.to_string()),
     };
@@ -398,7 +400,7 @@ pub(super) fn add_codex_exec_event(
         timestamps,
         current_model,
         current_model_is_fallback,
-        visit,
+        &mut |event| visit(event, timed),
     )
 }
 
@@ -408,7 +410,7 @@ pub(super) fn add_codex_exec_event_from_value(
     fallback_timestamp: &str,
     current_model: &mut Option<String>,
     current_model_is_fallback: &mut bool,
-    visit: &mut impl FnMut(CodexTokenUsageEvent) -> Result<()>,
+    visit: &mut impl FnMut(CodexTokenUsageEvent, bool) -> Result<()>,
 ) -> Result<()> {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
         return Ok(());
@@ -417,9 +419,10 @@ pub(super) fn add_codex_exec_event_from_value(
         return Ok(());
     };
     let parsed_model = codex_model_from_result_value(&value);
+    let recorded = codex_timestamp_from_result_value(&value);
+    let timed = recorded.is_some();
     let timestamps = CodexExecTimestamps {
-        event: codex_timestamp_from_result_value(&value)
-            .unwrap_or_else(|| fallback_timestamp.to_string()),
+        event: recorded.unwrap_or_else(|| fallback_timestamp.to_string()),
         model: codex_model_timestamp_from_result_value(&value)
             .unwrap_or_else(|| fallback_timestamp.to_string()),
     };
@@ -430,7 +433,7 @@ pub(super) fn add_codex_exec_event_from_value(
         timestamps,
         current_model,
         current_model_is_fallback,
-        visit,
+        &mut |event| visit(event, timed),
     )
 }
 
