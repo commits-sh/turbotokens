@@ -45,6 +45,9 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             tokens: args.alert_tokens,
         },
     );
+    if args.insights {
+        state.book.enable_insights();
+    }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
         Some(addr) => Some(MetricsServer::start(addr)?),
@@ -657,7 +660,8 @@ impl GeminiLiveState {
         self.next_event_id = self.next_event_id.saturating_add(1);
         self.book.add_contribution(&live_event);
         if self.live {
-            self.burn.push(live_event.total_tokens());
+            self.burn
+                .record(live_event.timestamp_ms, live_event.total_tokens());
         }
         self.book.push_recent(live_event.clone());
         if live_event.date >= self.book.today {
@@ -679,7 +683,8 @@ impl GeminiLiveState {
         self.book.subtract_contribution(previous);
         self.book.add_contribution(&replacement);
         if self.live {
-            self.burn.push(
+            self.burn.record(
+                replacement.timestamp_ms,
                 replacement
                     .total_tokens()
                     .saturating_sub(previous.total_tokens()),

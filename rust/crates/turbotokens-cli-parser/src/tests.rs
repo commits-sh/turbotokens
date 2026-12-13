@@ -338,7 +338,15 @@ fn totals_is_opt_in_and_always_machine_readable() {
         let Some(Command::Live(default)) = parse(&["turbotokens", command]).command else {
             panic!("expected live command");
         };
-        assert!(!default.totals);
+        assert!(!default.totals && !default.insights);
+        let Some(Command::Live(details)) =
+            parse(&["turbotokens", command, "--insights", "--no-cost"]).command
+        else {
+            panic!()
+        };
+        assert!(
+            details.insights && details.totals && details.shared.json && details.shared.no_cost
+        );
         let Some(Command::Live(args)) = parse(&[
             "turbotokens",
             command,

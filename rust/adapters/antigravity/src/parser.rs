@@ -21,7 +21,7 @@ const API_PROVIDER_GOOGLE_VERTEX: u64 = 3;
 pub(super) const API_PROVIDER_GOOGLE_GEMINI: u64 = 24;
 const API_PROVIDER_GOOGLE_EVERGREEN: u64 = 30;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct AntigravityUsageEvent {
     pub(super) timestamp: TimestampMs,
     timestamp_text: String,
@@ -37,7 +37,7 @@ pub(super) struct AntigravityUsageEvent {
     total_tokens: u64,
     message_id: Option<String>,
     pub(super) identities: Vec<String>,
-    timestamp_rank: u8,
+    pub(super) timestamp_rank: u8,
     message_id_rank: u8,
 }
 
@@ -524,6 +524,7 @@ struct RawTranscriptLine {
 pub(super) struct TranscriptUsageLine {
     pub(super) kind: String,
     pub(super) step_index: Option<u64>,
+    pub(super) timed: bool,
     pub(super) timestamp: TimestampMs,
     pub(super) model: Option<String>,
     pub(super) input_tokens: u64,
@@ -580,8 +581,9 @@ pub(super) fn parse_transcript_line(
                 .timestamp
                 .as_deref()
                 .and_then(crate::parse_ts_timestamp)
-        })
-        .unwrap_or(fallback_timestamp);
+        });
+    let timed = timestamp.is_some();
+    let timestamp = timestamp.unwrap_or(fallback_timestamp);
     let model = parsed
         .model
         .as_deref()
@@ -593,6 +595,7 @@ pub(super) fn parse_transcript_line(
     Some(TranscriptUsageLine {
         kind,
         step_index: parsed.step_index,
+        timed,
         timestamp,
         model,
         input_tokens,
@@ -603,13 +606,55 @@ pub(super) fn parse_transcript_line(
     })
 }
 
-pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+/// A backup may have the same step as a newer export but no response ID.
+/// Bind that weak step key to only the first explicit ID. Two distinct
+/// response IDs must never collapse just because their counts are equal.
+#[derive(Default)]
+pub(super) struct TranscriptKeys {
+    steps: HashMap<String, String>,
+}
+
+impl TranscriptKeys {
+    pub(super) fn resolve(&mut self, session: &str, line: &TranscriptUsageLine) -> Option<String> {
+        let id = line
+            .message_id
+            .as_deref()
+            .map(|id| format!("transcript-id:{id}"));
+        let Some(step) = line.step_index else {
+            return id;
+        };
+        let weak = format!(
+            "transcript-step:{session}:{step}:{}:{}:{}:{}:{}",
+            line.kind,
+            line.input_tokens,
+            line.cache_creation_tokens,
+            line.cache_read_tokens,
+            line.output_tokens
+        );
+        // The strong response keys are added independently below. Always return
+        // the *current* weak key as well when it belongs to this response. A
+        // revision may be the missing link between two already imported copies.
+        if let Some(id) = id {
+            let owner = self.steps.entry(weak.clone()).or_insert_with(|| id.clone());
+            if owner != &id {
+                return Some(id);
+            }
+        }
+        Some(weak)
+    }
+}
+
+pub(super) fn parse_transcript_file(
+    path: &Path,
+    keys: &mut TranscriptKeys,
+) -> Result<Vec<AntigravityUsageEvent>> {
     let bytes = fs::read(path)?;
     let session_id = super::paths::transcript_session_id(path);
     let fallback_timestamp = file_modified_timestamp(path);
     let mut db_resolver: Option<Option<DbModelResolver>> = None;
     let mut last_model: Option<String> = None;
     let mut events = Vec::new();
+    let mut anonymous = HashMap::<String, usize>::new();
     for line in crate::fast::byte_lines(&bytes) {
         let Some(usage) = parse_transcript_line(line, fallback_timestamp) else {
             continue;
@@ -620,56 +665,76 @@ pub(super) fn parse_transcript_file(path: &Path) -> Result<Vec<AntigravityUsageE
             &mut last_model,
             &mut db_resolver,
         );
-        let provider = infer_provider_for_model(&model);
-        let total_tokens = usage
-            .input_tokens
-            .saturating_add(usage.cache_creation_tokens)
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.output_tokens);
-        let mut identities = Vec::new();
-        if let Some(id) = usage.message_id.as_deref() {
-            identities.push(format!("transcript-id:{id}"));
-        }
-        if let Some(step) = usage.step_index {
-            identities.push(format!(
-                "transcript-step:{session_id}:{step}:{}:{}:{}:{}:{}",
-                usage.kind,
-                usage.input_tokens,
-                usage.cache_creation_tokens,
-                usage.cache_read_tokens,
-                usage.output_tokens
-            ));
-        } else {
-            identities.push(format!(
-                "transcript-anon:{session_id}:{}:{}:{}:{}:{}:{}",
-                usage.timestamp.as_millis(),
-                usage.kind,
-                usage.input_tokens,
-                usage.cache_creation_tokens,
-                usage.cache_read_tokens,
-                usage.output_tokens
-            ));
-        }
-        events.push(AntigravityUsageEvent {
-            timestamp: usage.timestamp,
-            timestamp_text: crate::format_rfc3339_millis(usage.timestamp),
-            session_id: session_id.clone(),
+        events.push(transcript_event(
+            &session_id,
             model,
-            provider,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_creation_tokens: usage.cache_creation_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            reasoning_tokens: 0,
-            total_output_tokens: usage.output_tokens,
-            total_tokens,
-            message_id: usage.message_id,
-            identities,
-            timestamp_rank: 3,
-            message_id_rank: 1,
-        });
+            usage,
+            keys,
+            &mut anonymous,
+        ));
     }
     Ok(events)
+}
+
+pub(super) fn transcript_event(
+    session_id: &str,
+    model: String,
+    usage: TranscriptUsageLine,
+    keys: &mut TranscriptKeys,
+    anonymous: &mut HashMap<String, usize>,
+) -> AntigravityUsageEvent {
+    let provider = infer_provider_for_model(&model);
+    let total_tokens = usage
+        .input_tokens
+        .saturating_add(usage.cache_creation_tokens)
+        .saturating_add(usage.cache_read_tokens)
+        .saturating_add(usage.output_tokens);
+    let mut identities = Vec::new();
+    if let Some(identity) = keys.resolve(session_id, &usage) {
+        identities.push(identity);
+    } else {
+        let key = format!(
+            "transcript-anon:{session_id}:{}:{}:{}:{}:{}:{}",
+            if usage.timed {
+                usage.timestamp.as_millis()
+            } else {
+                0
+            },
+            usage.kind,
+            usage.input_tokens,
+            usage.cache_creation_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens
+        );
+        let count = anonymous.entry(key.clone()).or_default();
+        *count += 1;
+        identities.push(format!("{key}:{count}"));
+    }
+    if let Some(id) = &usage.message_id {
+        identities.extend([
+            format!("response:{id}"),
+            format!("message:{id}"),
+            format!("provider:{id}"),
+        ]);
+    }
+    AntigravityUsageEvent {
+        timestamp: usage.timestamp,
+        timestamp_text: crate::format_rfc3339_millis(usage.timestamp),
+        session_id: session_id.to_string(),
+        model,
+        provider,
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_creation_tokens: usage.cache_creation_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        reasoning_tokens: 0,
+        total_output_tokens: usage.output_tokens,
+        total_tokens,
+        message_id: usage.message_id,
+        identities,
+        timestamp_rank: if usage.timed { 3 } else { 0 },
+        message_id_rank: 1,
+    }
 }
 
 fn resolve_transcript_line_model(
@@ -1029,6 +1094,15 @@ pub(super) fn merge_usage_event(
     duplicate: AntigravityUsageEvent,
 ) {
     target.input_tokens = target.input_tokens.max(duplicate.input_tokens);
+    // Transcript output already includes reasoning. A matching SQLite
+    // record splits it out. Do not add reasoning twice when the two meet.
+    let transcript =
+        |e: &AntigravityUsageEvent| e.identities.iter().any(|k| k.starts_with("transcript-"));
+    let combined_output = (transcript(target) || transcript(&duplicate)).then(|| {
+        target
+            .total_output_tokens
+            .max(duplicate.total_output_tokens)
+    });
     target.output_tokens = target.output_tokens.max(duplicate.output_tokens);
     target.cache_creation_tokens = target
         .cache_creation_tokens
@@ -1039,6 +1113,10 @@ pub(super) fn merge_usage_event(
         .total_output_tokens
         .max(duplicate.total_output_tokens)
         .max(target.output_tokens.saturating_add(target.reasoning_tokens));
+    if let Some(output) = combined_output {
+        target.total_output_tokens = output;
+        target.output_tokens = output.saturating_sub(target.reasoning_tokens);
+    }
     target.total_tokens = target
         .input_tokens
         .saturating_add(target.cache_creation_tokens)

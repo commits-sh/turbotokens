@@ -226,6 +226,7 @@ fn parse_command(
             let mut args = LiveArgs {
                 shared,
                 totals: false,
+                insights: false,
                 interval_ms: 100,
                 alert_cost: None,
                 alert_tokens: None,
@@ -241,6 +242,11 @@ fn parse_command(
                     continue;
                 }
                 match parser.next_flag()?.as_str() {
+                    "--insights" => {
+                        args.insights = true;
+                        args.totals = true;
+                        args.shared.json = true;
+                    }
                     "--totals" => {
                         args.totals = true;
                         args.shared.json = true;

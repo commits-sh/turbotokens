@@ -27,6 +27,7 @@ OPTIONS:
   -h, --help                           Display this help message
   -v, --version                        Display this version
   --totals                             Stream today's totals and tokens/min as NDJSON, without history or session identifiers
+  --insights                           Include model names, cache shares and 60s/300s activity windows (implies --totals)
   --no-cost                            Omit the cost field from --totals
   --interval <interval>                Poll interval in milliseconds (default: 100)
   --agent <agent>                      Agent to watch (choices: claude | codex | grok | antigravity | gemini) (default: claude)

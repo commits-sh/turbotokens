@@ -42,6 +42,9 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             tokens: args.alert_tokens,
         },
     );
+    if args.insights {
+        state.book.enable_insights();
+    }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
         Some(addr) => Some(MetricsServer::start(addr)?),
@@ -369,7 +372,8 @@ impl GrokLiveState {
         };
         self.book.add_contribution(&live_event);
         if self.live {
-            self.burn.push(live_event.total_tokens());
+            self.burn
+                .record(live_event.timestamp_ms, live_event.total_tokens());
         }
         self.book.push_recent(live_event.clone());
         self.accepted.push(live_event.clone());

@@ -57,6 +57,9 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
         },
     );
     state.totals_only = args.totals;
+    if args.insights {
+        state.book.enable_insights();
+    }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
         Some(addr) => Some(MetricsServer::start(addr)?),
@@ -451,8 +454,8 @@ impl CodexLiveState {
             feed_file(file, path, scan, bytes, &mut parsed);
             (Arc::clone(&file.project), file.file_id)
         };
-        for event in parsed {
-            self.accept_event(event, &project, file_id, events);
+        for (event, timed) in parsed {
+            self.accept_event(event, timed, &project, file_id, events);
         }
     }
 
@@ -532,6 +535,7 @@ impl CodexLiveState {
     fn accept_event(
         &mut self,
         mut event: CodexTokenUsageEvent,
+        timed: bool,
         project: &Arc<str>,
         file_id: usize,
         events: &mut Vec<LiveEvent>,
@@ -593,7 +597,7 @@ impl CodexLiveState {
             let previous = &mut self.accepted[index];
             self.book.subtract_contribution(previous);
             previous.cost = cost;
-            self.book.add_contribution(previous);
+            self.book.add_with_time(previous, timed);
             let offset = self.accepted.len() - index;
             if let Some(pending) = events.iter_mut().rev().nth(offset - 1) {
                 pending.cost = cost;
@@ -613,9 +617,10 @@ impl CodexLiveState {
             cost,
             agent: "codex",
         };
-        self.book.add_contribution(&live_event);
-        if self.live {
-            self.burn.push(live_event.total_tokens());
+        self.book.add_with_time(&live_event, timed);
+        if self.live && timed {
+            self.burn
+                .record(live_event.timestamp_ms, live_event.total_tokens());
         }
         self.book.push_recent(live_event.clone());
         if !self.totals_only {
@@ -731,7 +736,7 @@ fn feed_file(
     path: &Path,
     scan: &LiveScan<'_>,
     bytes: &[u8],
-    parsed: &mut Vec<CodexTokenUsageEvent>,
+    parsed: &mut Vec<(CodexTokenUsageEvent, bool)>,
 ) {
     let CodexFileState {
         cursor,
@@ -806,7 +811,7 @@ fn feed_file(
                         current_service_tier,
                         &mut |event| {
                             if !fork.skip(path, &event) {
-                                parsed.push(event);
+                                parsed.push((event, true));
                             }
                             Ok(())
                         },
@@ -814,7 +819,7 @@ fn feed_file(
                 }
             }
             Some(CodexLineKind::Headless) => {
-                let mut accept = |event: CodexTokenUsageEvent| {
+                let mut accept = |event: CodexTokenUsageEvent, timed: bool| {
                     let key = (
                         event.timestamp.clone(),
                         [
@@ -835,7 +840,7 @@ fn feed_file(
                     }
                     *seen += 1;
                     if !fork.skip(path, &event) {
-                        parsed.push(event);
+                        parsed.push((event, timed));
                     }
                     Ok(())
                 };
@@ -1230,6 +1235,24 @@ mod tests {
         state.poll_file(&dir, &path, &fs::metadata(&path).unwrap(), &mut events);
         assert_eq!(events.len(), 2);
         assert_eq!(state.book.today_totals.total(), 240);
+    }
+
+    #[test]
+    fn undated_exec_usage_never_claims_file_modification_as_generation_time() {
+        let fixture = fs_fixture!({"sessions/exec.jsonl": "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":20,\"output_tokens\":4}}\n"});
+        let mut state = live_state();
+        state.live = true;
+        let mut events = Vec::new();
+        let path = fixture.path("sessions/exec.jsonl");
+        state.poll_file(
+            &fixture.path("sessions"),
+            &path,
+            &fs::metadata(&path).unwrap(),
+            &mut events,
+        );
+        assert_eq!(events[0].total_tokens(), 24);
+        assert_eq!(state.burn.rate(), 0.0);
+        assert_eq!(state.book.sessions_active(), 0);
     }
 
     #[test]

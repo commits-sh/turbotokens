@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `stream --insights` for trailing 60- and 300-second usage, per-model costs, cache shares and five one-minute buckets. Exclude delayed imports and future timestamps from the arrival rate.
+- Include transcript-only Antigravity sessions in reports and keep copied databases from replaying anonymous turns.
+
 - End `--last` reports at today's date in the selected time zone. This keeps tomorrow's logs from a machine with a fast clock out of daily, weekly, monthly and dashboard totals.
 
 ## 1.3.0 · 2026-12-12
