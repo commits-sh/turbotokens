@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://commits.sh/download/mac"><strong>Mac&nbsp;dashboard&nbsp;↗</strong></a> ·
   <a href="#install">CLI</a> ·
+  <a href="https://commits.sh/docs/turbotokens">Docs</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
@@ -172,6 +173,8 @@ Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the priva
 ## Build with Turbo Tokens
 
 Get a daily report as JSON, follow individual events, or read a fresh total each time it changes.
+
+[Developer guide](https://commits.sh/docs/turbotokens) · [Markdown for agents](https://commits.sh/docs/turbotokens.md) · [Runnable examples](examples/README.md)
 
 ```sh
 turbotokens daily --by-agent --json --offline
