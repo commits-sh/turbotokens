@@ -1,75 +1,14 @@
-use std::collections::BTreeMap;
-
-use serde_json::{Value, json};
-
-use crate::{
-    BucketKind, LoadedEntry, Result, SessionAccumulator,
-    cli::{AgentReportKind, WeekDay},
-    summarize_by_key, summarize_summaries_by_bucket, totals_json,
-};
-
-pub(crate) fn report_from_rows(rows: &[crate::UsageSummary], kind: AgentReportKind) -> Value {
-    let rows_json = rows
-        .iter()
-        .map(|row| {
-            turbotokens_core::agent_summary_json(row, kind, kind == AgentReportKind::Session)
-        })
-        .collect::<Vec<_>>();
-    json!({
-        rows_key(kind): rows_json,
-        "totals": totals_json(rows),
-    })
-}
+pub use turbotokens_adapter_common::period::report_from_rows;
 
 pub fn summarize_entries(
-    entries: &[LoadedEntry],
-    kind: AgentReportKind,
-) -> Result<Vec<crate::UsageSummary>> {
-    match kind {
-        AgentReportKind::Daily => summarize_by_key(
-            entries,
-            |entry| entry.date.clone(),
-            |date| (date.to_string(), None),
-        ),
-        AgentReportKind::Monthly => {
-            let daily = summarize_entries(entries, AgentReportKind::Daily)?;
-            Ok(summarize_summaries_by_bucket(
-                &daily,
-                BucketKind::Monthly,
-                WeekDay::Sunday,
-            ))
-        }
-        AgentReportKind::Session => {
-            let mut groups = BTreeMap::<String, SessionAccumulator>::new();
-            for entry in entries {
-                groups
-                    .entry(entry.session_id.to_string())
-                    .or_default()
-                    .add_entry(entry);
-            }
-            groups
-                .into_values()
-                .map(SessionAccumulator::into_summary)
-                .collect()
-        }
-        AgentReportKind::Weekly => {
-            let daily = summarize_entries(entries, AgentReportKind::Daily)?;
-            Ok(summarize_summaries_by_bucket(
-                &daily,
-                BucketKind::Weekly,
-                WeekDay::Sunday,
-            ))
-        }
-    }
-}
-
-fn rows_key(kind: AgentReportKind) -> &'static str {
-    match kind {
-        AgentReportKind::Daily => "daily",
-        AgentReportKind::Weekly => "weekly",
-        AgentReportKind::Monthly => "monthly",
-        AgentReportKind::Session => "sessions",
-    }
+    entries: &[crate::LoadedEntry],
+    kind: crate::cli::AgentReportKind,
+) -> crate::Result<Vec<crate::UsageSummary>> {
+    turbotokens_adapter_common::period::summarize_with_week_start(
+        entries,
+        kind,
+        crate::cli::WeekDay::Sunday,
+    )
 }
 
 #[cfg(test)]
@@ -77,7 +16,11 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
-    use crate::{PricingMap, cli::SharedArgs, load_entries};
+    use crate::{
+        LoadedEntry, PricingMap,
+        cli::{AgentReportKind, SharedArgs},
+        load_entries,
+    };
     use turbotokens_test_support::{EnvVarsGuard, fs_fixture, muse};
 
     fn fixture_entries() -> Vec<LoadedEntry> {

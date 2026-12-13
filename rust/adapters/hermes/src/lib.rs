@@ -1,6 +1,9 @@
 use turbotokens_adapter_common::{filter_loaded_entries_by_date, read_files_parallel};
 use turbotokens_core::*;
 
+mod ledger;
+mod live;
+pub use live::run_live;
 mod loader;
 mod parser;
 mod paths;
@@ -33,8 +36,12 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
             shared.no_cost,
         );
     }
+    const TITLE: &str = "Hermes Token Usage Report";
+    if turbotokens_adapter_common::period::try_print_narrow(TITLE, &rows, args.kind, &shared)? {
+        return Ok(());
+    }
     print_usage_table(
-        "Hermes Token Usage Report",
+        TITLE,
         turbotokens_core::first_column(args.kind),
         &rows,
         &shared,

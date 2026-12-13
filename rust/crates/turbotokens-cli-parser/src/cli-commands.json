@@ -159,6 +159,18 @@
 			{
 				"name": "muse",
 				"description": "Show Muse usage commands"
+			},
+			{
+				"name": "openrouter",
+				"description": "Show OpenRouter usage commands"
+			},
+			{
+				"name": "grokbot",
+				"description": "Show Grok Bot usage commands"
+			},
+			{
+				"name": "t3code",
+				"description": "Show Claude Code and Codex sessions linked by T3 Code"
 			}
 		]
 	},
@@ -542,12 +554,16 @@
 		},
 		{
 			"path": ["hermes"],
-			"description": "Usage reports for hermes.",
+			"description": "Usage reports for Hermes.",
 			"usage": "turbotokens hermes <COMMANDS>",
 			"commands": [
 				{
 					"name": "daily",
 					"description": "Show Hermes usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show Hermes usage grouped by week"
 				},
 				{
 					"name": "monthly",
@@ -563,6 +579,12 @@
 			"path": ["hermes", "daily"],
 			"description": "Show Hermes usage grouped by date",
 			"usage": "turbotokens hermes daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["hermes", "weekly"],
+			"description": "Show Hermes usage grouped by week",
+			"usage": "turbotokens hermes weekly <OPTIONS>",
 			"options": "agent_period_options"
 		},
 		{
@@ -1090,6 +1112,127 @@
 			"description": "Show Muse usage grouped by session",
 			"usage": "turbotokens muse session <OPTIONS>",
 			"options": "agent_options"
+		},
+		{
+			"path": ["openrouter"],
+			"description": "Read Codie’s recorded OpenRouter usage.",
+			"usage": "turbotokens openrouter <COMMANDS>",
+			"commands": [
+				{
+					"name": "daily",
+					"description": "Show OpenRouter usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show OpenRouter usage grouped by week"
+				},
+				{
+					"name": "monthly",
+					"description": "Show OpenRouter usage grouped by month"
+				},
+				{
+					"name": "session",
+					"description": "Show OpenRouter usage grouped by generation"
+				}
+			]
+		},
+		{
+			"path": ["openrouter", "daily"],
+			"description": "Show OpenRouter usage grouped by date",
+			"usage": "turbotokens openrouter daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["openrouter", "weekly"],
+			"description": "Show OpenRouter usage grouped by week",
+			"usage": "turbotokens openrouter weekly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["openrouter", "monthly"],
+			"description": "Show OpenRouter usage grouped by month",
+			"usage": "turbotokens openrouter monthly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["openrouter", "session"],
+			"description": "Show OpenRouter usage grouped by generation",
+			"usage": "turbotokens openrouter session <OPTIONS>",
+			"options": "agent_options"
+		},
+		{
+			"path": ["grokbot"],
+			"description": "Read Grok Bot rows from GROK_BOT_USAGE_CSV.",
+			"usage": "turbotokens grokbot <COMMANDS>",
+			"commands": [
+				{
+					"name": "daily",
+					"description": "Show Grok Bot usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show Grok Bot usage grouped by week"
+				},
+				{
+					"name": "monthly",
+					"description": "Show Grok Bot usage grouped by month"
+				}
+			]
+		},
+		{
+			"path": ["grokbot", "daily"],
+			"description": "Show Grok Bot usage grouped by date",
+			"usage": "turbotokens grokbot daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["grokbot", "weekly"],
+			"description": "Show Grok Bot usage grouped by week",
+			"usage": "turbotokens grokbot weekly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["grokbot", "monthly"],
+			"description": "Show Grok Bot usage grouped by month",
+			"usage": "turbotokens grokbot monthly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code"],
+			"description": "Show native sessions linked by T3 Code. Includes activity outside T3. Already included in all-agent totals.",
+			"usage": "turbotokens t3code <COMMANDS>",
+			"commands": [
+				{
+					"name": "daily",
+					"description": "Show T3-linked session usage grouped by date"
+				},
+				{
+					"name": "weekly",
+					"description": "Show T3-linked session usage grouped by week"
+				},
+				{
+					"name": "monthly",
+					"description": "Show T3-linked session usage grouped by month"
+				}
+			]
+		},
+		{
+			"path": ["t3code", "daily"],
+			"description": "Show T3-linked session usage grouped by date",
+			"usage": "turbotokens t3code daily <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code", "weekly"],
+			"description": "Show T3-linked session usage grouped by week",
+			"usage": "turbotokens t3code weekly <OPTIONS>",
+			"options": "agent_period_options"
+		},
+		{
+			"path": ["t3code", "monthly"],
+			"description": "Show T3-linked session usage grouped by month",
+			"usage": "turbotokens t3code monthly <OPTIONS>",
+			"options": "agent_period_options"
 		}
 	]
 }

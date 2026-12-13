@@ -34,7 +34,7 @@ use crate::{
 pub use live::run_live;
 #[doc(hidden)]
 pub use paths::timestamp_from_line;
-pub use paths::{claude_paths, usage_files};
+pub use paths::{claude_paths, native_session_id, usage_files};
 pub(crate) use paths::{extract_project, extract_session_parts};
 pub use resident::ResidentIndex;
 
@@ -84,6 +84,22 @@ fn load_entries_inner(
     load_entries_from_files(shared, project_filter, &files)
 }
 
+/// Load a metadata-selected subset with the caller's already loaded prices.
+/// Use the ordinary Claude parser and cross-file duplicate handling.
+pub fn selected_entries(
+    files: &[PathBuf],
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+) -> Result<Vec<LoadedEntry>> {
+    parse_selected(
+        files,
+        shared,
+        None,
+        (shared.mode != CostMode::Display).then_some(pricing),
+        true,
+    )
+}
+
 fn load_entries_from_files(
     shared: &SharedArgs,
     project_filter: Option<&str>,
@@ -102,10 +118,27 @@ fn load_entries_from_files(
             shared.pricing_overrides.iter(),
         ))
     };
+    parse_selected(files, shared, project_filter, pricing.as_ref(), false)
+}
+
+fn parse_selected(
+    files: &[PathBuf],
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+    pricing: Option<&PricingMap>,
+    linked: bool,
+) -> Result<Vec<LoadedEntry>> {
     let tz = parse_tz(shared.timezone.as_deref());
     let mode = shared.mode;
     let loaded_files = read_files_parallel(files, shared.single_thread, |file| {
-        read_usage_file(file, tz.as_ref(), mode, pricing.as_ref())
+        let mut result = read_usage_file(file, tz.as_ref(), mode, pricing);
+        if linked && let Some(id) = native_session_id(file) {
+            let session = Arc::<str>::from(id);
+            for entry in &mut result.entries {
+                entry.session_id = session.clone();
+            }
+        }
+        result
     });
     let loaded_entry_count = loaded_files
         .iter()

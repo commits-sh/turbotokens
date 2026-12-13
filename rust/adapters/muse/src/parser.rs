@@ -211,6 +211,7 @@ pub(super) struct MuseUsageEntry {
     /// loader decides whether it counts, because that depends on other logs.
     pub(super) reminder: Option<MuseReminder>,
     pub(super) timestamp: TimestampMs,
+    pub(super) timed: bool,
     pub(super) session_id: String,
     pub(super) model: String,
     pub(super) tokens: MuseTokens,
@@ -225,8 +226,9 @@ pub(super) struct MuseReminder {
     pub(super) child_side: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct MuseSessionFile {
+    last_model: Option<String>,
     pub(super) entries: Vec<MuseUsageEntry>,
     pub(super) project_path: Option<String>,
     pub(super) version: Option<String>,
@@ -253,6 +255,12 @@ pub(super) fn read_session_file(path: &Path) -> Result<MuseSessionFile> {
 }
 
 fn parse_session_content(content: &[u8], path: &Path) -> MuseSessionFile {
+    let mut file = MuseSessionFile::default();
+    append_content(content, path, &mut file);
+    file
+}
+
+pub(super) fn append_content(content: &[u8], path: &Path, file: &mut MuseSessionFile) {
     // Every usage line contains the quoted event kind, every reminder
     // attribution its quoted owner type, and every metadata line its payload
     // type. Tool results that merely mention these carry them escaped inside a
@@ -267,16 +275,15 @@ fn parse_session_content(content: &[u8], path: &Path) -> MuseSessionFile {
         path,
         dir_name: session_id_from_path(path),
         fallback_timestamp: None,
-        main_model: None,
+        main_model: file.last_model.take(),
     };
-    let mut file = MuseSessionFile::default();
     for line in jsonl::records::<MuseLine>(content, Some(&prefilter)) {
         if line.retained_frame.is_some() {
             continue;
         }
         match line.payload_type.as_deref() {
             Some(RUNTIME_SESSION_PAYLOAD) => {
-                if let Some(entry) = usage_entry(line, &mut state, &mut file) {
+                if let Some(entry) = usage_entry(line, &mut state, file) {
                     file.entries.push(entry);
                 }
             }
@@ -294,7 +301,7 @@ fn parse_session_content(content: &[u8], path: &Path) -> MuseSessionFile {
             _ => {}
         }
     }
-    file
+    file.last_model = state.main_model;
 }
 
 fn usage_entry(
@@ -362,6 +369,7 @@ fn usage_entry(
         record_id,
         usage_id,
         reminder,
+        timed: line.recorded_at.is_some(),
         timestamp,
         session_id,
         model,
@@ -443,7 +451,7 @@ fn timestamp_from_micros(micros: i64) -> TimestampMs {
     TimestampMs::from_millis(micros.div_euclid(1_000))
 }
 
-fn file_modified_timestamp(path: &Path) -> TimestampMs {
+pub(super) fn file_modified_timestamp(path: &Path) -> TimestampMs {
     fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()

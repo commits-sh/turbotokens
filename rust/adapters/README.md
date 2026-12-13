@@ -10,6 +10,17 @@ report rendering, date handling, progress, pricing fetcher lifecycle, file
 walking, dedupe, and aggregation should stay in `turbotokens-core` or
 `turbotokens-adapter-common` when the source data allows it.
 
+## Which reader owns the count?
+
+- [OpenRouter](openrouter) stores [Codie generation receipts](../../examples/README.md#compare-codie-models). The same provider serving another agent stays in that agent's native logs.
+- [Grok Bot](grokbot) reads a single explicit Cursor CSV. [Grok Build](grok) owns its own log format.
+- [Hermes](hermes) and [Muse](muse) reconcile overlapping counters or records before aggregating.
+- [T3 Code](t3code) filters the existing [Claude Code](claude) and [Codex](codex) sources. It never adds another source to combined reports.
+
+New foreground readers should use `common/src/live/feed.rs`. Readers that can replace earlier rows should reconcile whole snapshots through `common/src/live/snapshot.rs`. Keep a row's reporting date separate from the time of its observed activity. The [source replay](../bench/agent-sources.py) checks corrections, duplicates and clocks using disposable histories.
+
+## Implementation
+
 Use one crate per agent, in `adapters/<agent>/`. The usual shape is:
 
 - `Cargo.toml` - narrow shared and source-specific dependencies.

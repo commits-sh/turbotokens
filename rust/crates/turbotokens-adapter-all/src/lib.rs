@@ -19,12 +19,14 @@ mod adapter {
     pub use turbotokens_adapter_gemini as gemini;
     pub use turbotokens_adapter_goose as goose;
     pub use turbotokens_adapter_grok as grok;
+    pub use turbotokens_adapter_grokbot as grokbot;
     pub use turbotokens_adapter_hermes as hermes;
     pub use turbotokens_adapter_kilo as kilo;
     pub use turbotokens_adapter_kimi as kimi;
     pub use turbotokens_adapter_muse as muse;
     pub use turbotokens_adapter_openclaw as openclaw;
     pub use turbotokens_adapter_opencode as opencode;
+    pub use turbotokens_adapter_openrouter as openrouter;
     pub use turbotokens_adapter_pi as pi;
     pub use turbotokens_adapter_qwen as qwen;
     pub use turbotokens_adapter_zcode as zcode;

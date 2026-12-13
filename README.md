@@ -8,13 +8,14 @@
 </p>
 
 <p align="center">
-  <strong>Track tokens and estimated cost across 19 coding agents.</strong><br>
+  <strong>Track tokens and cost across your coding agents.</strong><br>
   Follow a session live, find the model behind a spike, or compare machines.
 </p>
 
 <p align="center">
   <a href="https://commits.sh/download/mac"><strong>Mac&nbsp;dashboard&nbsp;↗</strong></a> ·
   <a href="#install">CLI</a> ·
+  <a href="https://commits.sh/docs/turbotokens">Docs</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="#benchmarks">Benchmarks</a>
 </p>
@@ -104,7 +105,7 @@ brew install commits-sh/tap/turbotokens
 </details>
 
 <details>
-<summary><strong>All 19 supported agents</strong></summary>
+<summary><strong>All 19 agents in v1.3.0</strong></summary>
 
 | | | |
 | :--- | :--- | :--- |
@@ -116,9 +117,29 @@ brew install commits-sh/tap/turbotokens
 | [pi-agent](rust/adapters/pi) · `pi` | [Antigravity](rust/adapters/antigravity) · `antigravity` | [ZCode](rust/adapters/zcode) · `zcode` |
 | [Muse](rust/adapters/muse) · `muse` | | |
 
-Agent formats differ. Available model, project, cache, and session details depend on what each agent records. Live mode supports Claude Code, Codex, Grok Build, Antigravity (`agy`), and Gemini CLI (`gemini`). [Adapter notes →](rust/adapters/README.md)
+Model, project, cache and session details depend on what each agent records. In v1.3.0 you can watch Claude Code, Codex, Grok Build, Antigravity (`agy`) and Gemini CLI (`gemini`) live. [Adapter notes →](rust/adapters/README.md)
 
 </details>
+
+### Compare models on the same work
+
+**Available in [source builds](#build-from-source).** In [six sample Codie requests](examples/README.md#compare-codie-models), two reviewer models averaged **$0.003** and **$0.007** per request. The cheaper one hit its output limit once. Compare the charge, wait time and finish reason together.
+
+```sh
+OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
+  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+```
+
+The example runs from the repository root without an account. The data is synthetic. One builder request has an unknown charge so you can see how a partial bill looks.
+
+| Source build | What you can measure |
+| --- | --- |
+| [Codie via OpenRouter](rust/adapters/openrouter) | Served model, role, recorded charge, first-token time, p50 and p95 latency |
+| [T3 Code](rust/adapters/t3code) | Linked Claude Code and Codex sessions, with coverage and a provider split |
+| [Hermes](rust/adapters/hermes) · [Muse](rust/adapters/muse) | Model switches, cache usage and recent activity when the source records a time |
+| [Grok Bot](rust/adapters/grokbot) | Tokens and recorded cost from one Cursor usage export |
+
+[Live commands and limits for each source →](docs/usage.md#choose-a-local-source)
 
 <a id="watch-your-agents-work"></a>
 
@@ -128,7 +149,7 @@ Agent formats differ. Available model, project, cache, and session details depen
 turbotokens live --agent codex --offline
 ```
 
-Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Choose `claude` (default), `codex` or `grok`. Native v1.2.0 and later also support `gemini` and `antigravity`. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
+Watch today's counters, recent token rate and active sessions update as the agent writes to disk. The v1.3.0 options are `claude` (default), `codex`, `grok`, `gemini` and `antigravity`. [Source builds](docs/usage.md#choose-a-local-source) add five more views. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
@@ -152,6 +173,8 @@ Run from the repository root with Turbo Tokens v1.3.0+ on `PATH`. Open the priva
 ## Build with Turbo Tokens
 
 Get a daily report as JSON, follow individual events, or read a fresh total each time it changes.
+
+[Developer guide](https://commits.sh/docs/turbotokens) · [Markdown for agents](https://commits.sh/docs/turbotokens.md) · [Runnable examples](examples/README.md)
 
 ```sh
 turbotokens daily --by-agent --json --offline

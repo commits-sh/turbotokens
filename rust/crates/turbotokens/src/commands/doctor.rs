@@ -11,7 +11,7 @@ use turbotokens_core::cache_dir::{CacheRoot, cache_root_from_env};
 
 use crate::{
     Result,
-    adapter::{antigravity, claude, gemini, muse},
+    adapter::{antigravity, claude, gemini, grokbot, muse, openrouter},
     cli::SharedArgs,
     cli_error, home,
     pricing::PricingMap,
@@ -211,6 +211,12 @@ fn check_other_agents() -> Check {
     // Muse honors MUSE_DATA_DIR and XDG_DATA_HOME; ask the adapter.
     if !muse::sessions_dirs().is_empty() {
         detected.push("muse");
+    }
+    if openrouter::has_data() {
+        detected.push("openrouter");
+    }
+    if grokbot::has_data() {
+        detected.push("grokbot");
     }
     if detected.is_empty() {
         Check::new("other agents", Status::Info, "no other agents detected")
@@ -538,6 +544,10 @@ mod tests {
             ("GEMINI_CLI_HOME", None),
             ("ANTIGRAVITY_DATA_DIR", None),
             ("MUSE_DATA_DIR", None),
+            ("OPENROUTER_USAGE_DIR", None),
+            ("COMMITS_HARNESS_DIR", None),
+            ("GROK_BOT_USAGE_CSV", None),
+            ("XDG_STATE_HOME", None),
             ("XDG_DATA_HOME", None),
         ]);
 
@@ -570,6 +580,10 @@ mod tests {
             ),
             ("ANTIGRAVITY_DATA_DIR", None),
             ("MUSE_DATA_DIR", None),
+            ("OPENROUTER_USAGE_DIR", None),
+            ("COMMITS_HARNESS_DIR", None),
+            ("GROK_BOT_USAGE_CSV", None),
+            ("XDG_STATE_HOME", None),
             ("XDG_DATA_HOME", None),
         ]);
 

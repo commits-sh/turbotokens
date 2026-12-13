@@ -869,6 +869,10 @@ pub(super) fn isolated_agent_env(
         "QWEN_DATA_DIR",
         "ZCODE_HOME",
         "MUSE_DATA_DIR",
+        "OPENROUTER_USAGE_DIR",
+        "COMMITS_HARNESS_DIR",
+        "GROK_BOT_USAGE_CSV",
+        "XDG_STATE_HOME",
         "XDG_DATA_HOME",
     ]
     .into_iter()

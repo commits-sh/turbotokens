@@ -31,6 +31,9 @@ turbotokens-adapter-hermes.workspace = true
 turbotokens-adapter-kilo.workspace = true
 turbotokens-adapter-kimi.workspace = true
 turbotokens-adapter-muse.workspace = true
+turbotokens-adapter-openrouter.workspace = true
+turbotokens-adapter-grokbot.workspace = true
+turbotokens-adapter-t3code.workspace = true
 turbotokens-adapter-openclaw.workspace = true
 turbotokens-adapter-opencode.workspace = true
 turbotokens-adapter-pi.workspace = true
@@ -49,6 +52,8 @@ ureq.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+sqlite.workspace = true
 turbotokens-test-support.workspace = true
 
 # mimalloc measurably beats the system allocator on the allocation-heavy

@@ -42,6 +42,10 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
             let start_of_week = args.start_of_week;
             Some((&mut args.shared, PeriodUnit::Week, start_of_week))
         }
+        // Preserve the existing Sunday grouping on these two direct reports.
+        Some(Command::Muse(args) | Command::ZCode(args)) => {
+            agent_window_target(args, WeekDay::Sunday)
+        }
         Some(
             Command::All(args)
             | Command::Codex(args)
@@ -60,9 +64,10 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
             | Command::Kimi(args)
             | Command::Qwen(args)
             | Command::OpenClaw(args)
-            | Command::ZCode(args)
-            | Command::Muse(args),
-        ) => agent_window_target(args),
+            | Command::GrokBot(args)
+            | Command::T3Code(args)
+            | Command::OpenRouter(args),
+        ) => agent_window_target(args, UNIFIED_WEEK_START),
         Some(
             Command::Session(_)
             | Command::Blocks(_)
@@ -79,12 +84,12 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
     }
 }
 
-/// Every report that buckets by week outside of `turbotokens claude weekly` starts
-/// the week on Monday, so the window has to as well.
+/// Keep each --last window on the same boundary as its report buckets.
 const UNIFIED_WEEK_START: WeekDay = WeekDay::Monday;
 
 fn agent_window_target(
     args: &mut AgentCommandArgs,
+    start_of_week: WeekDay,
 ) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)> {
     let unit = match args.kind {
         AgentReportKind::Daily => PeriodUnit::Day,
@@ -92,7 +97,7 @@ fn agent_window_target(
         AgentReportKind::Monthly => PeriodUnit::Month,
         AgentReportKind::Session => return None,
     };
-    Some((&mut args.shared, unit, UNIFIED_WEEK_START))
+    Some((&mut args.shared, unit, start_of_week))
 }
 
 #[cfg(test)]
@@ -193,6 +198,38 @@ mod tests {
             monthly,
             last_periods_since(PeriodUnit::Month, 1, &today, WeekDay::Monday)
         );
+    }
+
+    #[test]
+    fn weekly_last_uses_each_report_boundary_over_the_weekend() {
+        for (date, monday, sunday) in [
+            ("2026-12-12", "20261207", "20261206"),
+            ("2026-12-13", "20261207", "20261213"),
+            ("2026-12-14", "20261214", "20261213"),
+        ] {
+            let now = parse_ts_timestamp(&format!("{date}T12:00:00Z")).unwrap();
+            let week = || agent_command(AgentReportKind::Weekly, 1);
+            for (command, expected) in [
+                (Command::OpenRouter(week()), monday),
+                (Command::GrokBot(week()), monday),
+                (Command::T3Code(week()), monday),
+                (Command::Hermes(week()), monday),
+                (Command::Muse(week()), sunday),
+                (Command::ZCode(week()), sunday),
+            ] {
+                let mut cli = Cli {
+                    command: Some(command),
+                    shared: SharedArgs::with_defaults(),
+                };
+                resolve_at(&mut cli, now).unwrap();
+                let (shared, _, _) = window_target(&mut cli).unwrap();
+                assert_eq!(shared.since.as_deref(), Some(expected));
+                assert_eq!(
+                    shared.until.as_deref(),
+                    Some(date.replace('-', "").as_str())
+                );
+            }
+        }
     }
 
     #[test]

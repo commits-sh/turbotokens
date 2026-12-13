@@ -38,6 +38,9 @@ pub enum Command {
     Wrapped(WrappedArgs),
     ZCode(AgentCommandArgs),
     Muse(AgentCommandArgs),
+    OpenRouter(AgentCommandArgs),
+    GrokBot(AgentCommandArgs),
+    T3Code(AgentCommandArgs),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +136,11 @@ pub enum LiveAgent {
     Codex,
     Grok,
     Antigravity,
+    GrokBot,
+    OpenRouter,
+    Muse,
+    Hermes,
+    T3Code,
     Gemini,
 }
 
@@ -289,7 +297,15 @@ pub const ZCODE_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
     ("session", AgentReportKind::Session),
 ];
 
-pub const MUSE_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
+pub const HERMES_AGENT_REPORTS: &[(&str, AgentReportKind)] = PERIOD_SESSION_REPORTS;
+pub const OPENROUTER_AGENT_REPORTS: &[(&str, AgentReportKind)] = PERIOD_SESSION_REPORTS;
+pub const PERIOD_AGENT_REPORTS: &[(&str, AgentReportKind)] = &[
+    ("daily", AgentReportKind::Daily),
+    ("weekly", AgentReportKind::Weekly),
+    ("monthly", AgentReportKind::Monthly),
+];
+pub const MUSE_AGENT_REPORTS: &[(&str, AgentReportKind)] = PERIOD_SESSION_REPORTS;
+const PERIOD_SESSION_REPORTS: &[(&str, AgentReportKind)] = &[
     ("daily", AgentReportKind::Daily),
     ("weekly", AgentReportKind::Weekly),
     ("monthly", AgentReportKind::Monthly),

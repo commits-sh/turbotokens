@@ -3,7 +3,11 @@
 //! metrics endpoint. Each agent adapter owns its log parsing and feeds this
 //! module plain [`LiveEvent`]s.
 
+mod feed;
 mod insights;
+pub use insights::safe_label as safe_model_label;
+pub mod snapshot;
+pub use feed::{Feed, Frame, run_feed};
 
 use std::{
     collections::VecDeque,
@@ -39,7 +43,7 @@ pub struct LiveEvent {
     pub model: Option<String>,
     pub usage: TokenUsageRaw,
     pub cost: f64,
-    /// Live source: `claude`, `codex`, `grok`, `antigravity`, or `gemini`.
+    /// Stable live source name used by the CLI.
     pub agent: &'static str,
 }
 
@@ -204,6 +208,20 @@ impl LiveBook {
         }
     }
 
+    // A changed cumulative balance supplies activity information only for
+    // its observed growth. The full balance is already in the reporting day.
+    fn observe_counter_growth(&mut self, event: &LiveEvent) {
+        if let Some(window) = self.insights.as_mut() {
+            window.add(event);
+        }
+        if let Some(session) = self
+            .sessions
+            .get_mut(&(event.project.clone(), event.session_id.clone()))
+        {
+            session.last_activity_ms = session.last_activity_ms.max(event.timestamp_ms);
+        }
+    }
+
     pub fn subtract_contribution(&mut self, event: &LiveEvent) {
         self.subtract_with_time(event, true);
     }
@@ -251,6 +269,7 @@ impl LiveBook {
         let mut sessions = self
             .sessions
             .iter()
+            .filter(|(_, stats)| stats.last_activity_ms > 0)
             .map(|((_, session_id), stats)| SessionView {
                 project: stats.project.to_string(),
                 session_id: session_id.to_string(),
@@ -531,13 +550,33 @@ impl TotalsStream {
 }
 
 pub fn write_human_line(out: &mut impl Write, event: &LiveEvent) -> io::Result<()> {
+    write_labeled_human_line(out, event, None, false)
+}
+
+fn write_labeled_human_line(
+    out: &mut impl Write,
+    event: &LiveEvent,
+    source: Option<&str>,
+    no_cost: bool,
+) -> io::Result<()> {
+    let when = match source {
+        Some("date") => event.date.clone(),
+        Some("fileDay") => format!("{} (file date)", event.date),
+        Some("sessionStart") => format!("{} (session start)", event.date),
+        _ => format_rfc3339_millis(TimestampMs::from_millis(event.timestamp_ms)),
+    };
+    let cost = if no_cost {
+        String::new()
+    } else {
+        format!("  ${:.4}", event.cost)
+    };
     writeln!(
         out,
-        "{}  {}  {} tok  ${:.4}  {}/{}",
-        format_rfc3339_millis(TimestampMs::from_millis(event.timestamp_ms)),
+        "{}  {}  {} tok{}  {}/{}",
+        when,
         escape_terminal_text(event.model.as_deref().unwrap_or("unknown")),
         format_number(event.total_tokens()),
-        event.cost,
+        cost,
         escape_terminal_text(&event.project),
         escape_terminal_text(&event.session_id),
     )?;

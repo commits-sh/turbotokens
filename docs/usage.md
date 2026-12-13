@@ -48,6 +48,26 @@ turbotokens dashboard --demo --out sample.html
 
 The default output path is `turbotokens.html`. Existing files are protected. `--out -` writes to stdout. The command runs offline. `--demo` skips agent discovery. A personal HTML export can include device or model identifiers and usage dates. See the [data guide](../examples/README.md#interpret-the-numbers) for metric definitions and limitations.
 
+## Choose a local source
+
+Weekly reports for OpenRouter, Grok Bot, T3 Code and Hermes start on Monday, like the combined report. Muse and ZCode keep their Sunday start. In a source build, `--last 1` respects those boundaries. Use explicit dates when comparing reports with different weekly calendars.
+
+These additions require a [source build](../README.md#build-from-source). See [installation](installation.md) for the v1.3.0 release. Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
+
+| Command | Where usage comes from | When the count moves |
+| --- | --- | --- |
+| `turbotokens openrouter daily --offline --json` | [Codie receipts](../rust/adapters/openrouter) in the local harness directory | When a request returns reconciled usage |
+| `turbotokens t3code daily --offline --json` | [Strong T3 Code v2 links](../rust/adapters/t3code) to local Claude Code and Codex files | When those native files or links change |
+| `turbotokens hermes daily --offline --json` | [Hermes](../rust/adapters/hermes) session and model counters in `state.db` | When the local transaction commits |
+| `turbotokens muse daily --offline --json` | [Muse](../rust/adapters/muse) session and subagent logs | When a complete record arrives |
+| `turbotokens grokbot daily --offline --json` | [Grok Bot](../rust/adapters/grokbot) slots in one file named by `GROK_BOT_USAGE_CSV` | When you refresh the export |
+
+OpenRouter here is a route used by Codie. An account total could also include calls from Hermes or other agents already counted. Turbo Tokens reads the Codie receipts and leaves account-wide reconciliation to you. [Run the model comparison](../examples/README.md#compare-codie-models) with no account.
+
+T3 is a view of native provider history. It may include earlier activity outside T3. Check `coverage` before relying on it. The combined report counts those native files once and never scans the T3 database.
+
+For recorded charges in the OpenRouter and Grok Bot reports, check `billing.complete`. A partial total includes only known charges. Set `TURBOTOKENS_REQUIRE_PRICING=1` to reject JSON exports containing missing charges. Pair it with `--no-cost` for a tokens-only export that needs no prices.
+
 ## Live mode
 
 Grok live mode and `stream` require **v1.1.3 or newer**. Antigravity (`antigravity` or `agy`) and Gemini CLI (`gemini`) live/stream support arrived in **v1.2.0** (with `gemini weekly`, `gemini limits`, `antigravity statusline`, and Antigravity capacity estimates in **v1.2.1**).
@@ -63,7 +83,7 @@ turbotokens live --agent gemini
 turbotokens live --interval 250
 ```
 
-Live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
+In v1.3.0 live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. [Source builds](#choose-a-local-source) also accept `openrouter`, `t3code`, `muse`, `hermes` and `grokbot`. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
 
 Press Ctrl-C to stop.
 
@@ -113,6 +133,20 @@ timestamps from that arrival rate. They still count toward their dated
 totals. The 60- and 300-second windows cross midnight, while today's
 breakdown resets in the chosen time zone. Replace each snapshot in full.
 
+### Check when usage happened
+
+```sh
+turbotokens stream --agent openrouter --insights --offline
+turbotokens stream --agent t3code --insights --offline
+turbotokens stream --agent hermes --insights --offline
+turbotokens stream --agent muse --insights --offline
+GROK_BOT_USAGE_CSV="$HOME/Downloads/usage.csv" turbotokens stream --agent grokbot --insights --offline
+```
+
+A collector can have a fresh heartbeat while the agent is idle. In a raw feed check `timeSource` and `reportDate`. A `date` or `fileDay` event has `timestamp: null`. A Hermes `sessionStart` identifies the reporting day. Only newly observed counter growth with a usable `lastSeen` time enters the activity windows. A restart preserves daily totals and begins a fresh observation window for those cumulative counters.
+
+A replacement export, a provider correction, a revised price or a link removal can change totals without producing a new usage event. Build counters from `--totals` or `--insights`. Raw streams are useful for inspecting arrivals and cannot express all corrections. When a selected input becomes unreadable, the reader stops sending totals and retries. Expire the last observation after 90 seconds.
+
 ### Stream token events
 
 The `stream` command and the `agent` and `totalTokens` usage-event fields require **v1.1.3 or newer** (`v1.2.0+` for `--agent antigravity` and `--agent gemini`). See [installation](installation.md) for the currently published version.
@@ -148,7 +182,7 @@ read as the files grow. Each `type: "usage"` line looks like:
 }
 ```
 
-`agent` is `claude`, `codex`, `grok`, `antigravity`, or `gemini`. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
+In v1.3.0 `agent` is `claude`, `codex`, `grok`, `antigravity` or `gemini`. See [source builds](#choose-a-local-source) for additional names. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
 
 ```sh
 # Inspect usage records, excluding the startup snapshot

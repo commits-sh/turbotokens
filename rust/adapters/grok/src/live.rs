@@ -1,24 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{self, Write},
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
-
-use serde_json::json;
-
 use turbotokens_adapter_common::live::{
-    Alert, AlertState, AlertThresholds, Burn, ByteCursor, Dashboard, DashboardView, LiveBook,
-    LiveEvent, LiveMetrics, LiveOutput, MetricsServer, TokenTotals, TotalsStream, detect_output,
-    map_stream_result, read_appended, write_human_line, write_json_line,
+    Burn, ByteCursor, Feed, Frame, LiveBook, LiveEvent, TokenTotals, read_appended, run_feed,
 };
 
 use crate::{
     PricingMap, Result,
     cli::{LiveArgs, SharedArgs},
-    format_date_tz, json_float, log_level, parse_tz, utc_now,
+    format_date_tz, log_level, parse_tz, utc_now,
 };
 
 use super::parser::{
@@ -27,221 +19,44 @@ use super::parser::{
 };
 use super::paths::{data_dirs, discover_event_files, discover_usage_logs};
 
-const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
-
-/// Streams Grok Build token usage as it is appended to `logs/unified.jsonl`,
-/// using per-session `events.jsonl` files for model attribution. Same output
-/// modes as the Claude and Codex live loops: NDJSON, human lines, or a TTY
-/// dashboard, plus optional threshold alerts and Prometheus metrics.
+/// Follow Grok Build's unified usage log, resolving models from event files.
 pub fn run_live(args: &LiveArgs) -> Result<()> {
-    let shared = &args.shared;
-    let mut state = GrokLiveState::new(
-        shared,
-        AlertThresholds {
-            cost: args.alert_cost,
-            tokens: args.alert_tokens,
-        },
-    );
+    let mut state = GrokLiveState::new(&args.shared);
     if args.insights {
         state.book.enable_insights();
     }
-    let output_mode = detect_output(shared.json);
-    let metrics_server = match &args.serve {
-        Some(addr) => Some(MetricsServer::start(addr)?),
-        None => None,
-    };
-
-    let mut events = Vec::new();
-    for file in discover_event_files()? {
-        if let Ok(bytes) = fs::read(&file) {
-            state.feed_bytes(&file, &bytes, &mut events);
-        }
-    }
-    for file in discover_usage_logs() {
-        if let Ok(bytes) = fs::read(&file) {
-            state.feed_bytes(&file, &bytes, &mut events);
-        }
-    }
-    state.live = true;
-
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
-    let mut dashboard = Dashboard::default();
-    let mut totals = TotalsStream::new("grok", shared.no_cost);
-    let dirs = data_dirs();
-    let startup = if args.totals {
-        totals.write(&mut out, &state.book, &mut state.burn)
-    } else {
-        emit_startup(
-            output_mode,
-            shared,
-            &mut state,
-            &dirs,
-            args.interval_ms,
-            &events,
-            &mut dashboard,
-            &mut out,
-        )
-    };
-    if !map_stream_result(startup)? {
-        return Ok(());
-    }
-    deliver_alerts(
-        output_mode,
-        &state.check_alerts(),
-        args.webhook.as_deref(),
-        &mut state,
-        &mut out,
-    )?;
-    update_metrics(&metrics_server, &mut state);
-
-    let interval = Duration::from_millis(args.interval_ms);
-    loop {
-        thread::sleep(interval);
-        state.refresh_today();
-        events.clear();
-        for file in discover_event_files()? {
-            let Ok(metadata) = fs::metadata(&file) else {
-                continue;
-            };
-            state.poll_file(&file, metadata.len(), &mut events);
-        }
-        for file in discover_usage_logs() {
-            let Ok(metadata) = fs::metadata(&file) else {
-                continue;
-            };
-            state.poll_file(&file, metadata.len(), &mut events);
-        }
-        deliver_alerts(
-            output_mode,
-            &state.check_alerts(),
-            args.webhook.as_deref(),
-            &mut state,
-            &mut out,
-        )?;
-        let tick = if args.totals {
-            totals.write(&mut out, &state.book, &mut state.burn)
-        } else {
-            emit_tick(
-                output_mode,
-                shared,
-                &mut state,
-                &dirs,
-                args.interval_ms,
-                &events,
-                &mut dashboard,
-                &mut out,
-            )
-        };
-        if !map_stream_result(tick)? {
-            return Ok(());
-        }
-        update_metrics(&metrics_server, &mut state);
-    }
+    let dirs = data_dirs()
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    run_feed(args, "grok", &dirs, state)
 }
 
-fn deliver_alerts(
-    output_mode: LiveOutput,
-    alerts: &[Alert],
-    webhook: Option<&str>,
-    state: &mut GrokLiveState,
-    out: &mut impl Write,
-) -> Result<()> {
-    for alert in alerts {
-        if let Some(url) = webhook {
-            post_webhook(url, &alert.to_json());
-        }
-        match output_mode {
-            LiveOutput::Json => eprintln!("{}", alert.to_json()),
-            LiveOutput::Human => {
-                map_stream_result(writeln!(out, "{}", alert.banner()).and_then(|()| out.flush()))?;
+impl Feed for GrokLiveState {
+    fn read(&mut self, seed: bool, events: &mut Vec<LiveEvent>) -> Result<Frame<'_>> {
+        self.refresh_today();
+        for file in discover_event_files()?
+            .into_iter()
+            .chain(discover_usage_logs())
+        {
+            if seed {
+                if let Ok(bytes) = fs::read(&file) {
+                    self.feed_bytes(&file, &bytes, events);
+                }
+            } else if let Ok(meta) = fs::metadata(&file) {
+                self.poll_file(&file, meta.len(), events);
             }
-            LiveOutput::Dashboard => state.alert_banner = Some(alert.banner()),
         }
+        self.live = true;
+        Ok(Frame {
+            book: &self.book,
+            burn: &mut self.burn,
+            files: self.cursors.len(),
+            time_labels: &[],
+            stale: false,
+        })
     }
-    Ok(())
-}
-
-fn post_webhook(url: &str, body: &serde_json::Value) {
-    let result = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(WEBHOOK_TIMEOUT_SECONDS)))
-        .build()
-        .new_agent()
-        .post(url)
-        .header("Content-Type", "application/json")
-        .send(body.to_string());
-    if let Err(error) = result {
-        eprintln!("turbotokens live: webhook POST to {url} failed: {error}");
-    }
-}
-
-fn update_metrics(server: &Option<MetricsServer>, state: &mut GrokLiveState) {
-    if let Some(server) = server {
-        server.update(turbotokens_adapter_common::live::render_prometheus(
-            &state.live_metrics(),
-        ));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_startup(
-    output_mode: LiveOutput,
-    shared: &SharedArgs,
-    state: &mut GrokLiveState,
-    dirs: &[PathBuf],
-    interval_ms: u64,
-    events: &[LiveEvent],
-    dashboard: &mut Dashboard,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    match output_mode {
-        LiveOutput::Json => {
-            write_json_line(out, &state.snapshot_json())?;
-            for event in events {
-                write_json_line(out, &event.to_json())?;
-            }
-        }
-        LiveOutput::Human => {
-            for event in events {
-                write_human_line(out, event)?;
-            }
-        }
-        LiveOutput::Dashboard => {
-            dashboard.render(shared, &state.dashboard_view(dirs, interval_ms), out)?;
-        }
-    }
-    out.flush()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_tick(
-    output_mode: LiveOutput,
-    shared: &SharedArgs,
-    state: &mut GrokLiveState,
-    dirs: &[PathBuf],
-    interval_ms: u64,
-    events: &[LiveEvent],
-    dashboard: &mut Dashboard,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    match output_mode {
-        LiveOutput::Json => {
-            for event in events {
-                write_json_line(out, &event.to_json())?;
-            }
-        }
-        LiveOutput::Human => {
-            for event in events {
-                write_human_line(out, event)?;
-            }
-        }
-        LiveOutput::Dashboard => {
-            if dashboard.should_render(!events.is_empty()) {
-                dashboard.render(shared, &state.dashboard_view(dirs, interval_ms), out)?;
-            }
-        }
-    }
-    out.flush()
 }
 
 #[derive(Clone, Copy)]
@@ -265,13 +80,11 @@ struct GrokLiveState {
     accepted: Vec<LiveEvent>,
     book: LiveBook,
     burn: Burn,
-    alert_state: AlertState,
-    alert_banner: Option<String>,
     live: bool,
 }
 
 impl GrokLiveState {
-    fn new(shared: &SharedArgs, thresholds: AlertThresholds) -> Self {
+    fn new(shared: &SharedArgs) -> Self {
         let tz = parse_tz(shared.timezone.as_deref());
         let pricing = PricingMap::load_with_overrides(
             shared.offline,
@@ -289,8 +102,6 @@ impl GrokLiveState {
             accepted: Vec::new(),
             book: LiveBook::new(today),
             burn: Burn::default(),
-            alert_state: AlertState::new(thresholds),
-            alert_banner: None,
             live: false,
         }
     }
@@ -380,60 +191,6 @@ impl GrokLiveState {
         events.push(live_event);
     }
 
-    fn check_alerts(&mut self) -> Vec<Alert> {
-        self.alert_state.check(
-            &self.book.today,
-            self.book.today_totals.cost,
-            self.book.today_totals.total(),
-        )
-    }
-
-    fn live_metrics(&mut self) -> LiveMetrics {
-        LiveMetrics {
-            input_tokens: self.book.today_totals.input_tokens,
-            output_tokens: self.book.today_totals.output_tokens,
-            cache_creation_tokens: self.book.today_totals.cache_creation_tokens,
-            cache_read_tokens: self.book.today_totals.cache_read_tokens,
-            cost_usd: self.book.today_totals.cost,
-            tokens_per_minute: self.burn.rate(),
-            model_tokens: self
-                .book
-                .model_totals
-                .iter()
-                .map(|(model, totals)| (model.clone(), totals.total()))
-                .collect(),
-            sessions_active: self.book.sessions_active(),
-            files_watched: self.cursors.len() as u64,
-        }
-    }
-
-    fn dashboard_view(&mut self, dirs: &[PathBuf], interval_ms: u64) -> DashboardView<'_> {
-        let burn_sparkline = self.burn.sparkline(12);
-        let burn_rate = self.burn.rate();
-        DashboardView {
-            dirs: dirs
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            interval_ms,
-            files_watched: self.cursors.len(),
-            today: &self.book.today,
-            today_totals: &self.book.today_totals,
-            burn_rate,
-            burn_sparkline,
-            models: self
-                .book
-                .model_totals
-                .iter()
-                .map(|(model, totals)| (model.clone(), totals.clone()))
-                .collect(),
-            sessions: self.book.session_views(),
-            recent: &self.book.recent,
-            alert_banner: self.alert_banner.as_deref(),
-        }
-    }
-
     fn refresh_today(&mut self) {
         let today = format_date_tz(utc_now(), self.tz.as_ref());
         if today == self.book.today {
@@ -457,21 +214,6 @@ impl GrokLiveState {
         self.book.today_totals = today_totals;
         self.book.model_totals = model_totals;
     }
-
-    fn snapshot_json(&self) -> serde_json::Value {
-        json!({
-            "type": "snapshot",
-            "agent": "grok",
-            "date": self.book.today,
-            "files": self.cursors.len(),
-            "inputTokens": self.book.today_totals.input_tokens,
-            "outputTokens": self.book.today_totals.output_tokens,
-            "cacheCreationTokens": self.book.today_totals.cache_creation_tokens,
-            "cacheReadTokens": self.book.today_totals.cache_read_tokens,
-            "totalTokens": self.book.today_totals.total(),
-            "cost": json_float(self.book.today_totals.cost),
-        })
-    }
 }
 
 fn watched_kind(path: &Path) -> WatchedKind {
@@ -490,17 +232,15 @@ mod tests {
 
     use super::*;
     use crate::cli::CostMode;
+    use turbotokens_adapter_common::live::{AlertState, AlertThresholds};
 
     fn live_state() -> GrokLiveState {
-        let mut state = GrokLiveState::new(
-            &SharedArgs {
-                mode: CostMode::Calculate,
-                timezone: Some("UTC".to_string()),
-                offline: true,
-                ..SharedArgs::default()
-            },
-            AlertThresholds::default(),
-        );
+        let mut state = GrokLiveState::new(&SharedArgs {
+            mode: CostMode::Calculate,
+            timezone: Some("UTC".to_string()),
+            offline: true,
+            ..SharedArgs::default()
+        });
         state.book.today = "2026-07-08".to_string();
         state
     }
@@ -635,7 +375,7 @@ mod tests {
     #[test]
     fn fires_a_token_alert_once_when_todays_totals_cross() {
         let mut state = live_state();
-        state.alert_state = AlertState::new(AlertThresholds {
+        let mut alerts = AlertState::new(AlertThresholds {
             cost: None,
             tokens: Some(10),
         });
@@ -646,13 +386,13 @@ mod tests {
             &mut events,
         );
 
-        let fired = state.check_alerts();
+        let fired = state.book.check_alerts(&mut alerts);
         assert_eq!(fired.len(), 1);
         assert_eq!(
             fired[0].metric,
             turbotokens_adapter_common::live::AlertMetric::Tokens
         );
         assert_eq!(fired[0].value, 12.0);
-        assert!(state.check_alerts().is_empty());
+        assert!(state.book.check_alerts(&mut alerts).is_empty());
     }
 }

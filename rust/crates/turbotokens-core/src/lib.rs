@@ -79,6 +79,8 @@ pub const BUILT_IN_AGENT_NAMES: &[&str] = &[
     "grok",
     "zcode",
     "muse",
+    "openrouter",
+    "grokbot",
 ];
 
 pub type Result<T> = std::result::Result<T, CliError>;
