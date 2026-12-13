@@ -284,10 +284,11 @@ fn parse_command(
                             "antigravity" | "agy" => LiveAgent::Antigravity,
                             "grokbot" => LiveAgent::GrokBot,
                             "openrouter" => LiveAgent::OpenRouter,
+                            "muse" => LiveAgent::Muse,
                             "gemini" => LiveAgent::Gemini,
                             agent => {
                                 return Err(format!(
-                                    "Unknown live agent '{agent}'. Expected claude, codex, grok, antigravity, grokbot, openrouter, or gemini."
+                                    "Unknown live agent '{agent}'. Expected claude, codex, grok, antigravity, grokbot, openrouter, muse, or gemini."
                                 ));
                             }
                         }

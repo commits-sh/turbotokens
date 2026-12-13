@@ -129,6 +129,38 @@ def bots(p):
     print("grokbot: reordered exports, identical turns, date-only rows and combined totals checked")
 
 
+def muse(p):
+    from time import time_ns
+    path = p.muse / "sessions" / "private-run" / "session.jsonl"
+    path.parent.mkdir(parents=True)
+    usage = dict(input_tokens=100, output_tokens=30, cache_write_tokens=10, cache_read_tokens=40,
+                 cached_tokens=40, reasoning_tokens=15)
+    row = dict(id="private-a", stream={"id": "private-run"}, sequence=1,
+               recorded_at=time_ns() // 1000, payload_type="runtime.session",
+               payload={"event": dict(kind="model_completed", usage=usage, model="muse-wonder-1.0")})
+    path.write_text(json.dumps(row) + "\n")
+    with p.stream("muse") as stream:
+        verify(stream.next(), 140, 140, 0)
+        second = json.dumps(row | {"id": "private-b", "sequence": 2})
+        with path.open("a") as f:
+            f.write(second[:45])
+        quiet(stream)
+        with path.open("a") as f:
+            f.write(second[45:] + "\n")
+        verify(stream.next(), 280, 280, 140)
+        mirror = path.parent.parent / "copy" / "session.jsonl"
+        mirror.parent.mkdir()
+        mirror.write_bytes(path.read_bytes())
+        quiet(stream)
+        missing = row | {"id": "private-c", "sequence": 3}
+        del missing["recorded_at"]
+        with path.open("a") as f:
+            f.write(json.dumps(missing) + "\n")
+        verify(stream.next(), 420, 280, 140)
+    assert p.report("muse", "daily")["totals"]["totalTokens"] == 420
+    print("muse: partial writes, backups and file-dated records checked")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--turbotokens", type=Path, required=True)
@@ -137,3 +169,4 @@ if __name__ == "__main__":
         probe = Probe(binary, Path(folder))
         routers(probe)
         bots(probe)
+        muse(probe)

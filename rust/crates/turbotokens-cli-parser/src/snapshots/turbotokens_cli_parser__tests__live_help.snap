@@ -30,7 +30,7 @@ OPTIONS:
   --insights                           Include model names, cache shares and 60s/300s activity windows (implies --totals)
   --no-cost                            Omit the cost field from --totals
   --interval <interval>                Poll interval in milliseconds (default: 100)
-  --agent <agent>                      Agent to watch (choices: claude | codex | grok | antigravity | grokbot | openrouter | gemini) (default: claude)
+  --agent <agent>                      Agent to watch (choices: claude | codex | grok | antigravity | grokbot | openrouter | muse | gemini) (default: claude)
   --alert-cost <alert-cost>            Alert when today's cost exceeds this many USD
   --alert-tokens <alert-tokens>        Alert when today's tokens exceed this count
   --webhook <webhook>                  URL to POST alert events to as JSON

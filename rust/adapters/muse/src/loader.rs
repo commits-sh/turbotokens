@@ -18,7 +18,6 @@ pub fn load_entries(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<Loa
 }
 
 fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<LoadedEntry>> {
-    let tz = parse_tz(shared.timezone.as_deref());
     let files = discover_session_files();
     // Read session logs in parallel, then decide and dedupe sequentially in
     // discovery order so the surviving copy of a record is the same as in a
@@ -35,6 +34,16 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
             MuseSessionFile::default()
         })
     });
+    Ok(combine(loaded, shared, pricing, |entry, _| entry))
+}
+
+pub(super) fn combine<T>(
+    loaded: Vec<MuseSessionFile>,
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+    project: impl Fn(LoadedEntry, bool) -> T,
+) -> Vec<T> {
+    let tz = parse_tz(shared.timezone.as_deref());
     let reminders = ReminderIndex::new(&loaded);
     let mut entries = Vec::new();
     let mut seen_record_ids = HashSet::new();
@@ -58,18 +67,25 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
             if let Some(usage_id) = &entry.usage_id {
                 seen_usage_ids.insert(usage_id.clone());
             }
-            entries.push(muse_entry_to_loaded(
-                entry,
-                project_path,
-                version,
-                tz.as_ref(),
-                shared.mode,
-                pricing,
+            let timed = entry.timed;
+            entries.push((
+                muse_entry_to_loaded(
+                    entry,
+                    project_path,
+                    version,
+                    tz.as_ref(),
+                    shared.mode,
+                    pricing,
+                ),
+                timed,
             ));
         }
     }
-    entries.sort_by_key(|entry| entry.timestamp);
-    Ok(entries)
+    entries.sort_by_key(|(entry, _)| entry.timestamp);
+    entries
+        .into_iter()
+        .map(|(entry, timed)| project(entry, timed))
+        .collect()
 }
 
 /// What every log says about reminder children, gathered before any reminder
@@ -566,6 +582,7 @@ mod tests {
     /// running Muse cannot make the two parses see different bytes. Skipped
     /// (returns early) on machines without Muse data.
     #[test]
+    #[ignore = "opt in with a disposable MUSE_DATA_DIR fixture to compare two local parsers"]
     fn local_muse_data_matches_an_independent_parse() {
         use super::super::paths::{MUSE_SESSIONS_DIR_NAME, collect_session_files, data_roots};
         use std::collections::{HashMap, HashSet};
