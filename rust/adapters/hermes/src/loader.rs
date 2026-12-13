@@ -1,107 +1,65 @@
-use std::{collections::HashSet, path::Path};
-
+use super::{ledger, parser::to_loaded_entry, paths::hermes_state_db_paths};
 use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, read_files_parallel};
-
-use super::{
-    parser::{HermesEntry, read_session_row, to_loaded_entry},
-    paths::hermes_state_db_paths,
-};
+use std::{collections::HashSet, path::PathBuf};
+use turbotokens_adapter_common::live::snapshot::{Clock, Sample};
 
 pub fn load_entries(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<LoadedEntry>> {
     crate::progress::track_usage_load(
         crate::progress::UsageLoadAgent("Hermes"),
         shared.json,
-        || load_entries_inner(shared, pricing),
+        || {
+            Ok(balances(&hermes_state_db_paths()?, shared, pricing, false)?
+                .into_iter()
+                .map(|sample| sample.entry)
+                .collect())
+        },
     )
 }
 
-fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<LoadedEntry>> {
+pub(super) fn balances(
+    paths: &[PathBuf],
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+    strict: bool,
+) -> Result<Vec<Sample>> {
     let tz = crate::parse_tz(shared.timezone.as_deref());
-    let db_paths = hermes_state_db_paths()?;
-    // Load each state database in parallel (a fresh read-only connection per DB),
-    // then run the sequential session dedup over the original path order so the
-    // surviving session matches the single-threaded read.
-    let loaded = read_files_parallel(&db_paths, shared.single_thread, |db_path| {
-        load_state_db_entries(db_path, shared)
-    });
+    let loaded = read_files_parallel(paths, shared.single_thread, ledger::read);
     let mut entries = Vec::new();
     let mut seen_sessions = HashSet::new();
-    for db_entries in loaded {
-        for entry in db_entries {
-            if !seen_sessions.insert(entry.session_id.clone()) {
+    for result in loaded {
+        let db = match result {
+            Ok(db) => db,
+            Err(err) if strict => {
+                return Err(crate::cli_error(format!(
+                    "Could not read Hermes usage. {err}"
+                )));
+            }
+            Err(err) => {
+                crate::debug_log(shared, format!("Could not read Hermes usage. {err}"));
                 continue;
             }
-            entries.push(to_loaded_entry(entry, tz.as_ref(), pricing));
-        }
-    }
-    entries.sort_by_key(|entry| entry.timestamp);
-    Ok(entries)
-}
-
-fn load_state_db_entries(db_path: &Path, shared: &SharedArgs) -> Vec<HermesEntry> {
-    let Ok(connection) =
-        sqlite::Connection::open_with_flags(db_path, sqlite::OpenFlags::new().with_read_only())
-    else {
-        crate::debug_log(
-            shared,
-            format!(
-                "Failed to open Hermes state database: {}",
-                db_path.display()
-            ),
-        );
-        return Vec::new();
-    };
-    let Ok(mut statement) = connection.prepare(
-        "
-            SELECT
-                id,
-                model,
-                billing_provider,
-                started_at,
-                message_count,
-                input_tokens,
-                output_tokens,
-                cache_read_tokens,
-                cache_write_tokens,
-                reasoning_tokens,
-                estimated_cost_usd,
-                actual_cost_usd
-            FROM sessions
-            WHERE model IS NOT NULL
-                AND TRIM(model) != ''
-        ",
-    ) else {
-        crate::debug_log(
-            shared,
-            format!(
-                "Failed to read Hermes state database: {}",
-                db_path.display()
-            ),
-        );
-        return Vec::new();
-    };
-    let mut entries = Vec::new();
-    loop {
-        match statement.next() {
-            Ok(sqlite::State::Row) => {
-                if let Some(entry) = read_session_row(&statement) {
-                    entries.push(entry);
+        };
+        for (id, rows) in db {
+            if !seen_sessions.insert(id) {
+                continue;
+            }
+            for row in rows {
+                let mut entry = to_loaded_entry(row.raw, tz.as_ref(), pricing);
+                if row.covered {
+                    // Never layer a price-list estimate on a recorded total.
+                    entry.cost = entry.data.cost_usd.unwrap_or_default();
+                    entry.missing_pricing_model = None;
                 }
-            }
-            Ok(sqlite::State::Done) => break,
-            Err(_) => {
-                crate::debug_log(
-                    shared,
-                    format!(
-                        "Failed to query Hermes state database: {}",
-                        db_path.display()
-                    ),
-                );
-                break;
+                entry.data.message.id = Some(row.key);
+                entries.push(Sample {
+                    entry,
+                    clock: Clock::Counter(row.seen),
+                });
             }
         }
     }
-    entries
+    entries.sort_by_key(|sample| sample.entry.timestamp);
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -173,9 +131,11 @@ mod tests {
             ..SharedArgs::default()
         };
         let tz = crate::parse_tz(shared.timezone.as_deref());
-        let entries = load_state_db_entries(&db_path, &shared)
-            .into_iter()
-            .map(|entry| to_loaded_entry(entry, tz.as_ref(), &pricing))
+        let entries = ledger::read(&db_path)
+            .unwrap()
+            .into_values()
+            .flatten()
+            .map(|row| to_loaded_entry(row.raw, tz.as_ref(), &pricing))
             .collect::<Vec<_>>();
 
         assert_eq!(entries.len(), 1);

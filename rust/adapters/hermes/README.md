@@ -1,40 +1,36 @@
-# turbotokens-adapter-hermes
+# Hermes Agent
 
-The Hermes adapter: it turns the Hermes SQLite state database
-into the usage entries the reports render.
+Read local Hermes session balances, including sessions that switched models. Set `HERMES_HOME` to a Hermes home directory or a comma-separated list. The default file is `~/.hermes/state.db`.
 
-## Owns
+```sh
+turbotokens hermes daily --offline --json
+turbotokens hermes monthly --offline
+turbotokens hermes session --offline
+```
 
-- `loader.rs` — reading the source, dedupe, and date filtering.
-- `parser.rs` — raw record parsing, token mapping, and model naming.
-- `paths.rs` — environment variables, default directories, and file discovery.
-- `report.rs` — the JSON and table shapes where they differ from the shared ones.
+Session reports include the local session ID. Use a daily or monthly report to share totals without those IDs.
 
-Anything that is not specific to this source belongs in `turbotokens-core` or
-`turbotokens-adapter-common` instead.
+The [source build](../../../README.md#build-from-source) also supports weekly reports, current counters and recent activity.
 
-## Data source
+```sh
+turbotokens hermes weekly --offline
+turbotokens stream --agent hermes --insights --offline
+```
 
-- `${HERMES_HOME:-~/.hermes}/state.db`
+## Count one session once
 
-Reads SQLite with the bundled `sqlite` crate, which is why this crate declares it and
-most adapters do not.
+The adapter opens SQLite read-only and reads the accounting columns in one transaction. It groups `session_model_usage` by session, model and provider when the table is available. Current Hermes balances include reasoning in output. The adapter keeps the previous calculation for older session-only databases. See the [Hermes model breakdown](https://github.com/NousResearch/hermes-agent/blob/main/agent/insights.py) and [SQLite schema](https://github.com/NousResearch/hermes-agent/blob/main/persistence/sqlite/_schema_ddl.py).
 
-## Public surface
+| If the session reports | And its model records explain | Count |
+| --- | --- | --- |
+| 100 input, 30 output | 60 input, 20 output | The model records plus 40 input and 10 output on the session model |
+| 100 input, 30 output | 100 input, 30 output | Only the model records |
+| 100 input, 30 output | 110 input, 35 output | All 110 input and 35 output, including work outside the primary loop |
 
-- `loader::load_entries`
-- `report::report_from_rows`
-- `report::summarize_entries`
-- `run`
+The same subtraction applies independently to cache reads and writes. Message counts belong to the session. A positive actual charge takes precedence over an estimate in the current ledger. A recorded balance covers the part already explained by model costs. Any remaining charge without tokens appears under `unattributed`. Repeated session IDs across homes count once.
 
-## Depends on
+## Read the clock
 
-- `turbotokens-adapter-common`
-- `turbotokens-core`
-- `jiff`
-- `serde_json`
-- `sqlite`
+The reporting date comes from the session start. A session that continues past midnight can produce recent activity while its balance belongs to yesterday. An opening balance has no per-turn times. While the reader is attached, a positive counter change with a valid `last_seen` can enter the recent window. Cache reclassifications and downward corrections revise the observed growth. A restart begins with no observed growth.
 
-## Build layer
-
-Built in the `adapters` Crane artifact layer; the layer compiles all adapters in one Cargo invocation, so they build concurrently.
+Use [replacement snapshots](../../../docs/usage.md#track-current-totals) for counters. A Hermes session routed through OpenRouter stays in Hermes. The separate [Codie reader](../openrouter) sees only the receipts Codie writes.

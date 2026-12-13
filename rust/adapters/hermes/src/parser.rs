@@ -12,12 +12,12 @@ pub(super) struct HermesEntry {
     timestamp: TimestampMs,
     timestamp_text: String,
     pub(super) session_id: String,
-    model: String,
-    provider: String,
-    usage: TokenUsageRaw,
-    reasoning_tokens: u64,
-    message_count: u64,
-    cost_usd: Option<f64>,
+    pub(super) model: String,
+    pub(super) provider: String,
+    pub(super) usage: TokenUsageRaw,
+    pub(super) reasoning_tokens: u64,
+    pub(super) message_count: u64,
+    pub(super) cost_usd: Option<f64>,
 }
 
 pub(super) fn read_session_row(statement: &sqlite::Statement<'_>) -> Option<HermesEntry> {
@@ -82,24 +82,21 @@ fn read_u64(statement: &sqlite::Statement<'_>, index: usize) -> u64 {
         .unwrap_or(0)
 }
 
-fn read_f64(statement: &sqlite::Statement<'_>, index: usize) -> Option<f64> {
+pub(super) fn read_f64(statement: &sqlite::Statement<'_>, index: usize) -> Option<f64> {
+    // sqlite3_column_double returns 0 for SQL NULL. Preserve NULL so a
+    // missing final charge cannot erase a recorded estimate.
     statement
-        .read::<f64, _>(index)
+        .read::<Option<f64>, _>(index)
         .ok()
+        .flatten()
         .filter(|value| value.is_finite())
-        .or_else(|| {
-            statement
-                .read::<i64, _>(index)
-                .ok()
-                .map(|value| value as f64)
-        })
 }
 
 fn read_non_negative_f64(statement: &sqlite::Statement<'_>, index: usize) -> Option<f64> {
     read_f64(statement, index).map(|value| value.max(0.0))
 }
 
-fn timestamp_from_number(value: f64) -> Option<TimestampMs> {
+pub(super) fn timestamp_from_number(value: f64) -> Option<TimestampMs> {
     if !value.is_finite() {
         return None;
     }

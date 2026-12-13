@@ -208,6 +208,15 @@ pub(super) fn visit_codex_session_file(
     replayed_prefix: Option<&[CodexRawUsage]>,
     mut visit: impl FnMut(CodexTokenUsageEvent) -> Result<()>,
 ) -> Result<()> {
+    visit_timed_file(sessions_dir, path, replayed_prefix, |event, _| visit(event))
+}
+
+pub(super) fn visit_timed_file(
+    sessions_dir: &Path,
+    path: &Path,
+    replayed_prefix: Option<&[CodexRawUsage]>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, bool) -> Result<()>,
+) -> Result<()> {
     let Ok(file) = fs::File::open(path) else {
         return Ok(());
     };
@@ -220,11 +229,11 @@ pub(super) fn visit_codex_session_file(
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
     let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
-    let mut visit_filtered = |event: CodexTokenUsageEvent| {
+    let mut visit_filtered = |event: CodexTokenUsageEvent, timed: bool| {
         if replay.skip(path, &event) {
             return Ok(());
         }
-        visit(event)
+        visit(event, timed)
     };
 
     loop {
@@ -250,7 +259,7 @@ pub(super) fn visit_codex_session_file(
                     &mut current_model,
                     &mut current_model_is_fallback,
                     &mut current_service_tier,
-                    &mut visit_filtered,
+                    &mut |event| visit_filtered(event, true),
                 )?;
             }
             CodexLineKind::Headless => {
@@ -261,7 +270,7 @@ pub(super) fn visit_codex_session_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, _| visit_filtered(event),
+                        &mut visit_filtered,
                     )?;
                 } else {
                     add_codex_exec_event_from_value(
@@ -270,7 +279,7 @@ pub(super) fn visit_codex_session_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, _| visit_filtered(event),
+                        &mut visit_filtered,
                     )?;
                 };
             }

@@ -645,7 +645,7 @@ mod tests {
             "auto calculate display",
             "run start stop status",
             "bash zsh fish",
-            "claude codex grok antigravity gemini",
+            "claude codex grok antigravity grokbot openrouter muse hermes t3code gemini",
             "--since",
         ] {
             assert!(script.contains(needle), "bash script missing {needle}");
@@ -660,7 +660,7 @@ mod tests {
             "#compdef turbotokens",
             "compdef _turbotokens turbotokens",
             "compadd -- auto calculate display",
-            "compadd -- claude codex grok antigravity gemini",
+            "compadd -- claude codex grok antigravity grokbot openrouter muse hermes t3code gemini",
             "subs=(daily monthly weekly session blocks statusline limits)",
             "--start-of-week",
         ] {
@@ -676,7 +676,7 @@ mod tests {
             "complete -c turbotokens",
             "__fish_turbotokens_at claude daily",
             "-l mode -a 'auto calculate display'",
-            "-l agent -a 'claude codex grok antigravity gemini'",
+            "-l agent -a 'claude codex grok antigravity grokbot openrouter muse hermes t3code gemini'",
             "-a 'run start stop status'",
             "-a 'bash zsh fish'",
         ] {

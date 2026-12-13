@@ -1,6 +1,8 @@
 use turbotokens_adapter_common::{filter_loaded_entries_by_date, read_files_parallel};
 use turbotokens_core::*;
 
+mod live;
+pub use live::run_live;
 mod loader;
 mod parser;
 mod paths;
@@ -32,12 +34,16 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     if wants_json(&shared) {
         return print_usage_json(report_from_rows(&rows, args.kind), &rows, &shared);
     }
+    const TITLE: &str = "Muse Token Usage Report";
+    if turbotokens_adapter_common::period::try_print_narrow(TITLE, &rows, args.kind, &shared)? {
+        return Ok(());
+    }
     // Muse has not recorded a cache write so far; the column appears once it does.
     let table_options = UsageTableOptions {
         show_cache_creation: rows.iter().any(|row| row.cache_creation_tokens > 0),
     };
     print_usage_table_with_options(
-        "Muse Token Usage Report",
+        TITLE,
         turbotokens_core::first_column(args.kind),
         &rows,
         &shared,

@@ -43,11 +43,12 @@ jobs:
           fish --version
           cargo test -p turbotokens --features fetch-litellm-pricing commands::completions::tests::fish_completes_empty_and_partial_contexts_without_errors -- --ignored
       - run: cargo build --release --bin turbotokens --features fetch-litellm-pricing
-      - name: Check live counters against synthetic Claude, Codex and Antigravity histories
+      - name: Check live accounting against synthetic agent histories and Codie receipts
         run: |
           python3 bench/live-replay.py --turbotokens target/release/turbotokens \
             --samples 5 --latency-budget-ms 1000 --output "$RUNNER_TEMP/live.json"
           python3 bench/agent-insights.py --turbotokens target/release/turbotokens
+          python3 bench/agent-sources.py --turbotokens target/release/turbotokens
       - uses: actions/setup-node@v4
         with:
           node-version: 22
