@@ -4,6 +4,75 @@ use serde_json::{Value, json};
 use turbotokens_test_support::fs_fixture;
 
 #[test]
+fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
+    let fixture = fs_fixture!({
+        "projects/demo/test.jsonl": concat!(
+            r#"{"timestamp":"2026-01-02T00:00:00Z","sessionId":"s","requestId":"r","version":"2.1.0","costUSD":2.0,"message":{"id":"a","model":"fixture","usage":{"input_tokens":100,"output_tokens":10}}}"#, "\n",
+            r#"{"timestamp":"2026-02-02T00:00:00Z","sessionId":"s","requestId":"q","version":"2.1.0","costUSD":4.0,"message":{"id":"b","model":"fixture","usage":{"input_tokens":200,"output_tokens":20}}}"#, "\n"
+        ),
+        "config.json": "{}",
+    });
+    let previous = fixture.path("prior.json");
+    let run = |guard: bool, extra: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_turbotokens"));
+        cmd.current_dir(fixture.root())
+            .env_clear()
+            .env("HOME", fixture.root())
+            .env("USERPROFILE", fixture.root())
+            .env("CLAUDE_CONFIG_DIR", fixture.root())
+            .args([
+                "monthly",
+                "--json",
+                "--by-agent",
+                "--offline",
+                "--timezone",
+                "UTC",
+                "--config",
+                "config.json",
+            ])
+            .args(extra);
+        if guard {
+            cmd.env("TURBOTOKENS_PREVIOUS_MONTHLY", &previous);
+        }
+        cmd.output().unwrap()
+    };
+    let first = run(false, &[]);
+    assert!(first.status.success(), "{:?}", first.stderr);
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 330);
+    std::fs::write(&previous, &first.stdout).unwrap();
+    let same = run(true, &[]);
+    assert!(
+        same.status.success(),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    assert_eq!(same.stdout, first.stdout);
+    let reject = |args: &[&str]| {
+        let rejected = run(true, args);
+        assert!(!rejected.status.success(), "{args:?}");
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("TURBOTOKENS_PREVIOUS_MONTHLY"));
+    };
+    reject(&["--since", "20260201"]);
+    let mut repriced = report.clone();
+    repriced["monthly"][0]["agents"][0]["modelBreakdowns"][0]["cost"] = json!(1.0);
+    std::fs::write(&previous, repriced.to_string()).unwrap();
+    reject(&[]);
+    reject(&["--sections", "daily,monthly"]);
+    assert_eq!(
+        std::fs::read_to_string(&previous).unwrap(),
+        repriced.to_string()
+    );
+    let mut missing = report.clone();
+    missing["monthly"][0]["agents"][0]["agent"] = json!("missing-agent");
+    std::fs::write(&previous, missing.to_string()).unwrap();
+    reject(&[]);
+    std::fs::write(&previous, "{}").unwrap();
+    reject(&[]);
+}
+
+#[test]
 fn json_reports_distinguish_unpriced_usage_from_recorded_or_configured_zero() {
     let model = "unpricedfixture987654";
     let record = |id: &str, date: &str, recorded: Option<f64>| {

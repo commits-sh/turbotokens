@@ -1,4 +1,5 @@
 mod loader;
+mod monthly_guard;
 mod report;
 mod types;
 
@@ -175,6 +176,15 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         let result = loader::load_sections(&sections, &shared)?;
         if wants_json(&shared) {
             report::check_pricing(result.sections.iter().flat_map(|(_, rows)| rows), &shared)?;
+            if kind == AgentReportKind::Monthly {
+                let rows = result
+                    .sections
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, rows)| rows.as_slice())
+                    .unwrap_or_default();
+                monthly_guard::check(rows, include_agents, shared.no_cost)?;
+            }
             return report::print_sections_report_json(
                 &result.sections,
                 kind,
@@ -196,6 +206,9 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     let result = loader::load_rows(kind, &shared)?;
     if wants_json(&shared) {
         report::check_pricing(&result.rows, &shared)?;
+        if kind == AgentReportKind::Monthly {
+            monthly_guard::check(&result.rows, include_agents, shared.no_cost)?;
+        }
         let output = report::report_json_with_agents(&result.rows, kind, include_agents);
         return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
     }

@@ -27,7 +27,7 @@ use super::{
     parser::{
         AntigravityUsageEvent, DEFAULT_MODEL, DbModelResolver, TranscriptKeys, event_to_loaded,
         file_modified_timestamp, is_unresolved_model_name, parse_sqlite_file,
-        parse_transcript_line, transcript_event,
+        parse_transcript_line, placeholder_fallback, transcript_event,
     },
     paths::{
         conversation_db_paths, data_dirs, sibling_db_path_for_transcript, transcript_paths,
@@ -379,6 +379,10 @@ impl TranscriptFileState {
                 }
                 return resolved;
             }
+        }
+        if let Some(mapped) = line_model.and_then(placeholder_fallback) {
+            self.last_model = Some(mapped.clone());
+            return mapped;
         }
         if let Some(previous) = self.last_model.as_deref() {
             return previous.to_string();

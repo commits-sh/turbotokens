@@ -42,7 +42,28 @@ TURBOTOKENS_REQUIRE_PRICING=1 turbotokens daily --json --offline
 
 If the selected rows contain flagged usage, this setting makes `--json` and `--jq` exit unsuccessfully with empty stdout. Try a pricing refresh by omitting `--offline`, or supply the model's known rates in `defaults.pricingOverrides`. A recorded zero in Claude's auto mode and an explicit free rate are valid. Use `--no-cost` for a token-only report.
 
-This check covers missing model rates that the reader detects. It cannot detect missing files or validate the price a provider charged. An updated price table can change estimates for past usage even when the token counts stay the same.
+The pricing check covers missing rates flagged by readers. It cannot validate provider bills or detect missing files.
+
+For automated publication, keep the last accepted, unfiltered unified
+`monthly --json --by-agent` report. Compare each new scan to that file using
+the same timezone, sources, filters and pricing mode.
+
+```sh
+TURBOTOKENS_PREVIOUS_MONTHLY=accepted.json TURBOTOKENS_REQUIRE_PRICING=1 \
+  turbotokens monthly --json --by-agent --offline --timezone UTC >candidate.json
+```
+
+Use a different file for the candidate. Shell redirection truncates its target
+before the command runs. The comparison reads the previous file and never
+updates it. Check the exit status before accepting the candidate. On a failed
+check the command exits with empty stdout before applying any jq filter.
+
+The comparison rejects lost months, agents or models, lower token totals,
+and cost decreases or changes on unchanged counts over half a cent. It also
+checks the four token categories combined for each model. A legitimate rename
+or correction can trigger review. Compare both reports before accepting a
+new baseline. A missing event masked by new activity within the same bucket
+may still go undetected. This option covers unified monthly JSON commands only.
 
 ## Offline dashboard
 

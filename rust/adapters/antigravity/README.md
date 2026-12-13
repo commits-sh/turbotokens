@@ -52,6 +52,11 @@ $1.50/$7.50 starting January 1, 2027 at 00:00:00 UTC. Retries and duplicate
 copies of the same conversation are deduplicated by response, provider, and
 message identities, keeping the max token counts.
 
+For older metadata that only contains a numeric model ID, the reader uses
+the conversation's own model labels first. The fallback table recognizes
+Carbon (M427), Hydrogen (M525, M530 and M531) and Neon (M532 to M535).
+Other unknown IDs stay unresolved unless a label can be recovered.
+
 With Turbo Tokens 1.2.0+, `--agent antigravity` (`agy`) supports `live`,
 `stream`, and `turbotokens antigravity limits`; 1.2.1+ adds `turbotokens
 antigravity statusline` and `estimatedRemainingTokens` /

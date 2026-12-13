@@ -375,6 +375,7 @@ fn build_model_id_map(
         if let Some(model) = metadata
             .model
             .as_deref()
+            .filter(|raw| !is_unresolved_model_name(raw.trim()))
             .and_then(normalize_antigravity_model)
             .filter(|model| !is_unresolved_model_name(model))
         {
@@ -388,6 +389,7 @@ fn build_model_id_map(
         if let Some(model) = metadata
             .model
             .as_deref()
+            .filter(|raw| !is_unresolved_model_name(raw.trim()))
             .and_then(normalize_antigravity_model)
             .filter(|model| !is_unresolved_model_name(model))
         {
@@ -584,10 +586,15 @@ pub(super) fn parse_transcript_line(
         });
     let timed = timestamp.is_some();
     let timestamp = timestamp.unwrap_or(fallback_timestamp);
-    let model = parsed
-        .model
-        .as_deref()
-        .and_then(normalize_antigravity_model);
+    // Keep the ID available to the sibling DB resolver before applying
+    // the static table. Both live and historical paths share this parser.
+    let model = parsed.model.as_deref().and_then(|raw| {
+        if parse_placeholder_model_id(raw.trim()).is_some() {
+            Some(raw.trim().to_ascii_lowercase())
+        } else {
+            normalize_antigravity_model(raw)
+        }
+    });
     let message_id = parsed
         .response_id
         .filter(|value| !value.is_empty())
@@ -767,10 +774,20 @@ fn resolve_transcript_line_model(
         }
         return resolved;
     }
+    if let Some(mapped) = line_model.and_then(placeholder_fallback) {
+        *last_model = Some(mapped.clone());
+        return mapped;
+    }
     if let Some(previous) = last_model.as_deref() {
         return previous.to_string();
     }
     line_model.unwrap_or(DEFAULT_MODEL).to_string()
+}
+
+pub(super) fn placeholder_fallback(model: &str) -> Option<String> {
+    let id = parse_placeholder_model_id(model)?;
+    normalize_antigravity_model(&model_name_from_id(id))
+        .filter(|name| !is_unresolved_model_name(name))
 }
 
 pub(super) fn infer_provider_for_model(model: &str) -> Option<u64> {
@@ -1147,6 +1164,19 @@ pub(super) fn merge_usage_event(
     }
 }
 
+fn preferred_label(first: Option<String>, second: Option<String>) -> Option<String> {
+    // A known placeholder is still weaker evidence than a concrete label.
+    let concrete = |raw: &String| {
+        !is_unresolved_model_name(raw.trim())
+            && normalize_antigravity_model(raw).is_some_and(|name| !is_unresolved_model_name(&name))
+    };
+    if first.as_ref().is_some_and(concrete) || !second.as_ref().is_some_and(concrete) {
+        first.or(second)
+    } else {
+        second
+    }
+}
+
 fn parse_generator_metadata(blob: &[u8]) -> ProtoResult<GeneratorMetadata> {
     let root = decode_fields(blob)?;
     let chat_model = field_bytes(&root, 1).ok_or("missing chat model field 1")?;
@@ -1167,15 +1197,7 @@ fn parse_generator_metadata(blob: &[u8]) -> ProtoResult<GeneratorMetadata> {
         .flatten();
     let candidate_19 = field_text(&chat_model_fields, 19);
     let candidate_21 = field_text(&chat_model_fields, 21);
-    let concrete = [candidate_19.as_deref(), candidate_21.as_deref()]
-        .into_iter()
-        .flatten()
-        .find(|raw| {
-            normalize_antigravity_model(raw)
-                .is_some_and(|normalized| !is_unresolved_model_name(&normalized))
-        })
-        .map(ToString::to_string);
-    let model = concrete.or(candidate_19).or(candidate_21);
+    let model = preferred_label(candidate_19, candidate_21);
     let model_id = field_varint(&chat_model_fields, 3).filter(|value| *value != 0);
     Ok(GeneratorMetadata {
         model,
@@ -1225,7 +1247,7 @@ struct ModelInfo {
 fn parse_model_info(blob: &[u8]) -> ProtoResult<ModelInfo> {
     let fields = decode_fields(blob)?;
     Ok(ModelInfo {
-        model: field_text(&fields, 12).or_else(|| field_text(&fields, 8)),
+        model: preferred_label(field_text(&fields, 12), field_text(&fields, 8)),
         model_id: field_varint(&fields, 1).filter(|value| *value != 0),
         provider: field_varint(&fields, 7).filter(|value| *value != 0),
     })
@@ -1431,7 +1453,9 @@ pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
         "gemini 4 argon" => "gemini-4-argon",
         "gemini 4 carbon" => "gemini-4-carbon",
         "gemini 4 neon" => "gemini-4-neon",
-        "gemini 4 hydrogen" => "gemini-4-hydrogen",
+        "gemini 4 hydrogen"
+        | "gemini-4-hydrogen-tiered-high"
+        | "gemini-4-hydrogen-tiered-xhigh" => "gemini-4-hydrogen",
         "gemini 4 live" => "gemini-4-live",
         "gemini 3.8 flash" | "gemini 3.8 flash thinking" => "gemini-3.8-flash",
         "gemini 3.7 flash" | "gemini 3.7 flash thinking" => "gemini-3.7-flash",
@@ -1463,7 +1487,16 @@ pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
         "model_placeholder_m318" => "gemini-3.8-flash",
         "model_placeholder_m402" => "claude-opus-5-5",
         "model_placeholder_m417" => "gemini-4-argon",
-        "model_placeholder_m535" => "gemini-4-neon",
+        // Exact fallback IDs confirmed against generator/step model labels.
+        // resolve_model_id consults the conversation's map first.
+        "model_placeholder_m427" => "gemini-4-carbon",
+        "model_placeholder_m525" | "model_placeholder_m530" | "model_placeholder_m531" => {
+            "gemini-4-hydrogen"
+        }
+        "model_placeholder_m532"
+        | "model_placeholder_m533"
+        | "model_placeholder_m534"
+        | "model_placeholder_m535" => "gemini-4-neon",
         "model_openai_gpt_oss_120b_medium" => "gpt-oss-120b-medium",
         "gemini-pro-default" | "gemini-pro-agent" => "gemini-3.1-pro",
         "gemini-3-flash-agent"
@@ -1894,9 +1927,10 @@ mod tests {
     use super::{
         API_PROVIDER_GOOGLE_GEMINI, ProtoField, ProtoValue, field_bytes, field_bytes_all,
         field_text, field_varint, missing_antigravity_pricing, model_candidates,
-        normalize_antigravity_model, parse_step_metadata,
+        normalize_antigravity_model, parse_step_metadata, resolve_model_id,
     };
     use crate::{PricingMap, TokenUsageRaw, cli::CostMode};
+    use std::collections::HashMap;
 
     #[test]
     fn protobuf_scalars_use_last_duplicate_and_messages_keep_merge_order() {
@@ -2021,6 +2055,8 @@ mod tests {
             ("Gemini 4 Neon (XHigh)", "gemini-4-neon"),
             ("Gemini 4 Hydrogen (Medium)", "gemini-4-hydrogen"),
             ("gemini-4-argon-trial", "gemini-4-argon"),
+            ("gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
             ("gemini-4-neon-xhigh", "gemini-4-neon"),
             ("Gemini 3.8 Flash", "gemini-3.8-flash"),
             ("Gemini 3.5 Flash", "gemini-3.5-flash"),
@@ -2039,7 +2075,15 @@ mod tests {
             ("model_placeholder_m318", "gemini-3.8-flash"),
             ("model_placeholder_m402", "claude-opus-5-5"),
             ("model_placeholder_m417", "gemini-4-argon"),
+            ("model_placeholder_m427", "gemini-4-carbon"),
+            ("model_placeholder_m525", "gemini-4-hydrogen"),
+            ("model_placeholder_m530", "gemini-4-hydrogen"),
+            ("MODEL_PLACEHOLDER_M531", "gemini-4-hydrogen"),
+            ("model_placeholder_m532", "gemini-4-neon"),
+            ("model_placeholder_m533", "gemini-4-neon"),
+            ("model_placeholder_m534", "gemini-4-neon"),
             ("model_placeholder_m535", "gemini-4-neon"),
+            ("model_placeholder_m536", "model_placeholder_m536"),
         ] {
             assert_eq!(
                 normalize_antigravity_model(raw).as_deref(),
@@ -2047,6 +2091,51 @@ mod tests {
                 "raw={raw}"
             );
         }
+    }
+
+    #[test]
+    fn per_conversation_model_label_wins_over_placeholder_fallback() {
+        let placeholder = "MODEL_PLACEHOLDER_M532";
+        let actual = "Gemini 4 Carbon (High)";
+        assert_eq!(
+            super::preferred_label(Some(placeholder.into()), Some(actual.into())).as_deref(),
+            Some(actual)
+        );
+        let rows = [(
+            0,
+            super::GeneratorMetadata {
+                model: Some(placeholder.into()),
+                model_id: Some(1532),
+                ..Default::default()
+            },
+        )];
+        let steps = [(
+            0,
+            super::StepMetadata {
+                model: Some(actual.into()),
+                model_id: Some(1532),
+                ..Default::default()
+            },
+        )];
+        assert_eq!(
+            super::build_model_id_map(&rows, &steps)
+                .get(&1532)
+                .map(String::as_str),
+            Some("gemini-4-carbon")
+        );
+        assert_eq!(
+            super::placeholder_fallback(placeholder).as_deref(),
+            Some("gemini-4-neon")
+        );
+        let labels = HashMap::from([(1532, "gemini-4-carbon".to_string())]);
+        assert_eq!(
+            resolve_model_id(1532, &labels).as_deref(),
+            Some("gemini-4-carbon")
+        );
+        assert_eq!(
+            resolve_model_id(1532, &HashMap::new()).as_deref(),
+            Some("gemini-4-neon")
+        );
     }
 
     #[test]
