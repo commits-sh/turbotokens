@@ -35,6 +35,10 @@ struct Agent {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Totals {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_creation_tokens: u64,
+    cache_read_tokens: u64,
     total_tokens: u64,
     total_cost: f64,
 }
@@ -58,10 +62,14 @@ fn compare(tokens: u64, cost: f64, new_tokens: u64, new_cost: f64) -> Result<()>
             "{KEY}: a token count fell. Check for a partial scan or a change of scope."
         )));
     }
+    compare_cost(cost, new_cost, tokens == new_tokens)
+}
+
+fn compare_cost(cost: f64, new_cost: f64, unchanged: bool) -> Result<()> {
     if !valid_cost(cost)
         || !valid_cost(new_cost)
         || material_drop(cost, new_cost)
-        || (tokens == new_tokens && material_drop(new_cost, cost))
+        || (unchanged && material_drop(new_cost, cost))
     {
         return Err(cli_error(format!(
             "{KEY}: historical cost changed. Review pricing and token categories before publishing."
@@ -70,13 +78,80 @@ fn compare(tokens: u64, cost: f64, new_tokens: u64, new_cost: f64) -> Result<()>
     Ok(())
 }
 
-fn model_tokens(row: &ModelBreakdown) -> u64 {
-    // Prior JSON has no separate reasoning field. Compare the four public
-    // components here and the full token count at agent and month level.
-    row.input_tokens
-        .saturating_add(row.output_tokens)
-        .saturating_add(row.cache_creation_tokens)
-        .saturating_add(row.cache_read_tokens)
+// The four public categories can move independently. Some agents include
+// extra usage only in totalTokens, and not all usage is attributed to a model.
+type Components = [u64; 4];
+
+fn model_counts(model: &ModelBreakdown) -> Components {
+    [
+        model.input_tokens,
+        model.output_tokens,
+        model.cache_creation_tokens,
+        model.cache_read_tokens,
+    ]
+}
+
+fn check_counts(before: Components, after: Components) -> Result<()> {
+    let fields = [
+        "inputTokens",
+        "outputTokens",
+        "cacheCreationTokens",
+        "cacheReadTokens",
+    ];
+    for ((old, new), field) in before.into_iter().zip(after).zip(fields) {
+        if new < old {
+            return Err(cli_error(format!(
+                "{KEY}: {field} fell. Check for a partial scan or a change of scope."
+            )));
+        }
+    }
+    Ok(())
+}
+
+// A provider can include additional usage (such as Grok reasoning) only
+// in the agent total. Never add it to the public categories a second time.
+fn extra_tokens(total: u64, counts: Components) -> u64 {
+    counts.into_iter().fold(total, u64::saturating_sub)
+}
+
+fn unattributed(mut counts: Components, models: &[ModelBreakdown]) -> Components {
+    for model in models {
+        for (count, named) in counts.iter_mut().zip(model_counts(model)) {
+            *count = count.saturating_sub(named);
+        }
+    }
+    counts
+}
+
+fn add_counts(total: &mut Components, counts: Components) -> Option<()> {
+    for (sum, value) in total.iter_mut().zip(counts) {
+        *sum = sum.checked_add(value)?;
+    }
+    Some(())
+}
+
+impl Totals {
+    fn counts(&self) -> Components {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_creation_tokens,
+            self.cache_read_tokens,
+        ]
+    }
+
+    fn matches<'a>(&self, mut rows: impl Iterator<Item = &'a Totals>) -> bool {
+        let mut counts = [0; 4];
+        let mut cost = 0.0;
+        let tokens = rows.try_fold(0u64, |sum, row| {
+            add_counts(&mut counts, row.counts())?;
+            cost += row.total_cost;
+            sum.checked_add(row.total_tokens)
+        });
+        tokens == Some(self.total_tokens)
+            && counts == self.counts()
+            && consistent_cost(cost, self.total_cost)
+    }
 }
 
 // Reports can include unattributed tokens. Compare the two published sets
@@ -84,39 +159,33 @@ fn model_tokens(row: &ModelBreakdown) -> u64 {
 fn valid_month(month: &Month) -> bool {
     let mut names = BTreeSet::new();
     let mut by_model = BTreeMap::new();
-    let mut total = 0u64;
     for agent in &month.agents {
         if !names.insert(&agent.agent) {
             return false;
         }
-        let Some(sum) = total.checked_add(agent.totals.total_tokens) else {
-            return false;
-        };
-        total = sum;
         let mut seen = BTreeSet::new();
         for model in &agent.model_breakdowns {
             if !seen.insert(&model.model_name) {
                 return false;
             }
-            let (count, cost) = by_model.entry(&model.model_name).or_insert((0u64, 0.0));
+            let (counts, cost) = by_model.entry(&model.model_name).or_insert(([0; 4], 0.0));
             *cost += model.cost;
-            let Some(sum) = count.checked_add(model_tokens(model)) else {
+            if add_counts(counts, model_counts(model)).is_none() {
                 return false;
-            };
-            *count = sum;
+            }
         }
     }
-    total == month.totals.total_tokens
-        && consistent_cost(
-            month.totals.total_cost,
-            month.agents.iter().map(|a| a.totals.total_cost).sum(),
-        )
+    month
+        .totals
+        .matches(month.agents.iter().map(|agent| &agent.totals))
         && !month.agents.is_empty()
         && by_model.len() == month.model_breakdowns.len()
         && month.model_breakdowns.iter().all(|m| {
-            by_model.remove(&m.model_name).is_some_and(|(count, cost)| {
-                count == model_tokens(m) && consistent_cost(m.cost, cost)
-            })
+            by_model
+                .remove(&m.model_name)
+                .is_some_and(|(counts, cost)| {
+                    counts == model_counts(m) && consistent_cost(m.cost, cost)
+                })
         })
 }
 
@@ -164,23 +233,17 @@ pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()
             .monthly
             .iter()
             .all(|m| periods.insert(&m.period) && valid_month(m))
-        || !consistent_cost(
-            old.totals.total_cost,
-            old.monthly.iter().map(|m| m.totals.total_cost).sum(),
-        )
+        || !old.totals.matches(old.monthly.iter().map(|m| &m.totals))
         || rows.is_empty()
-        || old
-            .monthly
-            .iter()
-            .try_fold(0u64, |sum, m| sum.checked_add(m.totals.total_tokens))
-            != Some(old.totals.total_tokens)
     {
         return Err(incomplete());
     }
     compare(
         old.totals.total_tokens,
         old.totals.total_cost,
-        rows.iter().map(|r| r.total_tokens).sum(),
+        rows.iter()
+            .try_fold(0u64, |sum, row| sum.checked_add(row.total_tokens))
+            .ok_or_else(incomplete)?,
         rows.iter().map(|r| r.total_cost).sum(),
     )?;
     for month in old.monthly {
@@ -206,18 +269,35 @@ pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()
                 new.total_tokens,
                 new.total_cost,
             )?;
+            let before = prior.totals.counts();
+            let after = [
+                new.input_tokens,
+                new.output_tokens,
+                new.cache_creation_tokens,
+                new.cache_read_tokens,
+            ];
+            check_counts(before, after)?;
+            if extra_tokens(new.total_tokens, after)
+                < extra_tokens(prior.totals.total_tokens, before)
+            {
+                return Err(cli_error(format!(
+                    "{KEY}: tokens outside the four reported categories fell. Check the source totals."
+                )));
+            }
+            check_counts(
+                unattributed(before, &prior.model_breakdowns),
+                unattributed(after, &new.model_breakdowns),
+            )?;
             for model in prior.model_breakdowns {
                 let next = new
                     .model_breakdowns
                     .iter()
                     .find(|m| m.model_name == model.model_name)
                     .ok_or_else(incomplete)?;
-                compare(
-                    model_tokens(&model),
-                    model.cost,
-                    model_tokens(next),
-                    next.cost,
-                )?;
+                let before = model_counts(&model);
+                let after = model_counts(next);
+                check_counts(before, after)?;
+                compare_cost(model.cost, next.cost, before == after)?;
             }
         }
     }

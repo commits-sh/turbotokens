@@ -1,7 +1,33 @@
 use std::process::Command;
 
 use serde_json::{Value, json};
-use turbotokens_test_support::fs_fixture;
+use turbotokens_test_support::{Fixture, fs_fixture};
+
+fn monthly(fixture: &Fixture, guard: bool, extra: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_turbotokens"));
+    cmd.current_dir(fixture.root())
+        .env_clear()
+        .env("HOME", fixture.root())
+        .env("USERPROFILE", fixture.root())
+        .env("CLAUDE_CONFIG_DIR", fixture.root())
+        .env("GROK_HOME", fixture.root())
+        .env("TURBOTOKENS_CACHE", "off")
+        .args([
+            "monthly",
+            "--json",
+            "--by-agent",
+            "--offline",
+            "--timezone",
+            "UTC",
+            "--config",
+            "config.json",
+        ])
+        .args(extra);
+    if guard {
+        cmd.env("TURBOTOKENS_PREVIOUS_MONTHLY", fixture.path("prior.json"));
+    }
+    cmd.output().unwrap()
+}
 
 #[test]
 fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
@@ -13,29 +39,7 @@ fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
         "config.json": "{}",
     });
     let previous = fixture.path("prior.json");
-    let run = |guard: bool, extra: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_turbotokens"));
-        cmd.current_dir(fixture.root())
-            .env_clear()
-            .env("HOME", fixture.root())
-            .env("USERPROFILE", fixture.root())
-            .env("CLAUDE_CONFIG_DIR", fixture.root())
-            .args([
-                "monthly",
-                "--json",
-                "--by-agent",
-                "--offline",
-                "--timezone",
-                "UTC",
-                "--config",
-                "config.json",
-            ])
-            .args(extra);
-        if guard {
-            cmd.env("TURBOTOKENS_PREVIOUS_MONTHLY", &previous);
-        }
-        cmd.output().unwrap()
-    };
+    let run = |guard: bool, extra: &[&str]| monthly(&fixture, guard, extra);
     let first = run(false, &[]);
     assert!(first.status.success(), "{:?}", first.stderr);
     let report: Value = serde_json::from_slice(&first.stdout).unwrap();
@@ -86,6 +90,146 @@ fn monthly_publication_guard_requires_same_history_and_prices_before_output() {
     reject(&[]);
     std::fs::write(&previous, "{}").unwrap();
     reject(&[]);
+}
+
+#[test]
+fn monthly_guard_rejects_category_loss_hidden_by_other_models_and_new_usage() {
+    let fixture = fs_fixture!({ "projects/demo/events.jsonl": "", "config.json": "{}" });
+    let previous = fixture.path("prior.json");
+    let event = |name: &str, counts: [u64; 4]| {
+        json!({
+            "timestamp": "2026-04-02T00:00:00Z", "sessionId": "test", "requestId": name,
+            "version": "2.1.0", "costUSD": 1.0,
+            "message": {"id": name, "model": name, "usage": {
+                "input_tokens": counts[0], "output_tokens": counts[1],
+                "cache_creation_input_tokens": counts[2], "cache_read_input_tokens": counts[3]
+            }}
+        })
+        .to_string()
+    };
+    let run = |events: &[String], guard: bool, flags: &[&str]| {
+        std::fs::write(
+            fixture.path("projects/demo/events.jsonl"),
+            events.join("\n") + "\n",
+        )
+        .unwrap();
+        monthly(&fixture, guard, flags)
+    };
+    let original = [10, 20, 30, 40];
+    let first = run(
+        &[event("alpha", original), event("beta", original)],
+        false,
+        &[],
+    );
+    assert!(first.status.success());
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 200);
+    std::fs::write(&previous, &first.stdout).unwrap();
+
+    // Each model grows. The agent keeps all its tokens in every category,
+    // but alpha has lost an entire category to beta.
+    for (i, field) in [
+        "inputTokens",
+        "outputTokens",
+        "cacheCreationTokens",
+        "cacheReadTokens",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut alpha = original;
+        let mut beta = original;
+        alpha[i] = 0;
+        alpha[(i + 1) % 4] += 50;
+        beta[i] += original[i];
+        let candidate = [event("alpha", alpha), event("beta", beta)];
+        let unchecked = run(&candidate, false, &[]);
+        assert!(unchecked.status.success());
+        let changed: Value = serde_json::from_slice(&unchecked.stdout).unwrap();
+        assert_eq!(changed["totals"]["totalTokens"], 250);
+        assert_eq!(changed["totals"][field], report["totals"][field]);
+        let blocked = run(&candidate, true, &[]);
+        assert!(!blocked.status.success(), "{field}");
+        assert!(blocked.stdout.is_empty());
+        let error = String::from_utf8(blocked.stderr).unwrap();
+        assert!(
+            error.contains("TURBOTOKENS_PREVIOUS_MONTHLY") && error.contains(field),
+            "{error}"
+        );
+        assert!(!error.contains("alpha"));
+    }
+
+    let growth = [event("alpha", [12, 20, 31, 40]), event("beta", original)];
+    let accepted = run(&growth, true, &[]);
+    assert!(accepted.status.success(), "{:?}", accepted.stderr);
+    assert_eq!(accepted.stdout, run(&growth, false, &[]).stdout);
+    assert_eq!(std::fs::read(&previous).unwrap(), first.stdout);
+
+    // Same overall counts and costs do not make a changed saved breakdown valid.
+    let mut corrupted = report;
+    let model = &mut corrupted["monthly"][0]["modelBreakdowns"][0];
+    model["inputTokens"] = json!(11);
+    model["cacheReadTokens"] = json!(39);
+    std::fs::write(&previous, corrupted.to_string()).unwrap();
+    let blocked = run(&growth, true, &[]);
+    assert!(!blocked.status.success());
+    assert!(blocked.stdout.is_empty());
+
+    // A hidden model still contributes to agent counts. Another model
+    // cannot replace its usage even when all four agent counts grow.
+    let hidden = [event("alpha", original), event("<synthetic>", original)];
+    let accepted = run(&hidden, false, &[]);
+    assert!(accepted.status.success());
+    std::fs::write(&previous, &accepted.stdout).unwrap();
+    let same = run(&hidden, true, &[]);
+    assert!(same.status.success());
+    assert_eq!(same.stdout, accepted.stdout);
+    let replaced = [event("alpha", original), event("beta", [11, 22, 33, 44])];
+    let blocked = run(
+        &replaced,
+        true,
+        &["--sections", "daily,monthly", "--jq", ".totals"],
+    );
+    assert!(!blocked.status.success());
+    assert!(blocked.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("inputTokens fell"));
+    assert_eq!(std::fs::read(&previous).unwrap(), accepted.stdout);
+}
+
+#[test]
+fn agent_total_growth_cannot_hide_lost_reasoning() {
+    let fixture = fs_fixture!({
+        "projects/demo/unused.jsonl": "",
+        "logs/unified.jsonl": "",
+        "config.json": "{}",
+    });
+    let run = |input: u64, reasoning: u64, guard: bool| {
+        let row = json!({
+            "ts": "2026-12-04T01:23:45Z", "sid": "a", "msg": "shell.turn.inference_done",
+            "ctx": {"prompt_tokens": input, "completion_tokens": 100, "reasoning_tokens": reasoning, "loop_index": 1}
+        });
+        std::fs::write(fixture.path("logs/unified.jsonl"), format!("{row}\n")).unwrap();
+        monthly(&fixture, guard, &[])
+    };
+    let first = run(100, 900, false);
+    assert!(first.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&first.stdout).unwrap()["totals"]["totalTokens"],
+        1100
+    );
+    std::fs::write(fixture.path("prior.json"), &first.stdout).unwrap();
+    let blocked = run(2000, 0, true);
+    assert!(!blocked.status.success());
+    assert!(blocked.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&blocked.stderr).contains("outside the four reported categories")
+    );
+    let growth = run(2000, 901, true);
+    assert!(growth.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&growth.stdout).unwrap()["totals"]["totalTokens"],
+        3001
+    );
 }
 
 #[test]
