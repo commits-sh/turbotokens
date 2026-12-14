@@ -2,7 +2,7 @@
 source: crates/turbotokens-cli-parser/src/tests.rs
 expression: "help_text_for_args(&[\"turbotokens\".to_string(), \"live\".to_string()])"
 ---
-Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard. Use --json, or `turbotokens stream`, for newline-delimited JSON events.
+Watch token usage and cost in a live dashboard. Choose a source with --agent. Use --json or `turbotokens stream` for newline-delimited JSON events.
 
 USAGE:
   turbotokens live <OPTIONS>
