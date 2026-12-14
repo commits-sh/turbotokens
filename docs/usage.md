@@ -108,7 +108,7 @@ The rate covers new observed tokens over up to five minutes, with a minimum deno
 | `zeroChargeTokens` | The portion of `zeroCostTokens` that [Codie receipts](../rust/adapters/openrouter/README.md) explicitly price at $0. |
 | `unpricedRows` | OpenRouter receipts without a charge. A failed request can have zero tokens and still count here. |
 
-The current source build includes these counts when positive. An older feed with only `zeroCostTokens` leaves the price uncertain. `--no-cost` omits all billing fields.
+The current source build includes these counts when positive. Older feeds with only `zeroCostTokens` leave the price uncertain and cannot flag a missing charge on a zero-token request. `--no-cost` omits all billing fields.
 
 [Wire format](../examples/README.md#read-the-live-feed) · [Multi-device example](../examples/live.mjs)
 

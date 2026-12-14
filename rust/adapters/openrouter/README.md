@@ -63,4 +63,6 @@ The receipt appears when the request settles. Live readings can lag streamed tex
 | `costUsd: null` with 130 tokens | `zeroCostTokens` increases by 130. `unpricedRows` increases by one. |
 | `costUsd: null` with zero tokens | Only `unpricedRows` increases. |
 
-These counts also cover the last minute and five minutes in `--insights`. If the source corrects a missing charge to zero, the stream updates price coverage without counting another generation. Conflicting duplicates stop the reader.
+These counts also cover the last minute and five minutes in `--insights`. If the source corrects a missing charge to zero, the stream updates price coverage without counting another generation. Older readers cannot flag a missing charge on a zero-token request.
+
+Conflicting receipts prevent startup. If a conflict appears during a stream, the reader pauses updates and retries until the conflict clears.
