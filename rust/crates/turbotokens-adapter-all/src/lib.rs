@@ -39,6 +39,10 @@ use crate::{
     print_json_or_jq, wants_json,
 };
 
+fn uses_recorded_charges(agent: &str) -> bool {
+    matches!(agent, "openrouter" | "grokbot")
+}
+
 /// One day of unified usage across every detected agent — the same per-day
 /// aggregation the unified daily report prints, exposed for the visual
 /// commands (`heatmap`, `wrapped`).
@@ -86,8 +90,8 @@ pub fn load_daily_aggregates(shared: &SharedArgs) -> Result<Vec<DailyAggregate>>
 /// Daily counts for the offline HTML report. Only pass aggregate fields to
 /// the browser. In particular, a row's metadata can identify a project.
 pub fn load_dashboard_report(shared: &SharedArgs) -> Result<serde_json::Value> {
-    let result = loader::load_rows(AgentReportKind::Daily, shared)?;
-    let mut report = report::dashboard_json(&result.rows);
+    let rows = loader::load_dashboard_rows(shared)?;
+    let mut report = report::dashboard_json(&rows, !shared.no_cost);
     if shared.no_cost {
         output::strip_cost_json(&mut report);
     }

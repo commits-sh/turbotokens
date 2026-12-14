@@ -196,3 +196,28 @@ test("the downloadable page has no external dependencies", () => {
   assert.doesNotMatch(html,/<script[^>]+src=|<link[^>]+href="https?:|<iframe|fetch\(|XMLHttpRequest|innerHTML/);
   assert.equal(JSON.parse(block("report-data")),null);
 });
+
+test("an explicit zero charge is usable, while zero without coverage stays ambiguous", () => {
+  const free = read({agent:"openrouter",totalCost:0,modelBreakdowns:[{...model,cost:0,missingPricing:false}]});
+  const summary = summarize(free);
+  assert.equal(summary.cost,0);
+  assert.equal(summary.partial,false);
+  assert.equal(summary.perK,0);
+  assert.match(csv(free),/recorded zero/);
+  const absent = read({agent:"openrouter",totalCost:undefined,modelBreakdowns:[{...model,cost:0,missingPricing:false}]});
+  assert.equal(summarize(absent).cost,null);
+  assert.equal(summarize(absent).partial,true);
+});
+
+test("an unpriced fee can make a paid subtotal incomplete even with no extra tokens", () => {
+  const fee = {modelName:"fee", inputTokens:0, outputTokens:0, cost:0, missingPricing:true};
+  const mixed = read({agent:"openrouter",modelBreakdowns:[model,fee]});
+  const summary = summarize(mixed);
+  assert.equal(summary.tokens,85);
+  assert.equal(summary.cost,1.25);
+  assert.equal(summary.partial,true);
+  assert.equal(summary.perK,null);
+  assert.equal(periodChanges([],mixed,"agent")[0].costChange,null);
+  const fallback = read({modelBreakdowns:[model,{...fee,inputTokens:100}]});
+  assert.equal(summarize(fallback).partial,true);
+});

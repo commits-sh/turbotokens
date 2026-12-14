@@ -170,7 +170,7 @@ fn agent_json(row: &AllRow) -> Value {
     })
 }
 
-pub(super) fn dashboard_json(rows: &[AllRow]) -> Value {
+pub(super) fn dashboard_json(rows: &[AllRow], show_cost: bool) -> Value {
     let days = rows
         .iter()
         .map(|day| {
@@ -180,6 +180,7 @@ pub(super) fn dashboard_json(rows: &[AllRow]) -> Value {
                 .flatten()
                 .map(|row| {
                     let mut agent = agent_json(row);
+                    let recorded = super::uses_recorded_charges(row.agent);
                     // These two fields are deliberately excluded from the stable
                     // daily JSON contract. The HTML can use them to label gaps.
                     for (index, model) in row.model_breakdowns.iter().enumerate() {
@@ -187,8 +188,10 @@ pub(super) fn dashboard_json(rows: &[AllRow]) -> Value {
                             agent["modelBreakdowns"][index]["extraTokens"] =
                                 json!(model.extra_total_tokens);
                         }
-                        if model.missing_pricing {
-                            agent["modelBreakdowns"][index]["missingPricing"] = json!(true);
+                        // A recorded zero is known, even for a model without a list price.
+                        if show_cost && (model.missing_pricing || recorded) {
+                            agent["modelBreakdowns"][index]["missingPricing"] =
+                                json!(model.missing_pricing);
                         }
                     }
                     agent

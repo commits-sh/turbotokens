@@ -281,7 +281,7 @@ code { font:13px/1.45 var(--mono); overflow-wrap:anywhere; color:var(--ink) }
     <dt>Dates</dt><dd>Days use the time zone of the export. Imported files usually omit it. Ranges end at the last reported date. Empty days inside the range count as zero. Select a bar to focus the table on that period.</dd>
     <dt>Cache read share</dt><dd>Cache reads divided by all input, including cache reads and writes. Each token counts once in this ratio.</dd>
     <dt>Input per output</dt><dd>All input, including caches, divided by output. An agent that reuses a long context may have a high ratio. Compare similar tasks.</dd>
-    <dt>Est. cost</dt><dd>Reported or estimated USD from the logs and the CLI price table. Pricing can be missing, stale or different from your bill. A zero estimate can also mean the model was free.</dd>
+    <dt>Est. cost</dt><dd>Reported or estimated USD from the logs and the CLI price table. Known cost includes only available prices. A recorded $0 counts as free when the source confirms it. Missing prices leave comparisons blank.</dd>
     <dt>Per 1K output</dt><dd>Total estimated cost divided by output tokens, multiplied by 1,000. This includes the cost of inputs. Task difficulty and output quality are outside the report.</dd>
     <dt>Period changes</dt><dd>Select 7D or a single bar to compare with the previous period of equal length. Each change is the current value minus the earlier one. Bars start at zero in the center. Compare lengths within a column. Missing days and absent groups inside the covered dates count as zero. Gaps in recording can affect comparisons. A dash means the price is unavailable or incomplete.</dd>
     <dt>Exports</dt><dd>CSV includes filtered daily records with model and device labels. In Period changes it includes the grouped values and differences for both periods. A saved card contains only dates and aggregate counts. The original HTML can contain sensitive model names and usage patterns.</dd>
@@ -456,7 +456,9 @@ function modelRows(day, device, agent) {
   const rows = agent.modelBreakdowns.map(m => ({
     ...base, ...tokensOf(m), model: label(m.modelName), cost: amount == null ? null : cost(m.cost),
     partial: m.missingPricing === true,
+    ...(amount != null && m.cost === 0 && m.missingPricing === false ? {recordedZero:true} : {}),
   }));
+  if (rows.some(row => row.partial)) fallback.partial = true;
   // Some logs have complete totals but incomplete, or incompatible,
   // breakdowns. Never count the same usage twice or allocate it by guesswork.
   const rest = Object.fromEntries(quantities.map(key => [key, totals[key] - sum(rows, key)]));
@@ -522,13 +524,15 @@ function combine(files) {
   return rows;
 }
 
+const hasPrice = row => row.cost > 0 || (row.cost === 0 && row.recordedZero === true);
+
 function summarize(rows) {
   const totals = Object.fromEntries(quantities.map(key => [key, sum(rows, key)]));
   const tokens = count(sum(rows, "tokens"));
-  const known = rows.some(row => row.cost > 0);
+  const known = rows.some(hasPrice);
   const amount = known ? cost(sum(rows, "cost")) : null;
-  const uncertain = rows.filter(row => row.partial || !row.cost);
-  const partial = sum(uncertain, "tokens") > 0;
+  const uncertain = rows.filter(row => row.partial || (!hasPrice(row) && row.tokens > 0));
+  const partial = uncertain.length > 0;
   const allInput = totals.input + totals.read + totals.write;
   return { ...totals, tokens, cost: amount, partial, unpriced: sum(uncertain, "tokens"),
     active: new Set(rows.filter(row => row.tokens > 0).map(row => row.day)).size,
@@ -613,7 +617,7 @@ function csv(rows) {
   const header = "date,device,agent,model,input,cache_write,cache_read,output,other,total_tokens,estimated_usd,price_status";
   return [header, ...rows.map(row => [
     iso(row.day), row.device, row.agent, row.model, ...quantities.map(k => row[k]), row.tokens,
-    row.cost, row.cost == null ? "omitted" : row.partial ? "partial" : row.cost === 0 ? "zero or unpriced" : "estimate"
+    row.cost, row.cost == null ? "omitted" : row.partial ? "partial" : row.recordedZero ? "recorded zero" : row.cost === 0 ? "zero or unpriced" : "estimate"
   ].map(quote).join(","))].join("\r\n") + "\r\n";
 }
 </script>
@@ -710,6 +714,7 @@ function explain(summary) {
   const unit = key === "cost" ? "" : " tokens";
   const before = previous?.[key];
   const now = summary[key];
+  if (key === "cost" && summary.partial) return;
   if (before != null && now != null && (key !== "cost" || !(previous.partial || summary.partial))) {
     const change = now - before;
     const amount = format(Math.abs(change)) + unit;
@@ -729,8 +734,12 @@ function explain(summary) {
     }
     return;
   }
+  if (key === "cost" && now === 0) {
+    insight.append(text("strong", "No charge"), " · " + tokens(summary.tokens) + " tokens");
+    return;
+  }
   const agents = groupBy(selected,"agent");
-  if (agents.length > 1 && summary.cost && !summary.partial) {
+  if (agents.length > 1 && summary.tokens && summary.cost && !summary.partial) {
     const leader = agents.sort((a,b)=>b.cost-a.cost)[0];
     insight.append(text("strong",display("agent",leader.name)),
       " accounted for " + percent(leader.tokens/summary.tokens) + " of tokens and " + percent(leader.cost/summary.cost) + " of estimated cost.");
@@ -744,7 +753,7 @@ function draw() {
   const available = Boolean(span);
   const summary = available ? view() : summarize([]);
   const {cost:amount, partial, active, cache, perK, unpriced} = summary;
-  const hasPrices = data.some(row => row.cost > 0);
+  const hasPrices = data.some(hasPrice);
   if (!hasPrices) state.metric = "tokens";
   const byCost = state.metric === "cost";
   $("metric").hidden = !hasPrices;
@@ -753,19 +762,21 @@ function draw() {
   $("kpis").hidden = !available;
   $("breakdown").hidden = !available;
   $("legend").hidden = !available;
-  $("insight").hidden = !available || !selected.length;
+  $("insight").hidden = !available || !selected.length || (byCost && partial);
   $("empty").hidden = !!selected.length && available;
   $("empty").textContent = available ? "No records match this selection. Clear the date or reset the filters."
     : "No usage found. Run turbotokens doctor to locate logs, widen the date range, or import a daily report.";
   $("share").disabled = $("csv").disabled = !selected.length || !available;
-  $("headline").textContent = byCost ? "Estimated cost" : "Total tokens";
+  const costTitle = partial ? "Known cost" : amount === 0 ? "Recorded cost" : "Estimated cost";
+  $("headline").textContent = byCost ? costTitle : "Total tokens";
   $("total").textContent = byCost ? usd(amount) : tokens(summary.tokens);
   $("dates").textContent = available ? period(extent.start, extent.end) + (zone ? " · " + zone : "") : "";
   $("clear").hidden = state.pin == null;
   $("notice").hidden = !available || !selected.length || !partial;
   $("notice").textContent = !hasPrices && selected.every(row => row.cost == null)
     ? "Costs were omitted from this report."
-    : tokens(unpriced) + " tokens are in rows with zero, missing or incomplete pricing. Estimates may be low.";
+    : unpriced ? tokens(unpriced) + " tokens in rows with incomplete pricing. Costs may be low."
+    : "Some charges are missing. Costs may be low.";
   if (!available) return;
 
   for (const id of ["metric","window","group"]) {
@@ -775,9 +786,9 @@ function draw() {
   for (const key of kinds) $(key).classList.toggle("active", Boolean($(key).value));
   $("reset").hidden = !kinds.some(key => $(key).value);
   const days = extent.end - extent.start + 1;
-  const daily = byCost ? (amount == null ? "—" : usd(amount / days)) : tokens(Math.round(summary.tokens / days));
+  const daily = byCost ? (amount == null || partial ? "—" : usd(amount / days)) : tokens(Math.round(summary.tokens / days));
   $("kpis").replaceChildren(
-    hasPrices ? term(byCost ? "Total tokens" : "Est. cost", byCost ? tokens(summary.tokens) : usd(amount))
+    hasPrices ? term(byCost ? "Total tokens" : partial ? "Known cost" : "Est. cost", byCost ? tokens(summary.tokens) : usd(amount))
       : term("Output tokens", tokens(summary.output)),
     term(byCost ? "Avg. cost / day" : "Avg. tokens / day", daily),
     term("Cache read share", percent(cache)),
@@ -801,7 +812,8 @@ function drawPlot() {
   const step = (width - inset - 4) / bins.length;
   const byCost = state.metric === "cost";
   const value = item => item[state.metric] || 0;
-  const top = Math.max(1, ...bins.map(value));
+  const partial = byCost && bins.some(bin => bin.partial);
+  const top = Math.max(byCost ? .01 : 1, ...bins.map(value));
   const unit = Math.pow(10, Math.floor(Math.log10(top))) / 2;
   const ceiling = Math.ceil(top / unit) * unit;
   const format = byCost ? usd : tokens;
@@ -809,12 +821,15 @@ function drawPlot() {
   hover = null;
   $("tip").hidden = true;
   plot.setAttribute("viewBox", "0 0 " + width + " " + (h + 35));
-  plot.setAttribute("aria-label", (byCost ? "Estimated cost" : "Token counts") + " by date and agent. " +
+  plot.setAttribute("aria-label", (byCost ? partial ? "Known cost" : "Estimated cost" : "Token counts") + " by date and agent. " +
     period(bins[0].start, bins.at(-1).end));
   for (let n = 0; n <= 4; n++) {
     const y = 7 + (4 - n) * h / 4;
     svg("path", { d:"M" + inset + " " + y + " H" + width, class:"guide" }, plot);
-    svg("text", {x:inset - 9, y:y + 4, "text-anchor":"end"}, plot, (byCost ? "$" : "") + compact.format(ceiling * n / 4));
+    const tick = ceiling * n / 4;
+    const label = byCost && ceiling < 1 ? Number((tick * 100).toFixed(2)) + "¢"
+      : (byCost ? "$" : "") + compact.format(tick);
+    svg("text", {x:inset - 9, y:y + 4, "text-anchor":"end"}, plot, label);
   }
   const ticks = Math.min(small ? 4 : 7, bins.length, Math.max(1, Math.floor((width - inset) / 60)));
   const axis = new Set(Array.from({length:ticks}, (_,i)=>Math.round(i*(bins.length-1)/Math.max(1,ticks-1))));
@@ -832,7 +847,9 @@ function drawPlot() {
       y -= height;
       if (height > 0) svg("rect", { x:cx-bar/2, y, width:bar, height, rx:Math.min(height/2,bar/8,1.8), fill:colors.get(part.name) },group);
     }
-    if (!value(bin) && bin.tokens > 0)
+    if (byCost && bin.cost === 0 && !bin.partial)
+      svg("circle", {cx, cy:y, r:3, fill:"var(--green)"}, group);
+    if (byCost && bin.partial)
       svg("path", {d:"M" + (cx-bar/2) + " " + (y-1) + " h" + bar, stroke:"#dda969","stroke-dasharray":"2 2"},group);
     svg("rect", {x, y:0, width:step, height:h+8, fill:"transparent"}, group);
     plots.push({group,cursor,cx});
@@ -849,8 +866,8 @@ function drawPlot() {
   for (const item of items) {
     const button = text("button","","plain");
     button.setAttribute("aria-pressed", String($("agent").value === item.name));
-    button.append(swatch(item.name), text("span",display("agent",item.name)),
-      text("span",percent(total ? value(item)/total : null),"percent"));
+    button.append(swatch(item.name), text("span",display("agent",item.name)));
+    if (!partial) button.append(text("span",percent(total ? value(item)/total : null),"percent"));
     button.onclick = () => { $("agent").value = $("agent").value ? "" : item.name; state.pin=null; draw(); };
     $("legend").append(button);
   }
@@ -884,9 +901,9 @@ function inspect(index) {
     speech.push(agent + " " + summary(part));
   }
   const total = text("div","","sub");
-  total.append(text("span",byCost ? "Est. cost" : "Total tokens"), text("strong",summary(bin),"num"));
+  total.append(text("span",byCost ? bin.partial ? "Known cost" : "Est. cost" : "Total tokens"), text("strong",summary(bin),"num"));
   tip.append(total);
-  $("spoken").textContent = speech.join(", ") + ". Total " + summary(bin);
+  $("spoken").textContent = speech.join(", ") + (byCost && bin.partial ? ". Known cost " : ". Total ") + summary(bin);
   const cx = plots[index].cx;
   const width = $("chart").clientWidth;
   tip.style.left = Math.max(0,Math.min(width-tip.offsetWidth,cx > width/2 ? cx-tip.offsetWidth-12 : cx+12)) + "px";
@@ -961,7 +978,7 @@ function drawTable() {
   const title = state.group[0].toUpperCase() + state.group.slice(1);
   const efficiency = $("measure").value === "efficiency";
   const changes = $("measure").value === "changes";
-  const hasPrices = data.some(row => row.cost > 0);
+  const hasPrices = data.some(hasPrice);
   const groups = changes ? (previous ? periodChanges(previous.rows,selected,state.group) : []) : groupBy(selected,state.group);
   $("compare").hidden = !changes;
   $("csv").disabled = !groups.length;
@@ -980,7 +997,7 @@ function drawTable() {
     else fields.push(["input","Input"],["write","Cache writes"],["read","Cache reads"],["output","Output"]);
     if (!efficiency && selected.some(row => row.extra > 0)) fields.push(["extra","Other"]);
     fields.push(["tokens","Total tokens"]);
-    if (hasPrices) fields.push(["cost","Est. cost"], ["perK","$/1K out"]);
+    if (hasPrices) fields.push(["cost",groups.some(group=>group.partial) ? "Known cost" : "Est. cost"], ["perK","$/1K out"]);
   }
   const required = changes ? ["name","tokenChange","costChange"]
     : efficiency ? ["name","cache","perK"] : ["name","tokens","cost"];
@@ -1102,7 +1119,7 @@ function download(blob, filename) {
 $("csv").onclick = () => {
   const changes = $("measure").value === "changes";
   const contents = changes
-    ? changesCsv(periodChanges(previous.rows,selected,state.group),state.group,previous,extent,data.some(row=>row.cost>0))
+    ? changesCsv(periodChanges(previous.rows,selected,state.group),state.group,previous,extent,data.some(hasPrice))
     : csv(selected);
   download(new Blob([contents],{type:"text/csv;charset=utf-8"}),changes ? "turbotokens-changes.csv" : "turbotokens.csv");
 };
