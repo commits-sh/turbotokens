@@ -74,7 +74,13 @@ separately for each agent and model within a month. For example, adding
 2,000 input tokens cannot hide the loss of 900 cache reads. The check
 also tracks usage without a model name and tokens included only in an
 agent's total, such as Grok reasoning. The saved report's category counts
-must agree across its monthly, agent and model breakdowns.
+must agree across its monthly, agent and model breakdowns. Codex retains
+the provider's reported total, which can differ from the category sum.
+
+Saved JSON omits per-model reasoning counts. If only reasoning grows,
+the check can confirm growth when a model's new reasoning count exceeds
+the entire agent's previous count. Otherwise, a price increase above
+the tolerance still requires review.
 
 Review both reports before accepting a new baseline. A legitimate rename
 or correction can trigger review. New usage in the same category, model,

@@ -166,6 +166,23 @@ fn monthly_guard_rejects_category_loss_hidden_by_other_models_and_new_usage() {
     assert_eq!(std::fs::read(&previous).unwrap(), first.stdout);
 
     // Same overall counts and costs do not make a changed saved breakdown valid.
+    // These changes keep the top-level, monthly and agent totals in sync.
+    // The first leaves more named input than the agent reported. The
+    // second leaves fewer total tokens than the public categories contain.
+    for fields in [&["inputTokens", "totalTokens"][..], &["totalTokens"]] {
+        let mut bad = report.clone();
+        for &field in fields {
+            let lowered = bad["totals"][field].as_u64().unwrap() - 1;
+            bad["totals"][field] = json!(lowered);
+            bad["monthly"][0][field] = json!(lowered);
+            bad["monthly"][0]["agents"][0][field] = json!(lowered);
+        }
+        std::fs::write(&previous, bad.to_string()).unwrap();
+        let blocked = run(&growth, true, &[]);
+        assert!(!blocked.status.success(), "{fields:?}");
+        assert!(blocked.stdout.is_empty());
+    }
+
     let mut corrupted = report;
     let model = &mut corrupted["monthly"][0]["modelBreakdowns"][0];
     model["inputTokens"] = json!(11);
@@ -201,7 +218,8 @@ fn agent_total_growth_cannot_hide_lost_reasoning() {
     let fixture = fs_fixture!({
         "projects/demo/unused.jsonl": "",
         "logs/unified.jsonl": "",
-        "config.json": "{}",
+        "sessions/workspace/a/events.jsonl": r#"{"type":"turn_started","ts":"2026-12-04T01:00:00Z","session_id":"a","model_id":"grok-4.5"}"#,
+        "config.json": r#"{"defaults":{"pricingOverrides":{"grok-4.5":{"inputCostPerToken":0.00002,"outputCostPerToken":0.00002}}}}"#,
     });
     let run = |input: u64, reasoning: u64, guard: bool| {
         let row = json!({
@@ -230,6 +248,21 @@ fn agent_total_growth_cannot_hide_lost_reasoning() {
         serde_json::from_slice::<Value>(&growth.stdout).unwrap()["totals"]["totalTokens"],
         3001
     );
+    // Only reasoning grows. Its additional charge exceeds the rounding
+    // tolerance, while the four public model counts are identical.
+    let more = run(100, 1500, true);
+    assert!(
+        more.status.success(),
+        "{}",
+        String::from_utf8_lossy(&more.stderr)
+    );
+    assert_eq!(more.stdout, run(100, 1500, false).stdout);
+    let cost = |bytes: &[u8]| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["totals"]["totalCost"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(cost(&more.stdout) > cost(&first.stdout) + 0.005);
 }
 
 #[test]

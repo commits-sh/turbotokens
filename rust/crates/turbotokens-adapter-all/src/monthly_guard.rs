@@ -108,19 +108,27 @@ fn check_counts(before: Components, after: Components) -> Result<()> {
     Ok(())
 }
 
-// A provider can include additional usage (such as Grok reasoning) only
-// in the agent total. Never add it to the public categories a second time.
-fn extra_tokens(total: u64, counts: Components) -> u64 {
-    counts.into_iter().fold(total, u64::saturating_sub)
-}
-
-fn unattributed(mut counts: Components, models: &[ModelBreakdown]) -> Components {
+// Some agents report usage with no model name. Others include additional
+// tokens (e.g. Grok reasoning) only in the total. Track both independently.
+fn remainders(
+    agent: &str,
+    total: u64,
+    mut counts: Components,
+    models: &[ModelBreakdown],
+) -> Option<(Components, u64)> {
+    // Codex keeps the provider's explicit total even when it falls below
+    // the sum of the categories. In that case no extra tokens are implied.
+    let extra = match counts.into_iter().try_fold(total, u64::checked_sub) {
+        Some(tokens) => tokens,
+        None if agent == "codex" => 0,
+        None => return None,
+    };
     for model in models {
         for (count, named) in counts.iter_mut().zip(model_counts(model)) {
-            *count = count.saturating_sub(named);
+            *count = count.checked_sub(named)?;
         }
     }
-    counts
+    Some((counts, extra))
 }
 
 fn add_counts(total: &mut Components, counts: Components) -> Option<()> {
@@ -201,6 +209,60 @@ fn valid_candidate(row: &AllRow) -> bool {
             .is_none_or(|agents| agents.iter().all(valid_candidate))
 }
 
+fn incomplete() -> crate::CliError {
+    cli_error(format!(
+        "{KEY}: incomplete monthly report. Check the scan and report scope."
+    ))
+}
+
+fn compare_agent(prior: Agent, new: &AllRow) -> Result<()> {
+    compare(
+        prior.totals.total_tokens,
+        prior.totals.total_cost,
+        new.total_tokens,
+        new.total_cost,
+    )?;
+    let before = prior.totals.counts();
+    let after = [
+        new.input_tokens,
+        new.output_tokens,
+        new.cache_creation_tokens,
+        new.cache_read_tokens,
+    ];
+    check_counts(before, after)?;
+    let (old_unnamed, old_extra) = remainders(
+        &prior.agent,
+        prior.totals.total_tokens,
+        before,
+        &prior.model_breakdowns,
+    )
+    .ok_or_else(incomplete)?;
+    let (new_unnamed, new_extra) =
+        remainders(new.agent, new.total_tokens, after, &new.model_breakdowns)
+            .ok_or_else(incomplete)?;
+    check_counts(old_unnamed, new_unnamed)?;
+    if new_extra < old_extra {
+        return Err(cli_error(format!(
+            "{KEY}: tokens outside the four reported categories fell. Check the source totals."
+        )));
+    }
+    for model in prior.model_breakdowns {
+        let next = new
+            .model_breakdowns
+            .iter()
+            .find(|m| m.model_name == model.model_name)
+            .ok_or_else(incomplete)?;
+        let before = model_counts(&model);
+        let after = model_counts(next);
+        check_counts(before, after)?;
+        // Prior JSON omits per-model extras. This model has provably
+        // grown if its extras exceed the entire agent's prior extras.
+        let unchanged = before == after && next.extra_total_tokens <= old_extra;
+        compare_cost(model.cost, next.cost, unchanged)?;
+    }
+    Ok(())
+}
+
 pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()> {
     let Some(path) = std::env::var_os(KEY) else {
         return Ok(());
@@ -217,11 +279,6 @@ pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()
             "{KEY}: expected a complete monthly --json --by-agent report."
         ))
     })?;
-    let incomplete = || {
-        cli_error(format!(
-            "{KEY}: incomplete monthly report. Check the scan and report scope."
-        ))
-    };
     if !rows.iter().all(valid_candidate) {
         return Err(cli_error(format!(
             "{KEY}: invalid cost in candidate report."
@@ -263,42 +320,7 @@ pub(super) fn check(rows: &[AllRow], by_agent: bool, no_cost: bool) -> Result<()
                 .iter()
                 .find(|a| a.agent == prior.agent)
                 .ok_or_else(incomplete)?;
-            compare(
-                prior.totals.total_tokens,
-                prior.totals.total_cost,
-                new.total_tokens,
-                new.total_cost,
-            )?;
-            let before = prior.totals.counts();
-            let after = [
-                new.input_tokens,
-                new.output_tokens,
-                new.cache_creation_tokens,
-                new.cache_read_tokens,
-            ];
-            check_counts(before, after)?;
-            if extra_tokens(new.total_tokens, after)
-                < extra_tokens(prior.totals.total_tokens, before)
-            {
-                return Err(cli_error(format!(
-                    "{KEY}: tokens outside the four reported categories fell. Check the source totals."
-                )));
-            }
-            check_counts(
-                unattributed(before, &prior.model_breakdowns),
-                unattributed(after, &new.model_breakdowns),
-            )?;
-            for model in prior.model_breakdowns {
-                let next = new
-                    .model_breakdowns
-                    .iter()
-                    .find(|m| m.model_name == model.model_name)
-                    .ok_or_else(incomplete)?;
-                let before = model_counts(&model);
-                let after = model_counts(next);
-                check_counts(before, after)?;
-                compare_cost(model.cost, next.cost, before == after)?;
-            }
+            compare_agent(prior, new)?;
         }
     }
     Ok(())
