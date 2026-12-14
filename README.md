@@ -80,7 +80,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. Use **v1.3.0 or later** for `dashboard`, `stream --totals` and the accounting fixes in [the release notes](CHANGELOG.md).
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.0](CHANGELOG.md) adds live model comparisons, Codie receipts and checks for missing prices.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
@@ -105,7 +105,7 @@ brew install commits-sh/tap/turbotokens
 </details>
 
 <details>
-<summary><strong>All 19 agents in v1.3.0</strong></summary>
+<summary><strong>Supported agents, exports and session views</strong></summary>
 
 | | | |
 | :--- | :--- | :--- |
@@ -115,9 +115,9 @@ brew install commits-sh/tap/turbotokens
 | [Droid](rust/adapters/droid) · `droid` | [Codebuff](rust/adapters/codebuff) · `codebuff` | [Hermes](rust/adapters/hermes) · `hermes` |
 | [Goose](rust/adapters/goose) · `goose` | [Kilo](rust/adapters/kilo) · `kilo` | [OpenClaw](rust/adapters/openclaw) · `openclaw` |
 | [pi-agent](rust/adapters/pi) · `pi` | [Antigravity](rust/adapters/antigravity) · `antigravity` | [ZCode](rust/adapters/zcode) · `zcode` |
-| [Muse](rust/adapters/muse) · `muse` | | |
+| [Muse](rust/adapters/muse) · `muse` | [Codie via OpenRouter](rust/adapters/openrouter) · `openrouter` | [Grok Bot](rust/adapters/grokbot) · `grokbot` |
 
-Model, project, cache and session details depend on what each agent records. In v1.3.0 you can watch Claude Code, Codex, Grok Build, Antigravity (`agy`) and Gemini CLI (`gemini`) live. [Adapter notes →](rust/adapters/README.md)
+[T3 Code](rust/adapters/t3code) (`t3code`) filters Claude Code and Codex sessions. Combined reports count the original records once. Model, project, cache and session details depend on what each agent records. [Adapter notes →](rust/adapters/README.md)
 
 </details>
 
@@ -149,7 +149,7 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 turbotokens live --agent codex --offline
 ```
 
-Watch today's counters, recent token rate and active sessions update as the agent writes to disk. The v1.3.0 options are `claude` (default), `codex`, `grok`, `gemini` and `antigravity`. [v1.4.0](docs/usage.md#choose-a-local-source) adds five more views. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
+Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Use `--agent` with `claude` (default), `codex`, `grok`, `gemini`, `antigravity`, [`openrouter`, `t3code`, `hermes`, `muse` or `grokbot`](docs/usage.md#choose-a-local-source). The default file check interval is 100 ms. An agent that buffers its writes will appear later.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">

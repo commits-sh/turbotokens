@@ -9,7 +9,7 @@
 
 # Turbo Tokens by [Commits](https://www.npmjs.com/org/commits-sh)
 
-See how many tokens Claude Code, Codex, Gemini CLI and 16 other coding agents used this week. Turbo Tokens reads local logs, breaks down estimated cost and shows where usage changed.
+Track Claude Code, Codex, Antigravity and other coding agents from local logs. See which models drove spending, how much input came from cache and what changed in the last minute.
 
 ```sh
 npx --allow-scripts=turbotokens turbotokens@latest --last 7
@@ -56,6 +56,7 @@ turbotokens live --agent codex
 turbotokens live --agent claude
 turbotokens stream --offline
 turbotokens stream --agent codex --totals --offline
+turbotokens stream --agent claude --insights --offline
 ```
 
 <img src="https://raw.githubusercontent.com/commits-sh/turbotokens/main/assets/live-demo.gif" alt="The terminal dashboard following synthetic Claude usage" width="100%">
@@ -64,10 +65,18 @@ For a live counter, use `--totals` and replace the prior reading per machine, ag
 
 The default event stream sends a snapshot and can replay history. Summing the snapshot and replay counts previous activity twice. [Live feed and budget alerts](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md#live-mode)
 
-Grok streaming needs v1.1.3+. Antigravity and Gemini CLI live support need v1.2.0+, and `gemini weekly`, `gemini limits` and `antigravity statusline` need v1.2.1+. Check `turbotokens --version` for your installed build.
+Use `--insights` for per-model costs, cache use and activity over the last minute and five minutes. [Try the two-device monitor](https://github.com/commits-sh/turbotokens/blob/main/examples/README.md#compare-machines-and-models) with sample data.
+
+## Compare Codie models
+
+```sh
+turbotokens openrouter daily --offline --json
+```
+
+This reads [local Codie receipts](https://github.com/commits-sh/turbotokens/tree/main/rust/adapters/openrouter). Compare models by role, charge, first-token time and p95 latency. Check `billing.complete` before comparing costs. A missing charge leaves the total incomplete even when the request used zero tokens.
 
 ## Costs and privacy
 
-Local reports need no account or API key. Reports can refresh model prices. `--offline` skips that refresh. Missing or outdated prices can make a total too low, even $0. Subscription limits and configured webhooks use their own network connections. Keep reports with project names, session IDs or private usage patterns out of public posts.
+Local reports need no account or API key. Reports can refresh model prices. `--offline` skips that refresh. Missing or outdated prices can make a total too low, even $0. Set `TURBOTOKENS_REQUIRE_PRICING=1` to stop a JSON export when prices are missing. Subscription limits and configured webhooks use their own network connections. Keep reports with project names, session IDs or private usage patterns out of public posts.
 
 [Benchmarks and raw measurements](https://github.com/commits-sh/turbotokens/tree/main/rust/bench) · [Install guide](https://github.com/commits-sh/turbotokens/blob/main/docs/installation.md) · [Contribute](https://github.com/commits-sh/turbotokens/blob/main/CONTRIBUTING.md) · [GitHub](https://github.com/commits-sh/turbotokens) · [MIT license](https://github.com/commits-sh/turbotokens/blob/main/LICENSE)

@@ -4,12 +4,7 @@ Choose [macOS](#macos), [Windows](#windows), or [Linux](#linux). Release binarie
 are available for x64 and ARM64. The native install runs without Node.js.
 The npm wrapper downloads the binary matching its own version.
 
-Run `turbotokens --version` to check your installation. The [v1.3.0 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.3.0)
-includes reports for 19 agents, the offline dashboard and live totals for
-Claude Code, Codex, Grok Build, Gemini CLI and Antigravity. Check the version offered by [npm](https://www.npmjs.com/package/turbotokens),
-Homebrew or [GitHub Releases](https://github.com/commits-sh/turbotokens/releases) before installing.
-
-For Codie receipts, Grok Bot exports, T3-linked sessions, Hermes or Muse live usage and `stream --insights`, use v1.4.0 or later. You can also [build from source](../README.md#build-from-source). Check `turbotokens stream --help` for the agents your binary can watch. For a remote feed, check the binary on the machine that owns the logs too.
+Run `turbotokens --version` on each machine that reads logs. [v1.4.0](https://github.com/commits-sh/turbotokens/releases/tag/v1.4.0) adds Codie receipts, Grok Bot exports, T3-linked sessions, live Hermes and Muse usage, and `stream --insights`. Run `turbotokens stream --help` to see which sources your binary can watch.
 
 ## npm and npx
 
@@ -245,23 +240,23 @@ Use the method you originally installed with, then check `turbotokens --version`
 To pin the npm release, name the version. Omit `--allow-scripts=turbotokens` on npm 11 and earlier.
 
 ```text
-npm install -g --allow-scripts=turbotokens turbotokens@1.3.0
+npm install -g --allow-scripts=turbotokens turbotokens@1.4.0
 ```
 
 Or try that version without a global install:
 
 ```text
-npx --allow-scripts=turbotokens turbotokens@1.3.0 --version
+npx --allow-scripts=turbotokens turbotokens@1.4.0 --version
 ```
 
 On macOS or Linux, pin the downloaded binary with `TURBOTOKENS_VERSION`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.3.0 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/commits-sh/turbotokens/main/install.sh | env TURBOTOKENS_VERSION=v1.4.0 TURBOTOKENS_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 This pins the release binary; the installer script still comes from `main`.
 For a native Windows pin, keep the ZIP and `SHA256SUMS` from the chosen
-[versioned release](https://github.com/commits-sh/turbotokens/releases/tag/v1.3.0).
+[versioned release](https://github.com/commits-sh/turbotokens/releases/tag/v1.4.0).
 Version pins retain that release's platform requirements. In particular, the
 v1.1.2 Linux binaries require glibc 2.39.
