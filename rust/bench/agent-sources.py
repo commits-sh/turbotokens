@@ -95,9 +95,14 @@ def routers(p):
         v = stream.next()
         verify(v, 260, 260, 130)
         assert v["cost"] == 0.00036, v
+        assert v["zeroChargeTokens"] == v["zeroCostTokens"] == 130 and "unpricedRows" not in v, v
         with target.open("a") as f:
             f.write(json.dumps(row | dict(generation="c" * 64, costUsd=None, latencyMs=1900, finish="error")) + "\n")
-        verify(stream.next(), 390, 390, 260)
+        v = stream.next()
+        verify(v, 390, 390, 260)
+        info = v["insights"]
+        for part in [v, info["last60s"], info["last300s"], *info["modelsToday"]]:
+            assert (part["zeroCostTokens"], part["zeroChargeTokens"], part["unpricedRows"]) == (260, 130, 1), part
     daily = p.report("openrouter", "daily")
     assert daily["billing"] == dict(complete=False, zeroChargeRows=1, unpricedRows=1,
                                      recordedCostUsd=0.00036, byokRows=3), daily
@@ -120,6 +125,25 @@ def routers(p):
         redacted = json.dumps(p.report(*cmd, "--no-cost", strict=True)).lower()
         assert "cost" not in redacted and "billing" not in redacted
     assert p.report("openrouter", "monthly", "--until", "20000101", strict=True)["generations"]["count"] == 0
+    # A failed generation can carry no tokens and still lack a final charge.
+    failed = row | dict(generation="d" * 64, model="lab/empty", finish="error", costUsd=None,
+                        inputTokens=0, cacheReadTokens=0, cacheCreationTokens=0, outputTokens=0,
+                        reasoningTokens=0, totalTokens=0, firstTokenMs=None)
+    prefix = target.read_text()
+    target.write_text(prefix + json.dumps(failed) + "\n")
+    with p.stream("openrouter", ("--totals",)) as stream:
+        first = stream.next()
+        assert first["unpricedRows"] == 2 and first["totalTokens"] == 390
+        # Correcting null to zero changes billing, never the arrival rate.
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(prefix + json.dumps(failed | dict(costUsd=0)) + "\n")
+        tmp.replace(target)
+        fixed = stream.next()
+        assert fixed["unpricedRows"] == 1 and fixed["zeroChargeTokens"] == 130
+        assert fixed["tokensPerMinute"] == 0 and fixed["cost"] == first["cost"]
+    with p.stream("openrouter", ("--insights", "--no-cost")) as stream:
+        redacted = json.dumps(stream.next()).lower()
+        assert all(key not in redacted for key in ("cost", "unpriced", "charge", "lab/empty")), redacted
     print("openrouter: replay suppressed, input split, charge completeness, latency and hard failure checked")
 
 

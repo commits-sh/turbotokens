@@ -88,6 +88,7 @@ footer { flex-wrap:wrap; font-size:13px }
 #models { list-style:none; padding:0; margin:6px 0 0 }
 #models li { padding:9px 0 6px; display:grid; align-items:baseline; grid-template-columns:minmax(0,1fr) auto 48px; gap:7px 12px; font-size:14px }
 #models .model { font-weight:550; overflow-wrap:anywhere }
+#models .model small { display:block; margin-top:2px; font-weight:400; font-size:12px; color:var(--amber) }
 #models .share { color:var(--muted); text-align:right; font-size:13px }
 .track { display:block; height:6px; border-radius:2px; background:#222a2b; overflow:hidden }
 #models .track { grid-column:1/-1 }
@@ -241,8 +242,20 @@ footer { flex-wrap:wrap; font-size:13px }
 "use strict";
 const $ = id => document.getElementById(id);
 const number = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
-const usd = item => item.cost == null || (item.zeroCostTokens && item.zeroCostTokens === item.totalTokens) ? "—" :
-  (item.cost > 0 && item.cost < .01 ? "<$0.01" : "$" + item.cost.toFixed(2)) + (item.zeroCostTokens ? "*" : "");
+const tokenCount = n => number(n)+(n===1?" token":" tokens");
+// Old readers know only zeroCostTokens. Only a receipt confirms a zero charge.
+const uncertainTokens = item => (item.zeroCostTokens ?? 0) - (item.zeroChargeTokens ?? 0);
+const incomplete = item => !!(uncertainTokens(item) || item.unpricedRows);
+const usd = item => item.cost == null || (!item.cost && incomplete(item)) ? "—" :
+  (item.cost > 0 && item.cost < .01 ? "<$0.01" : "$" + item.cost.toFixed(2)) + (incomplete(item) ? "*" : "");
+const missingCharges = n => number(n)+(n===1?" missing charge":" missing charges");
+function costNotice(item,scoped = false) {
+  const missing = uncertainTokens(item);
+  const parts = [];
+  if (item.unpricedRows) parts.push(missingCharges(item.unpricedRows));
+  if (missing) parts.push(tokenCount(missing)+" with unconfirmed prices");
+  return parts.length ? "* "+(scoped?"All sources · ":"")+parts.join(" · ")+". Estimates may be low." : "";
+}
 const clock = ms => new Date(ms).toISOString().slice(11,19);
 const fields = [
   ["inputTokens","Input","#8eacfa"],["cacheCreationTokens","Cache writes","#edbc77"],
@@ -396,11 +409,11 @@ function chooseMinute(index) {
   const details = selected(current.report).insights;
   if (!details?.last300s || disconnected) return;
   const i = bucket ?? 4, value = details.tokensByMinute[i];
-  const description = (i===4 ? "Last 60s" : (4-i)+"–"+(5-i)+"m ago")+" · "+number(value)+" tokens";
+  const description = (i===4 ? "Last 60s" : (4-i)+"–"+(5-i)+"m ago")+" · "+tokenCount(value);
   minutes.setAttribute("aria-valuenow",i+1);
   minutes.setAttribute("aria-valuetext",description);
   for (let j=0;j<5;j++) minutes.children[j].classList.toggle("current",bucket===j);
-  $("minute-total").textContent = bucket == null ? number(details.last300s.totalTokens)+" tokens" : description;
+  $("minute-total").textContent = bucket == null ? tokenCount(details.last300s.totalTokens) : description;
 }
 function minuteUnder(e) {
   const bounds = minutes.getBoundingClientRect();
@@ -454,8 +467,8 @@ function drawActivity(info) {
 function drawModels(row,demo) {
   const info = row.insights;
   const data = info?.modelsToday ?? [];
-  const costs = row.cost > 0 && !row.zeroCostTokens && !info?.unattributedModelCostToday
-    && data.every(m=>m.cost != null && !m.zeroCostTokens);
+  const costs = row.cost > 0 && !incomplete(row) && !info?.unattributedModelCostToday
+    && data.every(m=>m.cost != null && !incomplete(m));
   const byCost = sort === "cost" && costs;
   const key = byCost ? "cost" : "totalTokens";
   $("mix-title").textContent = demo ? "Daily model mix" : "Models today";
@@ -477,6 +490,7 @@ function drawModels(row,demo) {
     }
     const item = list.children[i], part = row[key] ? m[key]/row[key] : 0;
     item.children[0].textContent = m.model;
+    if (m.unpricedRows) item.children[0].append(element("small",missingCharges(m.unpricedRows)));
     item.children[1].textContent = byCost ? usd(m) : number(m.totalTokens);
     item.children[2].textContent = percent(part);
     item.children[3].firstChild.style.transform = "scaleX("+part+")";
@@ -485,7 +499,7 @@ function drawModels(row,demo) {
   $("more").textContent = expanded ? "Show fewer" : "Show all "+number(data.length)+" models";
   $("more").setAttribute("aria-expanded",String(expanded));
   const unassigned = [];
-  if (info?.unattributedModelTokensToday) unassigned.push(number(info.unattributedModelTokensToday)+" tokens");
+  if (info?.unattributedModelTokensToday) unassigned.push(tokenCount(info.unattributedModelTokensToday));
   if (info?.unattributedModelCostToday) unassigned.push(usd({cost:info.unattributedModelCostToday}));
   $("unassigned").hidden = !unassigned.length;
   $("unassigned").textContent = unassigned.join(" · ")+" without a model";
@@ -572,7 +586,8 @@ function draw() {
   else if (!r.demo && (r.retryable || (focus.value ? row.status !== "live" : !r.complete)))
     notes.push(!count && r.totalTokens == null ? "No readings yet. Check the connection details in the terminal." :
       "Partial data. Daily totals retain the last readings. Recent periods include only live sources.");
-  if (usage(r).zeroCostTokens) notes.push("* "+number(usage(r).zeroCostTokens)+" tokens across all sources are free or missing a price. Estimates may be low.");
+  const warning = costNotice(usage(r),!!focus.value);
+  if (warning) notes.push(warning);
   $("notice").hidden = !notes.length;
   if ($("notice").textContent !== notes.join(" ")) $("notice").textContent = notes.join(" ");
   if (details) {

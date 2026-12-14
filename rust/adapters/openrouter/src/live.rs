@@ -14,6 +14,7 @@ struct Receipts {
 impl Reader for Receipts {
     const AGENT: &'static str = "openrouter";
     const LABEL: &'static str = "Codie · OpenRouter receipts";
+    const RECORDED_CHARGES: bool = true;
 
     fn files(&mut self) -> Result<Vec<SourceFile>> {
         receipt_files()?.into_iter().map(SourceFile::file).collect()
