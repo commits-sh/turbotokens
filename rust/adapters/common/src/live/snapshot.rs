@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use super::{Burn, Feed, Frame, LiveBook, LiveEvent, TokenTotals, run_feed};
+use super::{Burn, Charge, Feed, Frame, LiveBook, LiveEvent, TokenTotals, run_feed};
 use turbotokens_core::{
     LoadedEntry, PricingMap, Result,
     cli::{LiveArgs, SharedArgs},
@@ -110,6 +110,8 @@ pub trait Reader {
     const AGENT: &'static str;
     const LABEL: &'static str;
     const PRICING: bool = false;
+    /// Entries carry receipts. A missing charge and a confirmed zero differ.
+    const RECORDED_CHARGES: bool = false;
     /// A logical balance can move between records as an export is revised.
     fn group(event: &LiveEvent) -> Arc<str> {
         event.session_id.clone()
@@ -132,7 +134,7 @@ struct Snapshot<R> {
     shared: SharedArgs,
     pricing: PricingMap,
     files: Vec<SourceFile>,
-    rows: HashMap<String, (LiveEvent, Clock)>,
+    rows: HashMap<String, (LiveEvent, Clock, Charge)>,
     high: HashMap<String, TokenTotals>,
     session_high: HashMap<Arc<str>, TokenTotals>,
     started: i64,
@@ -194,6 +196,13 @@ impl<R: Reader> Snapshot<R> {
         let mut ordered = Vec::with_capacity(data.len());
         let mut growth_limit = HashMap::<Arc<str>, TokenTotals>::new();
         for Sample { entry, clock } in data {
+            // Include charge status in snapshot equality. A corrected receipt
+            // can change from missing to zero without moving tokens or cost.
+            let charge = match (R::RECORDED_CHARGES, entry.data.cost_usd) {
+                (true, Some(0.0)) => Charge::RecordedZero,
+                (true, None) => Charge::Missing,
+                _ => Charge::Other,
+            };
             let mut usage = entry.data.message.usage;
             // Claude can expose both cache lifetimes and their sum. Delta
             // accounting must operate on a single effective write bucket.
@@ -222,7 +231,7 @@ impl<R: Reader> Snapshot<R> {
                 .or_default()
                 .add(event.usage, event.cost);
             ordered.push(key.clone());
-            if rows.insert(key, (event, clock)).is_some() {
+            if rows.insert(key, (event, clock, charge)).is_some() {
                 return Err(turbotokens_core::cli_error(
                     "Duplicate local usage record identifier.",
                 ));
@@ -282,8 +291,8 @@ impl<R: Reader> Snapshot<R> {
         });
         let old_count = self.counter_deltas.len();
         for key in &ordered {
-            let (row, clock) = &rows[key];
-            self.book.add_with_time(row, *clock == Clock::Turn);
+            let (row, clock, charge) = &rows[key];
+            self.book.add_record(row, *clock == Clock::Turn, *charge);
             let mut delta = row.clone();
             let group = R::group(row);
             let prev = self.high.entry(key.clone()).or_default();

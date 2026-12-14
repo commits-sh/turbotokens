@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 · 2026-12-14
 
+- Warn when usage has no known price. Set `TURBOTOKENS_REQUIRE_PRICING=1` to stop JSON exports with missing rates. Keep known cache prices when a pricing update omits them.
+- Check a unified monthly report against the last accepted report with `TURBOTOKENS_PREVIOUS_MONTHLY`. [Review missing history or changed estimates](docs/usage.md#checking-estimates-before-publication) before replacing a published total.
+- Resolve known Antigravity model IDs before estimating costs. Keep unknown IDs visible as unpriced usage and preserve separate retry costs.
+- Distinguish confirmed $0 OpenRouter receipts from missing charges in live totals, recent activity and the model comparison. Flag missing charges even on requests with zero tokens.
 - Count local Codie receipts with `openrouter`. Compare served models by team role, charge completeness, cache split, errors, time to first text and p50/p95 elapsed time.
 - Read Grok Bot slots from one explicit Cursor export with `GROK_BOT_USAGE_CSV`. Preserve equal rows and keep date-only records out of recent activity.
 - Filter native Claude Code and Codex sessions by strong T3 Code v2 links with `t3code`. Keep this view out of combined totals.
 - Add weekly Hermes reports and foreground live and stream views for OpenRouter, T3 Code, Hermes, Muse and Grok Bot. Reconcile revised balances, late subagent logs and Hermes model switches.
-
 - Add `stream --insights` for trailing 60- and 300-second usage, per-model costs, cache shares and five one-minute buckets. Exclude delayed imports and future timestamps from the arrival rate.
+- Compare recent activity and estimated cost by device and model in the local monitor. Reconnect readers without counting history twice.
 - Include transcript-only Antigravity sessions in reports and keep copied databases from replaying anonymous turns.
 - End `--last` reports at today's date in the selected time zone. This keeps tomorrow's logs from a machine with a fast clock out of daily, weekly, monthly and dashboard totals.
 

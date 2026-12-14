@@ -123,16 +123,16 @@ Model, project, cache and session details depend on what each agent records. In 
 
 ### Compare models on the same work
 
-**Available in [source builds](#build-from-source).** In [six sample Codie requests](examples/README.md#compare-codie-models), two reviewer models averaged **$0.003** and **$0.007** per request. The cheaper one hit its output limit once. Compare the charge, wait time and finish reason together.
+**Requires v1.4.0 or later.** In [six sample Codie requests](examples/README.md#compare-codie-models), two reviewer models averaged **$0.003** and **$0.007** per request. The cheaper one hit its output limit once. Compare the charge, wait time and finish reason together.
 
 ```sh
 OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
-  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+  turbotokens openrouter daily --offline --timezone UTC --json
 ```
 
-The example runs from the repository root without an account. The data is synthetic. One builder request has an unknown charge so you can see how a partial bill looks.
+Run this from the repository root with `turbotokens` on your PATH. No account is required. The data is synthetic. One builder request has an unknown charge so you can see how a partial bill looks.
 
-| Source build | What you can measure |
+| Source | What you can measure |
 | --- | --- |
 | [Codie via OpenRouter](rust/adapters/openrouter) | Served model, role, recorded charge, first-token time, p50 and p95 latency |
 | [T3 Code](rust/adapters/t3code) | Linked Claude Code and Codex sessions, with coverage and a provider split |
@@ -149,7 +149,7 @@ The example runs from the repository root without an account. The data is synthe
 turbotokens live --agent codex --offline
 ```
 
-Watch today's counters, recent token rate and active sessions update as the agent writes to disk. The v1.3.0 options are `claude` (default), `codex`, `grok`, `gemini` and `antigravity`. [Source builds](docs/usage.md#choose-a-local-source) add five more views. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
+Watch today's counters, recent token rate and active sessions update as the agent writes to disk. The v1.3.0 options are `claude` (default), `codex`, `grok`, `gemini` and `antigravity`. [v1.4.0](docs/usage.md#choose-a-local-source) adds five more views. The default file check interval is 100 ms. An agent that buffers its writes will appear later.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
@@ -177,7 +177,7 @@ Watch today's counters, recent token rate and active sessions update as the agen
 node examples/live.mjs --web claude codex
 ```
 
-Add `buildbox:codex` for a trusted SSH host with a separate history. Use **Retry** if it drops offline. For the model and recent usage panels, [add `--insights` with a source build on each host](examples/README.md#compare-machines-and-models). You can also [compare saved daily reports](#explore-your-usage).
+Add `buildbox:codex` for a trusted SSH host with a separate history. Use **Retry** if it drops offline. For the model and recent usage panels, [add `--insights` with v1.4.0 or later on each host](examples/README.md#compare-machines-and-models). You can also [compare saved daily reports](#explore-your-usage).
 
 ## Build with Turbo Tokens
 
@@ -191,7 +191,7 @@ turbotokens stream --agent claude --offline
 turbotokens stream --agent claude --totals --offline  # v1.3.0+
 ```
 
-**Building from source?** [Live insights](docs/usage.md#measure-recent-activity) show how much input came from cache, which models account for today's spend and how many tokens arrived in each of the last five minutes. Model names appear only when you opt in to the detailed totals feed.
+**New in v1.4.0.** [Live insights](docs/usage.md#measure-recent-activity) show how much input came from cache, which models account for today's spend and how many tokens arrived in each of the last five minutes. Model names appear only when you opt in to the detailed totals feed.
 
 **Use replacement totals for counters.** The default stream sends a snapshot and replays usage records from startup. Adding both counts history twice. The new `--totals` feed skips replay and leaves out session IDs, paths and model names. Replace the previous value for that device, agent and date. [Schema, example consumers and tests →](examples/README.md)
 

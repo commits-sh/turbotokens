@@ -4,11 +4,11 @@ See the model that answered, what OpenRouter charged and how long the answer too
 
 ## Try six sample requests
 
-Build [Turbo Tokens from source](../../../README.md#build-from-source). From the repository root, try the included synthetic receipts.
+With [Turbo Tokens v1.4.0 or later](../../../docs/installation.md) on your PATH, run this from the repository root.
 
 ```sh
 OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
-  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+  turbotokens openrouter daily --offline --timezone UTC --json
 ```
 
 [Compare the two reviewer models](../../../examples/README.md#compare-codie-models). To use your own receipts, leave out the directory override. Only builds of Codie that write `commits.openrouter.v1` receipts can supply this data.
@@ -54,3 +54,15 @@ Use the [example file](../../../examples/fixtures/openrouter/2026-12-12.jsonl) a
 `generations.byRoleAndModel` groups by role and served model for the entire filtered interval. A role of null identifies unassigned questions. Each group includes the request count, token split, finish counts, requested models and time distributions. The mean charge is null if any charge in the group is unknown. `--no-cost` removes billing details. Set `TURBOTOKENS_REQUIRE_PRICING=1` to fail a JSON export on unpriced records.
 
 The receipt appears when the request settles. Live readings can lag streamed text. A privacy-preserving feed uses [replacement totals](../../../docs/usage.md#track-current-totals). Never add the same receipt directory from two synchronized devices.
+
+### Check a live charge
+
+| Receipt | Live totals and model breakdown |
+| --- | --- |
+| `costUsd: 0` with 130 tokens | Both `zeroCostTokens` and `zeroChargeTokens` increase by 130. |
+| `costUsd: null` with 130 tokens | `zeroCostTokens` increases by 130. `unpricedRows` increases by one. |
+| `costUsd: null` with zero tokens | Only `unpricedRows` increases. |
+
+These counts also cover the last minute and five minutes in `--insights`. If the source corrects a missing charge to zero, the stream updates price coverage without counting another generation. Older readers cannot flag a missing charge on a zero-token request.
+
+Conflicting receipts prevent startup. If a conflict appears during a stream, the reader pauses updates and retries until the conflict clears.

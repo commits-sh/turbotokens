@@ -6,11 +6,10 @@ The npm wrapper downloads the binary matching its own version.
 
 Run `turbotokens --version` to check your installation. The [v1.3.0 release](https://github.com/commits-sh/turbotokens/releases/tag/v1.3.0)
 includes reports for 19 agents, the offline dashboard and live totals for
-Claude Code, Codex, Grok Build, Gemini CLI and Antigravity. You can install
-the same release through [npm](https://www.npmjs.com/package/turbotokens/v/1.3.0),
-Homebrew or a native download.
+Claude Code, Codex, Grok Build, Gemini CLI and Antigravity. Check the version offered by [npm](https://www.npmjs.com/package/turbotokens),
+Homebrew or [GitHub Releases](https://github.com/commits-sh/turbotokens/releases) before installing.
 
-For Codie receipts, Grok Bot exports, T3-linked sessions, Hermes or Muse live usage and `stream --insights`, [build from the current source](../README.md#build-from-source). Check `turbotokens stream --help` for the agents your binary can watch. For a remote feed, check the binary on the machine that owns the logs too.
+For Codie receipts, Grok Bot exports, T3-linked sessions, Hermes or Muse live usage and `stream --insights`, use v1.4.0 or later. You can also [build from source](../README.md#build-from-source). Check `turbotokens stream --help` for the agents your binary can watch. For a remote feed, check the binary on the machine that owns the logs too.
 
 ## npm and npx
 
@@ -162,13 +161,13 @@ for mount paths and cross-filesystem behavior.
 
 ## Linux
 
-**The v1.3.0 Linux downloads are static builds.** Their release checks pass on
+**Linux downloads have been static builds since v1.1.3.** The release workflow tests them on
 Ubuntu 22.04, Debian 12, and Alpine 3.22 for x64 and ARM64. See
 [Linux release validation](../packaging/linux.md) for the checks and build
 instructions.
 
 Older v1.1.2 Linux binaries require **glibc 2.39**. [Homebrew](#homebrew) and the standalone
-installer below download the static v1.3.0 release.
+installer below support the static builds.
 
 On x64 or ARM64, install into your home directory:
 

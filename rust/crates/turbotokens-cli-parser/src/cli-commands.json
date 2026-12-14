@@ -46,11 +46,11 @@
 			},
 			{
 				"name": "live",
-				"description": "Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard"
+				"description": "Watch token usage and cost in a live dashboard (see live --help for sources)"
 			},
 			{
 				"name": "stream",
-				"description": "Stream Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI token usage as newline-delimited JSON"
+				"description": "Stream token usage as newline-delimited JSON (see stream --help for sources)"
 			},
 			{
 				"name": "daemon",
@@ -213,7 +213,7 @@
 		},
 		{
 			"path": ["live"],
-			"description": "Follow Claude Code, Codex, Grok Build, Antigravity, or Gemini CLI usage in a live dashboard. Use --json, or `turbotokens stream`, for newline-delimited JSON events.",
+			"description": "Watch token usage and cost in a live dashboard. Choose a source with --agent. Use --json or `turbotokens stream` for newline-delimited JSON events.",
 			"usage": "turbotokens live <OPTIONS>",
 			"options": "claude_live_options"
 		},

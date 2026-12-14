@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use turbotokens_core::{TimestampMs, format_rfc3339_millis, json_float, utc_now};
 
-use super::{LiveBook, LiveEvent, TokenTotals};
+use super::{Charge, LiveBook, LiveEvent, TokenTotals};
 
 const MINUTE: i64 = 60_000;
 const WINDOW: i64 = 5 * MINUTE;
@@ -21,7 +21,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn add(&mut self, event: &LiveEvent) {
+    pub(super) fn add(&mut self, event: &LiveEvent, charge: Charge) {
         self.revision = self.revision.wrapping_add(1);
         let now = utc_now().as_millis();
         let cutoff = now.saturating_sub(WINDOW);
@@ -38,7 +38,7 @@ impl Window {
         self.by_time
             .entry(event.timestamp_ms)
             .or_default()
-            .add(event.usage, event.cost);
+            .add_event(event, charge);
     }
 
     pub(super) fn subtract(&mut self, event: &LiveEvent) {
@@ -71,7 +71,11 @@ impl Window {
         let mut models: Vec<_> = book
             .model_totals
             .iter()
-            .filter(|(name, row)| safe_label(name) && (row.total() != 0 || row.cost != 0.0))
+            .filter(|(name, row)| {
+                safe_label(name)
+                    && (row.total() != 0
+                        || (!no_cost && (row.cost != 0.0 || row.unpriced_rows != 0)))
+            })
             .collect();
         models.sort_unstable_by(|(a, ta), (b, tb)| {
             tb.total().cmp(&ta.total()).then_with(|| a.cmp(b))
@@ -123,6 +127,8 @@ fn merge(a: &mut TokenTotals, b: &TokenTotals) {
         .cache_creation_tokens
         .saturating_add(b.cache_creation_tokens);
     a.zero_cost_tokens = a.zero_cost_tokens.saturating_add(b.zero_cost_tokens);
+    a.zero_charge_tokens = a.zero_charge_tokens.saturating_add(b.zero_charge_tokens);
+    a.unpriced_rows = a.unpriced_rows.saturating_add(b.unpriced_rows);
     a.cost += b.cost;
 }
 
@@ -148,10 +154,7 @@ fn summary(row: &TokenTotals, no_cost: bool) -> Value {
         "cacheReadShare": cache_share(row),
     });
     if !no_cost {
-        value["cost"] = json_float(row.cost);
-        if row.zero_cost_tokens > 0 {
-            value["zeroCostTokens"] = json!(row.zero_cost_tokens);
-        }
+        row.write_cost(&mut value);
     }
     value
 }
@@ -215,6 +218,49 @@ mod tests {
         assert_eq!(d["unattributedModelTokensToday"], 600);
         assert_eq!(d["modelsToday"], json!([]));
         assert_eq!(book.sessions_active(), 0);
+    }
+
+    #[test]
+    fn receipt_coverage_expires_with_its_window_and_is_hidden_without_cost() {
+        let now = utc_now().as_millis();
+        let mut event = event_with_control_labels();
+        event.agent = "openrouter";
+        event.model = Some("demo/model".into());
+        event.timestamp_ms = now - 65_000;
+        event.cost = 0.0;
+        let mut book = LiveBook::new(event.date.clone());
+        book.enable_insights();
+        book.add_record(&event, true, Charge::RecordedZero);
+        let free = event.total_tokens();
+        event.timestamp_ms = now;
+        event.model = Some("demo/failed".into());
+        event.usage = Default::default();
+        book.add_record(&event, true, Charge::Missing);
+        let window = book.insights.as_ref().unwrap();
+        let report = window.report(&book, now, false);
+        assert_eq!(report["last300s"]["zeroChargeTokens"], free);
+        assert_eq!(report["last300s"]["unpricedRows"], 1);
+        assert!(report["last60s"].get("zeroChargeTokens").is_none());
+        assert_eq!(report["last60s"]["unpricedRows"], 1);
+        assert_eq!(report["last60s"]["totalTokens"], 0);
+        assert_eq!(report["modelsToday"][1]["model"], "demo/failed");
+        assert_eq!(report["modelsToday"][1]["unpricedRows"], 1);
+        assert_eq!(
+            report["lastActivityInWindowAt"],
+            format_rfc3339_millis(TimestampMs::from_millis(now - 65_000))
+        );
+        let hidden = window.report(&book, now, true).to_string();
+        for key in [
+            "zeroCostTokens",
+            "zeroChargeTokens",
+            "unpricedRows",
+            "demo/failed",
+        ] {
+            assert!(!hidden.contains(key));
+        }
+        let later = window.report(&book, now + WINDOW, false);
+        assert!(later["last300s"].get("unpricedRows").is_none());
+        assert_eq!(later["modelsToday"][1]["unpricedRows"], 1);
     }
 
     #[test]

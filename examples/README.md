@@ -82,11 +82,11 @@ Ranges end at the last reported day. All ratios use sums over the selection. The
 
 ## Compare Codie models
 
-Build the [current CLI](../README.md#build-from-source). These six [synthetic OpenRouter receipts](fixtures/openrouter/2026-12-12.jsonl) compare the same role across two model IDs. Run this from the repository root. No provider account, pricing download or key is needed.
+Put [Turbo Tokens v1.4.0 or later](../docs/installation.md) on your PATH. These six [synthetic OpenRouter receipts](fixtures/openrouter/2026-12-12.jsonl) compare the same role across two model IDs. Run this from the repository root. No provider account, pricing download or key is needed.
 
 ```sh
 OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
-  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+  turbotokens openrouter daily --offline --timezone UTC --json
 ```
 
 The report has **12,000 tokens** and **$0.020 of known charges**. The warning about one missing charge is expected. Look at `generations.byRoleAndModel`. With [jq](https://jqlang.org/) installed, replace `--json` with `--jq '.generations.byRoleAndModel[] | [.role, .model, .billing.meanCostUsd, .latencyMs.p95]'`.
@@ -132,7 +132,7 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 - Store the latest row per **device, agent and date**. Supply the device identifier at the reader. Upsert on receipt, including after a restart. A correction may reduce a daily value. Keep past dates separate.
 - The first row includes today's history. A row follows a change, date rollover or 15 seconds of silence, subject to the file check interval. `observedAt` is the collector's UTC observation time. An idle heartbeat says the reader is running. It says nothing about when the agent last wrote a record.
 - `tokensPerMinute` tracks new observed tokens in a trailing five-minute window. It divides by elapsed minutes since the oldest remaining observation with a one-minute minimum. A fresh process starts at zero. This is usage throughput, which can include cached input and batched writes.
-- `cost` is estimated USD. When present, `zeroCostTokens` counts tokens in records with a zero estimate. They may be free or missing a price. Check the relevant model rates before using costs in a budget. `--no-cost` omits both fields.
+- `cost` is estimated USD. `zeroCostTokens` includes missing prices. OpenRouter receipts can confirm part of that count with `zeroChargeTokens`. A positive `unpricedRows` means some receipts have no charge information. `--no-cost` omits all billing fields. [Price coverage](../docs/usage.md#is-a-zero-charge-real)
 - The totals feed excludes prompts, session identifiers, file paths, projects and model names. Diagnostic output goes to stderr. Review it separately before sharing.
 - The original [event feed](../docs/usage.md#stream-token-events) starts with a snapshot and can replay history. Use it for per-event details. Avoid summing that snapshot and the replay.
 
@@ -156,14 +156,22 @@ node examples/live.mjs --demo --json
 
 ### Use your own data
 
-**Source build only.** Each machine must support [`turbotokens stream --insights`](../docs/usage.md#measure-recent-activity). With v1.3.0, use the [totals monitor](#watch-more-than-one-machine) below. The example runs in the foreground and stops with Ctrl-C.
+Each machine needs v1.4.0 or later for [`turbotokens stream --insights`](../docs/usage.md#measure-recent-activity). With v1.3.0, use the [totals monitor](#watch-more-than-one-machine) below. The example runs in the foreground and stops with Ctrl-C.
 
 ```sh
 node examples/live.mjs --web --insights claude codex
 node examples/live.mjs --once --json --insights claude codex
 ```
 
-Append `buildbox:codex` to include an existing SSH host. The detailed feed includes model names. Add `--no-cost` to omit prices throughout the report. A star marks estimates that include free or unpriced tokens. The model **Cost** switch appears only when the daily costs can be compared.
+Append `buildbox:codex` to include an existing SSH host. The detailed feed includes model names. Add `--no-cost` to omit prices throughout the report.
+
+| Display | Meaning |
+| --- | --- |
+| **$0.00** | A confirmed zero charge or no usage. |
+| **—** | No amount is available for the selection. |
+| **$2.96\*** | The recorded subtotal may be low. Check the warning and the affected model. |
+
+The model **Cost** switch appears when the daily charges can be compared. A confirmed zero keeps it available alongside paid models. A missing charge hides it until the reader receives a correction.
 
 | JSON field | Meaning |
 | --- | --- |
@@ -189,7 +197,7 @@ node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
 
-With the [source build](../docs/usage.md#choose-a-local-source) on each host, you can also use `openrouter`, `hermes`, `muse`, `grokbot` or `t3code`. The example rejects a T3 view alongside `claude` or `codex` on the same host. Both would include the linked native sessions.
+With [v1.4.0 or later](../docs/usage.md#choose-a-local-source) on each host, you can also use `openrouter`, `hermes`, `muse`, `grokbot` or `t3code`. The example rejects a T3 view alongside `claude` or `codex` on the same host. Both would include the linked native sessions.
 
 The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
