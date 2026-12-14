@@ -190,6 +190,56 @@ test("unmatched spend remains visible even when every token has a model", ()=>{
   assert.doesNotMatch(JSON.stringify(snapshot([source],now,options)),/cost/i);
 });
 
+test("confirmed zero charges and missing receipts survive grouping, correction and redaction", ()=>{
+  const pair = parseSources(["laptop:openrouter","worker:openrouter"]);
+  function receipt(charge) {
+    const sample = structuredClone(fixture[0].sample);
+    sample.agent = "openrouter";
+    const info = sample.insights;
+    for (const part of [sample,info.last60s,info.last300s,...info.modelsToday]) {
+      part.cost = 0;
+      part.zeroCostTokens = part.totalTokens;
+      if (charge === "free") part.zeroChargeTokens = part.totalTokens;
+      else part.unpricedRows = 1;
+    }
+    return sample;
+  }
+  const free = receipt("free"), missing = receipt("missing");
+  accept(pair[0],free,options);
+  accept(pair[1],missing,options);
+  const mixed = snapshot(pair,now,options);
+  for (const part of [mixed,...mixed.insights.modelsToday,mixed.insights.last60s,mixed.insights.last300s]) {
+    assert.equal(part.unpricedRows,1);
+    assert.equal(part.zeroCostTokens,part.totalTokens);
+    assert.equal(part.zeroChargeTokens,part.totalTokens/2);
+  }
+  assert.equal(mixed.devices[0].zeroChargeTokens,free.totalTokens);
+  assert.equal(mixed.devices[1].unpricedRows,1);
+  accept(pair[1],free,options);
+  const fixed = snapshot(pair,now,options);
+  assert.equal(fixed.totalTokens,mixed.totalTokens);
+  assert.equal(fixed.unpricedRows,undefined);
+  assert.equal(fixed.zeroChargeTokens,fixed.totalTokens);
+  pair.forEach((s,i)=>accept(s,i?free:missing,{...options,noCost:true}));
+  assert.doesNotMatch(JSON.stringify(snapshot(pair,now,options)),/cost|charge|unpriced/i);
+});
+
+test("a model or minute cannot claim more billing coverage than its parent", ()=>{
+  const [source] = sources();
+  const before = structuredClone(source.last);
+  for (const change of [
+    r=>r.zeroChargeTokens=11, r=>r.unpricedRows=-1, r=>r.unpricedRows=1.5,
+    r=>r.insights.last60s.unpricedRows=1,
+    r=>Object.assign(r.insights.modelsToday[0],{zeroChargeTokens:9,zeroCostTokens:9}),
+    r=>r.insights.modelsToday[0].zeroCostTokens=10,
+  ]) {
+    const row = {...structuredClone(fixture[0].sample),zeroCostTokens:10,zeroChargeTokens:5};
+    change(row);
+    assert.throws(()=>accept(source,row,options),/inconsistent|Invalid totals/);
+    assert.deepEqual(source.last,before);
+  }
+});
+
 test("totals mode does not request or forward model names, device objects or other details", ()=>{
   const [local,remote] = parseSources(["claude","box:codex"]);
   const sample = fixture[0].sample;

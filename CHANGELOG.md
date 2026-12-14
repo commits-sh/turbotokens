@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Distinguish confirmed $0 OpenRouter receipts from missing charges in live totals, recent activity and the model comparison. Flag missing charges even on requests with zero tokens.
 - Count local Codie receipts with `openrouter`. Compare served models by team role, charge completeness, cache split, errors, time to first text and p50/p95 elapsed time.
 - Read Grok Bot slots from one explicit Cursor export with `GROK_BOT_USAGE_CSV`. Preserve equal rows and keep date-only records out of recent activity.
 - Filter native Claude Code and Codex sessions by strong T3 Code v2 links with `t3code`. Keep this view out of combined totals.

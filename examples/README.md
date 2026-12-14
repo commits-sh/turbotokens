@@ -132,7 +132,7 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 - Store the latest row per **device, agent and date**. Supply the device identifier at the reader. Upsert on receipt, including after a restart. A correction may reduce a daily value. Keep past dates separate.
 - The first row includes today's history. A row follows a change, date rollover or 15 seconds of silence, subject to the file check interval. `observedAt` is the collector's UTC observation time. An idle heartbeat says the reader is running. It says nothing about when the agent last wrote a record.
 - `tokensPerMinute` tracks new observed tokens in a trailing five-minute window. It divides by elapsed minutes since the oldest remaining observation with a one-minute minimum. A fresh process starts at zero. This is usage throughput, which can include cached input and batched writes.
-- `cost` is estimated USD. When present, `zeroCostTokens` counts tokens in records with a zero estimate. They may be free or missing a price. Check the relevant model rates before using costs in a budget. `--no-cost` omits both fields.
+- `cost` is estimated USD. `zeroCostTokens` includes missing prices. OpenRouter receipts can confirm part of that count with `zeroChargeTokens`. A positive `unpricedRows` means some receipts have no charge information. `--no-cost` omits all billing fields. [Price coverage](../docs/usage.md#is-a-zero-charge-real)
 - The totals feed excludes prompts, session identifiers, file paths, projects and model names. Diagnostic output goes to stderr. Review it separately before sharing.
 - The original [event feed](../docs/usage.md#stream-token-events) starts with a snapshot and can replay history. Use it for per-event details. Avoid summing that snapshot and the replay.
 
@@ -163,7 +163,15 @@ node examples/live.mjs --web --insights claude codex
 node examples/live.mjs --once --json --insights claude codex
 ```
 
-Append `buildbox:codex` to include an existing SSH host. The detailed feed includes model names. Add `--no-cost` to omit prices throughout the report. A star marks estimates that include free or unpriced tokens. The model **Cost** switch appears only when the daily costs can be compared.
+Append `buildbox:codex` to include an existing SSH host. The detailed feed includes model names. Add `--no-cost` to omit prices throughout the report.
+
+| Display | Meaning |
+| --- | --- |
+| **$0.00** | A confirmed zero charge or no usage. |
+| **—** | No amount is available for the selection. |
+| **$2.96\*** | The recorded subtotal may be low. Check the warning and the affected model. |
+
+The model **Cost** switch appears when the daily charges can be compared. A confirmed zero keeps it available alongside paid models. A missing charge hides it until the reader receives a correction.
 
 | JSON field | Meaning |
 | --- | --- |

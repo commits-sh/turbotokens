@@ -54,3 +54,13 @@ Use the [example file](../../../examples/fixtures/openrouter/2026-12-12.jsonl) a
 `generations.byRoleAndModel` groups by role and served model for the entire filtered interval. A role of null identifies unassigned questions. Each group includes the request count, token split, finish counts, requested models and time distributions. The mean charge is null if any charge in the group is unknown. `--no-cost` removes billing details. Set `TURBOTOKENS_REQUIRE_PRICING=1` to fail a JSON export on unpriced records.
 
 The receipt appears when the request settles. Live readings can lag streamed text. A privacy-preserving feed uses [replacement totals](../../../docs/usage.md#track-current-totals). Never add the same receipt directory from two synchronized devices.
+
+### Check a live charge
+
+| Receipt | Live totals and model breakdown |
+| --- | --- |
+| `costUsd: 0` with 130 tokens | Both `zeroCostTokens` and `zeroChargeTokens` increase by 130. |
+| `costUsd: null` with 130 tokens | `zeroCostTokens` increases by 130. `unpricedRows` increases by one. |
+| `costUsd: null` with zero tokens | Only `unpricedRows` increases. |
+
+These counts also cover the last minute and five minutes in `--insights`. If the source corrects a missing charge to zero, the stream updates price coverage without counting another generation. Conflicting duplicates stop the reader.

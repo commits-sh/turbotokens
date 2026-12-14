@@ -78,6 +78,15 @@ pub fn total_tokens(usage: TokenUsageRaw) -> u64 {
         .saturating_add(usage.cache_read_input_tokens)
 }
 
+// Only a receipt can confirm a zero charge. An estimated zero alone
+// never establishes whether the provider charged for a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Charge {
+    Other,
+    RecordedZero,
+    Missing,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TokenTotals {
     pub input_tokens: u64,
@@ -87,9 +96,38 @@ pub struct TokenTotals {
     pub cost: f64,
     /// A zero estimate can be a free model or a missing rate.
     pub zero_cost_tokens: u64,
+    /// Subset of zero_cost_tokens explicitly billed at zero.
+    pub zero_charge_tokens: u64,
+    /// A missing charge can belong to a request with no tokens.
+    pub unpriced_rows: u64,
 }
 
 impl TokenTotals {
+    fn add_event(&mut self, event: &LiveEvent, charge: Charge) {
+        self.add(event.usage, event.cost);
+        match charge {
+            Charge::RecordedZero => {
+                self.zero_charge_tokens =
+                    self.zero_charge_tokens.saturating_add(event.total_tokens());
+            }
+            Charge::Missing => self.unpriced_rows = self.unpriced_rows.saturating_add(1),
+            Charge::Other => {}
+        }
+    }
+
+    fn write_cost(&self, value: &mut serde_json::Value) {
+        value["cost"] = json_float(self.cost);
+        for (key, count) in [
+            ("zeroCostTokens", self.zero_cost_tokens),
+            ("zeroChargeTokens", self.zero_charge_tokens),
+            ("unpricedRows", self.unpriced_rows),
+        ] {
+            if count > 0 {
+                value[key] = json!(count);
+            }
+        }
+    }
+
     pub fn add(&mut self, usage: TokenUsageRaw, cost: f64) {
         self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
@@ -180,16 +218,20 @@ impl LiveBook {
     /// File modification times are a fallback for report grouping. They
     /// cannot establish when a turn took place.
     pub fn add_with_time(&mut self, event: &LiveEvent, timed: bool) {
+        self.add_record(event, timed, Charge::Other);
+    }
+
+    fn add_record(&mut self, event: &LiveEvent, timed: bool, charge: Charge) {
         if timed && let Some(window) = self.insights.as_mut() {
-            window.add(event);
+            window.add(event, charge);
         }
         if event.date == self.today {
-            self.today_totals.add(event.usage, event.cost);
+            self.today_totals.add_event(event, charge);
             if let Some(model) = &event.model {
                 self.model_totals
                     .entry(model.clone())
                     .or_default()
-                    .add(event.usage, event.cost);
+                    .add_event(event, charge);
             }
         }
         let session = self
@@ -197,7 +239,7 @@ impl LiveBook {
             .entry((Arc::clone(&event.project), Arc::clone(&event.session_id)))
             .or_default();
         session.project = Arc::clone(&event.project);
-        session.totals.add(event.usage, event.cost);
+        session.totals.add_event(event, charge);
         if timed {
             session.last_activity_ms = session.last_activity_ms.max(event.timestamp_ms);
         }
@@ -212,7 +254,7 @@ impl LiveBook {
     // its observed growth. The full balance is already in the reporting day.
     fn observe_counter_growth(&mut self, event: &LiveEvent) {
         if let Some(window) = self.insights.as_mut() {
-            window.add(event);
+            window.add(event, Charge::Other);
         }
         if let Some(session) = self
             .sessions
@@ -535,10 +577,7 @@ impl TotalsStream {
             "tokensPerMinute": json_float(burn.rate()),
         });
         if !self.no_cost {
-            value["cost"] = json!(json_float(totals.cost));
-            if totals.zero_cost_tokens > 0 {
-                value["zeroCostTokens"] = json!(totals.zero_cost_tokens);
-            }
+            totals.write_cost(&mut value);
         }
         if let Some(window) = &book.insights {
             value["insights"] = window.report(book, now.as_millis(), self.no_cost);
@@ -1462,6 +1501,7 @@ mod tests {
                 cache_read_tokens: 1,
                 cost: 0.25,
                 zero_cost_tokens: 0,
+                ..Default::default()
             }
         );
         assert_eq!(running.total(), 13);

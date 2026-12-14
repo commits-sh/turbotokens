@@ -12,6 +12,33 @@ test("the standalone monitor contains the same sample as the CLI", ()=>{
   assert.deepEqual(JSON.parse(sample),demoReport().report);
 });
 
+test("a recorded zero, an absent charge and an older reader display different price coverage", ()=>{
+  const html = readFileSync(new URL("./monitor.html",import.meta.url),"utf8");
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const page = vm.createContext({
+    location:{protocol:"http:",hostname:"127.0.0.1"},
+    document:{getElementById:()=>({}),hidden:true,addEventListener(){}},
+    window:{addEventListener(){}}, EventSource:class {},
+  });
+  vm.runInContext(script,page);
+  const render = item=>{
+    page.item = item;
+    return vm.runInContext("({value:usd(item),warning:costNotice(item)})",page);
+  };
+  const old = {totalTokens:10,cost:0,zeroCostTokens:10};
+  const free = {...old,zeroChargeTokens:10};
+  assert.equal(render(free).value,"$0.00");
+  assert.equal(render(free).warning,"");
+  assert.equal(render(old).value,"—");
+  assert.match(render(old).warning,/10 tokens/);
+  assert.equal(render({...free,cost:.02}).value,"$0.02");
+  const failed = {totalTokens:0,cost:0,unpricedRows:1};
+  assert.equal(render(failed).value,"—");
+  assert.match(render(failed).warning,/1 missing charge\b/);
+  assert.equal(render({...failed,cost:.002}).value,"<$0.01*");
+  assert.equal(render({totalTokens:10}).warning,"");
+});
+
 test("either side can notice an expired observation first without closing the event stream", ()=>{
   const html = readFileSync(new URL("./monitor.html",import.meta.url),"utf8");
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];

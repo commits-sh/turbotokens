@@ -1,6 +1,7 @@
 // Each source sends a replacement snapshot. Aggregate counts before taking
 // ratios. Arrival rates and timestamped activity measure different things.
 export const fields = ["inputTokens","outputTokens","cacheCreationTokens","cacheReadTokens"];
+const costCounts = ["zeroCostTokens","zeroChargeTokens","unpricedRows"];
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const amount = n => Number.isFinite(n) && n >= 0;
 const total = row => fields.reduce((sum,k)=>sum + row[k],0);
@@ -20,8 +21,11 @@ export function totals(rows) {
   for (const key of [...fields,"totalTokens"]) out[key] = rows.length ? add(rows,key) : null;
   if (rows.length && rows.every(row=>row.cost != null)) {
     out.cost = add(rows,"cost");
-    const uncertain = rows.reduce((n,r)=>n + (r.zeroCostTokens || 0),0);
-    if (uncertain) out.zeroCostTokens = uncertain;
+    for (const key of costCounts) {
+      const value = rows.reduce((n,r)=>n + (r[key] ?? 0),0);
+      if (!count(value)) throw Error("Counter exceeds the safe number range.");
+      if (value) out[key] = value;
+    }
   }
   return out;
 }
@@ -31,13 +35,14 @@ export function totals(rows) {
 export function readTotals(row, noCost = false) {
   if (!row || !fields.every(k=>count(row[k])) || !count(row.totalTokens) || row.totalTokens !== total(row)
     || (!noCost && ((row.cost != null && !amount(row.cost))
-      || (row.zeroCostTokens != null && (row.cost == null || !count(row.zeroCostTokens)
-          || row.zeroCostTokens > row.totalTokens))))) throw Error("Invalid totals.");
+      || costCounts.some(k=>row[k] != null && (row.cost == null || !count(row[k])))
+      || (row.zeroCostTokens ?? 0) > row.totalTokens
+      || (row.zeroChargeTokens ?? 0) > (row.zeroCostTokens ?? 0)))) throw Error("Invalid totals.");
   const out = {};
   for (const k of [...fields,"totalTokens"]) out[k] = row[k];
   if (!noCost && row.cost != null) {
     out.cost = row.cost;
-    if (row.zeroCostTokens) out.zeroCostTokens = row.zeroCostTokens;
+    for (const key of costCounts) if (row[key]) out[key] = row[key];
   }
   return out;
 }
@@ -50,8 +55,13 @@ function safeModel(value) {
 
 function fits(part,whole) {
   return fields.every(k=>part[k] <= whole[k])
-    && (part.zeroCostTokens ?? 0) <= (whole.zeroCostTokens ?? 0)
+    && costCounts.every(k=>(part[k] ?? 0) <= (whole[k] ?? 0))
+    && uncertainTokens(part) <= uncertainTokens(whole)
     && (whole.cost == null || part.cost <= whole.cost + 1e-8 * Math.max(1,whole.cost));
+}
+
+export function uncertainTokens(row) {
+  return (row.zeroCostTokens ?? 0) - (row.zeroChargeTokens ?? 0);
 }
 
 function summary(rows) {
