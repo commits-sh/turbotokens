@@ -39,7 +39,31 @@ pub(super) fn load_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<Al
 pub(super) fn load_dashboard_rows(shared: &SharedArgs) -> Result<Vec<AllRow>> {
     let kind = AgentReportKind::Daily;
     let loaded = load_base_rows(kind, shared, &load_pricing(shared), !shared.no_cost)?;
-    Ok(finish_rows(kind, loaded.rows, shared))
+    let mut days = finish_rows(kind, loaded.rows, shared);
+    if shared.no_cost {
+        // Price order and labels for fee-only rows can disclose charges even
+        // after the amounts have been stripped from the HTML.
+        for row in days
+            .iter_mut()
+            .flat_map(|day| day.agent_breakdowns.iter_mut().flatten())
+        {
+            row.model_breakdowns.retain(|m| {
+                m.input_tokens > 0
+                    || m.output_tokens > 0
+                    || m.cache_creation_tokens > 0
+                    || m.cache_read_tokens > 0
+                    || m.extra_total_tokens > 0
+            });
+            row.model_breakdowns
+                .sort_by(|a, b| a.model_name.cmp(&b.model_name));
+            row.models_used = row
+                .model_breakdowns
+                .iter()
+                .map(|m| m.model_name.clone())
+                .collect();
+        }
+    }
+    Ok(days)
 }
 
 pub(super) fn load_sections(
@@ -846,8 +870,14 @@ fn summary_rows(
             let total_tokens = summary.total_tokens();
             // A receipt can carry a charge even when no tokens were returned.
             // Keep token-only reports independent of the recorded price.
-            if total_tokens == 0 && (shared.no_cost || summary.total_cost <= 0.0) {
-                return None;
+            if total_tokens == 0 {
+                // Only the dashboard marks recorded charge gaps. Retain its
+                // warning even if no model returned tokens that day.
+                let unknown_charge = super::uses_recorded_charges(agent)
+                    && summary.model_breakdowns.iter().any(|m| m.missing_pricing);
+                if shared.no_cost || (summary.total_cost <= 0.0 && !unknown_charge) {
+                    return None;
+                }
             }
             let metadata = summary_metadata(&summary, include_project_path);
             Some(AllRow {

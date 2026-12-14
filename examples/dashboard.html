@@ -734,6 +734,10 @@ function explain(summary) {
     }
     return;
   }
+  if (key === "cost" && now === 0) {
+    insight.append(text("strong", "No charge"), " · " + tokens(summary.tokens) + " tokens");
+    return;
+  }
   const agents = groupBy(selected,"agent");
   if (agents.length > 1 && summary.tokens && summary.cost && !summary.partial) {
     const leader = agents.sort((a,b)=>b.cost-a.cost)[0];
@@ -763,7 +767,8 @@ function draw() {
   $("empty").textContent = available ? "No records match this selection. Clear the date or reset the filters."
     : "No usage found. Run turbotokens doctor to locate logs, widen the date range, or import a daily report.";
   $("share").disabled = $("csv").disabled = !selected.length || !available;
-  $("headline").textContent = byCost ? (partial ? "Known cost" : "Estimated cost") : "Total tokens";
+  const costTitle = partial ? "Known cost" : amount === 0 ? "Recorded cost" : "Estimated cost";
+  $("headline").textContent = byCost ? costTitle : "Total tokens";
   $("total").textContent = byCost ? usd(amount) : tokens(summary.tokens);
   $("dates").textContent = available ? period(extent.start, extent.end) + (zone ? " · " + zone : "") : "";
   $("clear").hidden = state.pin == null;
@@ -842,6 +847,8 @@ function drawPlot() {
       y -= height;
       if (height > 0) svg("rect", { x:cx-bar/2, y, width:bar, height, rx:Math.min(height/2,bar/8,1.8), fill:colors.get(part.name) },group);
     }
+    if (byCost && bin.cost === 0 && !bin.partial)
+      svg("circle", {cx, cy:y, r:3, fill:"var(--green)"}, group);
     if (byCost && bin.partial)
       svg("path", {d:"M" + (cx-bar/2) + " " + (y-1) + " h" + bar, stroke:"#dda969","stroke-dasharray":"2 2"},group);
     svg("rect", {x, y:0, width:step, height:h+8, fill:"transparent"}, group);

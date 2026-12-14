@@ -59,6 +59,12 @@ async function collect(name, {since, until, noCost}, signal) {
         partial.add("*");
       }
     }
+    // Older readers can warn about a provider but omit its zero-token rows.
+    for (const agent of partial) {
+      if (agent !== "*" && !report.daily?.some(day => day.agents?.some(row => row.agent === agent))) {
+        partial.add("*");
+      }
+    }
     return {name:name+".json", report, partial, size:Buffer.byteLength(stdout)};
   } catch (error) {
     // Child stderr and malformed output can include paths or private records.
@@ -134,7 +140,12 @@ export async function render(files, {since, until, noCost}) {
       throw Error("Two readers returned identical usage. Choose each history only once.");
     histories.add(signature);
   }
-  const rows = chart.combine(files);
+  let rows = chart.combine(files);
+  if (noCost) {
+    rows = rows.filter(row => row.tokens > 0);
+    rows.sort((a,b) => a.day - b.day || a.device.localeCompare(b.device)
+      || a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model));
+  }
   const warnings = new Map(files.map(file => [file.name.replace(/\.json$/i,""), file.partial]));
   for (const row of rows) {
     if (noCost) {

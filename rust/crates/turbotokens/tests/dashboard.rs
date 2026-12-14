@@ -130,6 +130,14 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
     };
     let first = "2026-01-01";
     let second = "2026-01-02";
+    let third = "2026-01-03";
+    let empty = |day: &str, id, name: &str| {
+        let mut value: Value = serde_json::from_str(&receipt(id, day, name, None)).unwrap();
+        for key in ["inputTokens", "outputTokens", "totalTokens"] {
+            value[key] = json!(0);
+        }
+        value.to_string()
+    };
     let fixture = fs_fixture!({
         "config.json": "{}",
         "private-receipts/2026-01-01.jsonl": [
@@ -138,6 +146,8 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
             receipt('c', first, "sample/free", Some(0.0)),
             receipt('d', second, "openai/gpt-4o", Some(0.0)),
             receipt('e', second, "sample/paid", Some(0.25)),
+            empty(second, 'f', "sample/mixed-fee"),
+            empty(third, '1', "sample/solo-fee"),
         ].join("\n") + "\n",
         "private-export.csv": concat!(
             "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n",
@@ -175,7 +185,7 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
     let report = data(&run(&["dashboard", "--out", "-"]));
     assert!(!report.to_string().contains("private-"));
     assert!(!report.to_string().contains(&"a".repeat(64)));
-    assert_eq!(report["daily"].as_array().unwrap().len(), 2);
+    assert_eq!(report["daily"].as_array().unwrap().len(), 3);
     for (day, agent, model, cost, missing) in [
         (first, "openrouter", "shared", 0.125, true),
         (first, "openrouter", "sample/free", 0.0, false),
@@ -184,6 +194,8 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
         (second, "openrouter", "sample/paid", 0.25, false),
         (second, "grokbot", "shared", 0.25, true),
         (second, "grokbot", "bot.other", 0.0, true),
+        (second, "openrouter", "sample/mixed-fee", 0.0, true),
+        (third, "openrouter", "sample/solo-fee", 0.0, true),
     ] {
         let row = find(&report["daily"], "period", day);
         let group = find(&row["agents"], "agent", agent);
@@ -193,6 +205,18 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
     }
     let tokens = data(&run(&["dashboard", "--out", "-", "--no-cost"]));
     let text = tokens.to_string();
+    assert!(!text.contains("mixed-fee") && !text.contains("solo-fee"));
+    for day in tokens["daily"].as_array().unwrap() {
+        for agent in day["agents"].as_array().unwrap() {
+            assert!(
+                agent["modelBreakdowns"]
+                    .as_array()
+                    .unwrap()
+                    .windows(2)
+                    .all(|pair| pair[0]["modelName"].as_str() <= pair[1]["modelName"].as_str())
+            );
+        }
+    }
     assert!(
         !text.contains("missingPricing")
             && !text.contains("totalCost")
@@ -201,6 +225,7 @@ fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
     let json = run(&["daily", "--offline", "--json", "--by-agent"]);
     assert!(!json.contains("missingPricing"));
     let daily: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(daily["daily"].as_array().unwrap().len(), 2);
     assert_eq!(daily["totals"]["totalCost"], 0.625);
     assert_eq!(daily["totals"]["totalTokens"], 27);
 }

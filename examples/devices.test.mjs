@@ -185,3 +185,16 @@ console.log(JSON.stringify(${JSON.stringify(report)}));
   assert.ok(collect("diagnostic "+warning).every(row=>!row.partial));
   assert.ok(collect(warning,true).every(row=>row.cost==null && !row.partial));
 });
+
+test("token-only reports omit fee labels and cannot reveal the cost ranking", async () => {
+  const first = device("laptop");
+  const agent = first.report.daily[0].agents[0];
+  const model = agent.modelBreakdowns[0];
+  agent.modelBreakdowns.push({modelName:"hidden-fee",inputTokens:0,outputTokens:0,cost:0.01});
+  model.cost -= 0.01;
+  const counts = async () => read(await render([first],{...range,noCost:true})).rows;
+  const before = await counts();
+  assert.ok(before.every(row => row.model !== "hidden-fee" && row.cost == null));
+  for (const day of first.report.daily) for (const item of day.agents) item.modelBreakdowns.reverse();
+  assert.deepEqual(await counts(),before);
+});
