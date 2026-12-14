@@ -601,7 +601,7 @@ fn load_summary_agent_rows(
     }
     let summaries = summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, false),
+        rows: summary_rows(agent, summaries, shared, false),
         detected,
     })
 }
@@ -623,7 +623,7 @@ fn load_pi_format_agent_rows(
         pi::summarize_entries(&entries, kind)?
     };
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, true),
+        rows: summary_rows(agent, summaries, shared, true),
         detected,
     })
 }
@@ -662,7 +662,7 @@ fn filtered_pi_format_agent_rows(
     filter_loaded_entries_by_date(&mut entries, shared);
     let summaries = pi::summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, include_project_path),
+        rows: summary_rows(agent, summaries, shared, include_project_path),
         detected,
     })
 }
@@ -674,7 +674,7 @@ fn load_claude_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentR
         let mut summaries = summarize_entry_sessions(&entries)?;
         filter_session_summaries(&mut summaries, shared);
         return Ok(AgentRows {
-            rows: summary_rows("claude", summaries, false),
+            rows: summary_rows("claude", summaries, shared, false),
             detected,
         });
     }
@@ -683,7 +683,7 @@ fn load_claude_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentR
     let detected = !summaries.is_empty();
     filter_daily_summaries_by_date(&mut summaries, shared);
     Ok(AgentRows {
-        rows: summary_rows("claude", summaries, false),
+        rows: summary_rows("claude", summaries, shared, false),
         detected,
     })
 }
@@ -755,14 +755,14 @@ fn load_qwen_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentRow
         let mut summaries = qwen::summarize_entries(&entries, kind)?;
         filter_session_summaries(&mut summaries, shared);
         return Ok(AgentRows {
-            rows: summary_rows("qwen", summaries, false),
+            rows: summary_rows("qwen", summaries, shared, false),
             detected,
         });
     }
     filter_loaded_entries_by_date(&mut entries, shared);
     let summaries = qwen::summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows("qwen", summaries, false),
+        rows: summary_rows("qwen", summaries, shared, false),
         detected,
     })
 }
@@ -812,6 +812,7 @@ fn filter_session_summaries(rows: &mut Vec<UsageSummary>, shared: &SharedArgs) {
 fn summary_rows(
     agent: &'static str,
     summaries: Vec<UsageSummary>,
+    shared: &SharedArgs,
     include_project_path: bool,
 ) -> Vec<AllRow> {
     summaries
@@ -825,7 +826,9 @@ fn summary_rows(
                 .or(summary.session_id.as_ref())?
                 .clone();
             let total_tokens = summary.total_tokens();
-            if total_tokens == 0 {
+            // A receipt can carry a charge even when no tokens were returned.
+            // Keep token-only reports independent of the recorded price.
+            if total_tokens == 0 && (shared.no_cost || summary.total_cost <= 0.0) {
                 return None;
             }
             let metadata = summary_metadata(&summary, include_project_path);
@@ -1090,7 +1093,7 @@ mod tests {
         let mut entries = pi::load_entries(shared, Some(store_path), Some(pricing))?;
         filter_loaded_entries_by_date(&mut entries, shared);
         let summaries = pi::summarize_entries(&entries, kind)?;
-        Ok(summary_rows("pi", summaries, true))
+        Ok(summary_rows("pi", summaries, shared, true))
     }
 
     fn usage_fingerprint(rows: &[AllRow]) -> Vec<(String, u64, u64, u64, u64, u64)> {
