@@ -317,6 +317,25 @@ exec "$TURBOTOKENS_BIN" "$@"
   assert.equal(report.totalTokens,258);
   assert.equal(report.sources.length,2);
   assert.ok(!child.stdout.includes("private-"));
+  assert.ok(!child.stdout.includes("model") && !child.stdout.includes("devices"));
+
+  const help = spawnSync(executable,["stream","--help"],{env,cwd:home,encoding:"utf8",timeout:5000});
+  assert.equal(help.status,0,help.stderr);
+  const extra = spawnSync(process.execPath,[cli,"--once","--json","--insights","claude","test-device:claude"],
+    {env,cwd:home,encoding:"utf8",timeout:10000});
+  if (!help.stdout.includes("--insights")) {
+    assert.equal(extra.status,1);
+    assert.match(extra.stderr,/omit --insights/);
+    assert.equal(JSON.parse(extra.stdout).complete,false);
+    return;
+  }
+  assert.equal(extra.status,0,extra.stderr);
+  const detailed = JSON.parse(extra.stdout);
+  assert.deepEqual(detailed.devices.map(d=>[d.id,d.totalTokens]),[["local",122],["test-device",136]]);
+  assert.equal(detailed.insights.last60s.totalTokens,258);
+  assert.equal(detailed.insights.modelsToday[0].totalTokens,258);
+  assert.equal(detailed.insights.modelsToday[0].model,"claude-opus-5-5");
+  assert.ok(!extra.stdout.includes("private-"));
 });
 
 test("the chart survives a total outage and retries only failed readers without double counting", {

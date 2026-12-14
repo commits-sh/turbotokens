@@ -4,6 +4,13 @@ import { get } from "node:http";
 import test from "node:test";
 import vm from "node:vm";
 import { startMonitor } from "./monitor.mjs";
+import { demoReport } from "./live.mjs";
+
+test("the standalone monitor contains the same sample as the CLI", ()=>{
+  const html = readFileSync(new URL("./monitor.html",import.meta.url),"utf8");
+  const sample = html.match(/id="sample-data">([\s\S]*?)<\/script>/)[1];
+  assert.deepEqual(JSON.parse(sample),demoReport().report);
+});
 
 test("either side can notice an expired observation first without closing the event stream", ()=>{
   const html = readFileSync(new URL("./monitor.html",import.meta.url),"utf8");
@@ -57,6 +64,8 @@ test("the monitor serves only its private loopback page and read-only stream", a
   assert.equal(page.headers.get("referrer-policy"),"no-referrer");
   assert.match(page.headers.get("content-security-policy"),/frame-ancestors 'none'/);
   const html = await page.text();
+  assert.match(html,/id="sample-data"><\/script>/);
+  assert.doesNotMatch(html,/gpt-6\.3-astra|claude-opus|workstation/);
   assert.match(html,/new EventSource\("events"\)/);
   assert(!html.includes(url.pathname));
   assert.equal((await fetch(url.origin)).status,404);

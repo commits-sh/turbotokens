@@ -2,25 +2,30 @@
 // One current UTC snapshot per machine and agent. Requires stream --totals.
 // Uses only Node built-ins. Pass named SSH hosts you already trust and use.
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { combine, devices, fields, readInsights, readTotals, sourceInsights } from "./live-insights.mjs";
 
-const USAGE = `Usage: node examples/live.mjs [--json | --web] [--once] [--no-cost] AGENT [HOST:AGENT ...]
+const USAGE = `Usage: node examples/live.mjs [--json | --web] [--once] [--no-cost] [--insights] AGENT [HOST:AGENT ...]
 
 Examples:
+  node examples/live.mjs --demo
   node examples/live.mjs claude codex
   node examples/live.mjs --web claude codex
+  node examples/live.mjs --web --insights claude codex buildbox:codex
   node examples/live.mjs --once --json claude buildbox:codex
+
+--demo opens a synthetic snapshot without running any readers. Add --json to print it.
+--insights includes model names, recent windows and device totals. Each reader must
+support stream --insights. Omit the flag for the v1.3.0 totals feed.
 
 Agents: claude, codex, gemini, grok, grokbot, openrouter, muse, hermes, t3code, antigravity
 Hosts must be SSH aliases with known host keys and non-interactive authentication.
 All clocks must agree. Use a single name per machine and separate histories.`;
 const FRESH_MS = 90_000;
 const STARTUP_MS = 30_000;
-const FIELDS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"];
 const dateAt = ms => new Date(ms).toISOString().slice(0, 10);
-const validNumber = n => Number.isFinite(n) && n >= 0;
-const validCount = n => Number.isSafeInteger(n) && n >= 0;
 
 export function parseSources(args) {
   if (!args.length) throw Error(USAGE);
@@ -43,8 +48,8 @@ export function parseSources(args) {
   });
 }
 
-export function invocation(source, noCost, executable = "turbotokens") {
-  const args = ["stream","--totals","--offline","--agent",source.agent,"--timezone","UTC"];
+export function invocation(source, noCost, executable = "turbotokens", insights = false) {
+  const args = ["stream",insights ? "--insights" : "--totals","--offline","--agent",source.agent,"--timezone","UTC"];
   if (noCost) args.push("--no-cost");
   // The remote command contains only fixed options and a validated agent ID.
   // Never pass local paths, secrets, or arbitrary strings to the remote shell.
@@ -54,24 +59,23 @@ export function invocation(source, noCost, executable = "turbotokens") {
     : [executable, ...args];
 }
 
-export function accept(source, sample) {
+export function accept(source, sample, {insights = false,noCost = false} = {}) {
   const at = Date.parse(sample?.observedAt);
   if (sample?.type !== "totals" || sample.agent !== source.agent || !Number.isFinite(at)
-    || sample.date !== dateAt(at) || !FIELDS.every(k=>validCount(sample[k]))
-    || !validCount(sample.totalTokens) || sample.totalTokens !== FIELDS.reduce((v,k)=>v+sample[k],0)
-    || !validNumber(sample.tokensPerMinute) || (sample.cost != null && !validNumber(sample.cost))
-    || (sample.zeroCostTokens != null && (sample.cost == null || !validCount(sample.zeroCostTokens)
-      || sample.zeroCostTokens > sample.totalTokens)))
+    || sample.date !== dateAt(at) || !Number.isFinite(sample.tokensPerMinute) || sample.tokensPerMinute < 0)
     throw Error("Invalid totals. Use a Turbo Tokens build that supports stream --totals.");
   if (source.at > at) return false;
+  const last = {date:sample.date,observedAt:new Date(at).toISOString(),...readTotals(sample,noCost),
+    tokensPerMinute:sample.tokensPerMinute};
+  if (insights) last.insights = readInsights(sample.insights,last,at);
   // A replayed line or a heartbeat must never increment a counter.
   source.at = at;
-  source.last = sample;
+  source.last = last;
   source.waitingSince = null;
   return true;
 }
 
-export function snapshot(sources, now = Date.now()) {
+export function snapshot(sources, now = Date.now(), {insights = false,byDevice = insights} = {}) {
   const date = dateAt(now);
   const rows = sources.map(({id,at,last,closed,waitingSince}) => {
     const today = last?.date === date;
@@ -79,27 +83,17 @@ export function snapshot(sources, now = Date.now()) {
     const status = closed ? "offline" : !last || waitingSince != null ? "waiting" : fresh ? "live" : "stale";
     const row = {id,status,observedAt:last?.observedAt ?? null};
     if (today) {
-      for (const key of [...FIELDS,"totalTokens"]) row[key] = last[key];
+      for (const key of [...fields,"totalTokens"]) row[key] = last[key];
       if (last.cost != null) row.cost = last.cost;
       if (last.zeroCostTokens) row.zeroCostTokens = last.zeroCostTokens;
       if (status === "live") row.tokensPerMinute = last.tokensPerMinute;
+      if (insights) row.insights = sourceInsights(row,last.insights,now);
     }
     return row;
   });
-  const known = rows.filter(row => row.totalTokens != null);
-  const live = rows.filter(row => row.status === "live");
-  const sum = (list,key) => list.reduce((n,row)=>n+row[key],0);
-  const report = { date, complete:live.length === rows.length, sources:rows };
-  for (const key of [...FIELDS,"totalTokens"]) {
-    report[key] = known.length ? sum(known,key) : null;
-    if (known.length && !validCount(report[key])) throw Error("Counter exceeds the safe integer range.");
-  }
-  if (known.length && known.every(row => row.cost != null)) {
-    report.cost = sum(known,"cost");
-    const uncertain = known.reduce((count,row) => count + (row.zeroCostTokens || 0),0);
-    if (uncertain) report.zeroCostTokens = uncertain;
-  }
-  report.tokensPerMinute = live.length ? sum(live,"tokensPerMinute") : null;
+  const {complete,...summary} = combine(rows,insights);
+  const report = {date,complete,sources:rows,...summary};
+  if (byDevice) report.devices = devices(rows,insights);
   return report;
 }
 
@@ -113,6 +107,19 @@ export function retryable(sources, report, now) {
   });
 }
 
+// Exercise the same parser and grouping as a running monitor. These four
+// recorded startup frames come from synthetic logs. No terminal is launched.
+export function demoReport(noCost = false) {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/live-insights.json",import.meta.url),"utf8"));
+  const sources = parseSources(fixture.map(({host,sample})=>host+":"+sample.agent));
+  const at = Date.parse(fixture[0].sample.observedAt);
+  sources.forEach((source,i)=>accept(source,fixture[i].sample,{insights:true,noCost}));
+  const report = snapshot(sources,at,{insights:true});
+  report.demo = true;
+  for (const item of [...report.sources,...report.devices]) item.status = "sample";
+  return {at,report};
+}
+
 function line(report) {
   const fmt = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
   const rate = item => fmt(item.tokensPerMinute) + " tok/min";
@@ -122,21 +129,45 @@ function line(report) {
     + fmt(report.totalTokens) + " tokens  " + rate(report) + price(report);
   const details = report.sources.map(row =>
     [row.id.padEnd(24),row.status.padEnd(8),fmt(row.totalTokens).padStart(14),rate(row).padStart(19),price(row)].join(" "));
+  const extra = report.insights;
+  if (extra?.last60s) {
+    details.push(`Last 60s  ${fmt(extra.last60s.totalTokens)} tokens  ${extra.outputTokensPerSecond60s.toFixed(1)} output/s  ·  Last 5m  ${fmt(extra.last300s.totalTokens)} tokens`);
+  }
+  if (extra?.modelsToday?.length || extra?.unattributedModelTokensToday || extra?.unattributedModelCostToday) {
+    details.push("Models today · UTC",...extra.modelsToday.map(m=>m.model+"  "+fmt(m.totalTokens)+price(m)));
+    if (extra.unattributedModelTokensToday || extra.unattributedModelCostToday)
+      details.push("Unattributed  "+fmt(extra.unattributedModelTokensToday)+price({cost:extra.unattributedModelCostToday}));
+  }
   return [title,...details].join("\n");
 }
 
 async function run(argv) {
   if (argv.includes("--help")) return console.log(USAGE);
-  const flags = new Set(["--once","--no-cost","--json","--web"]);
-  const sources = parseSources(argv.filter(arg=>!flags.has(arg)));
+  const flags = new Set(["--once","--no-cost","--json","--web","--insights","--demo"]);
+  const names = argv.filter(arg=>!flags.has(arg));
+  const demo = argv.includes("--demo");
+  const web = argv.includes("--web") || (demo && !argv.includes("--json"));
+  const options = {insights:demo || argv.includes("--insights"),noCost:argv.includes("--no-cost")};
+  options.byDevice = web || options.insights;
+  if (demo && (names.length || argv.includes("--once"))) throw Error("Use --demo alone or with --json or --no-cost.");
+  const sources = demo ? [] : parseSources(names);
   const once = argv.includes("--once");
   const json = argv.includes("--json") || !process.stdout.isTTY;
+  const example = demo ? demoReport(options.noCost) : null;
   let monitor;
-  if (argv.includes("--web")) {
+  if (web) {
     if (once || argv.includes("--json")) throw Error("Use --web without --once or --json.");
     const {startMonitor} = await import("./monitor.mjs");
-    monitor = await startMonitor({retry});
+    monitor = await startMonitor(demo ? {} : {retry});
     console.error("Open " + monitor.url + " in a local browser. Keep this URL private. Ctrl-C stops the monitor.");
+  }
+  if (demo) {
+    const {report,at} = example;
+    if (!monitor) return console.log(JSON.stringify(report));
+    monitor.publish(report,at);
+    process.once("SIGINT",()=>monitor.close());
+    process.once("SIGTERM",()=>monitor.close());
+    return;
   }
   let timer, stopped = false;
   const stop = code => {
@@ -151,7 +182,7 @@ async function run(argv) {
   function publish() {
     if (stopped) return;
     const now = Date.now();
-    const report = snapshot(sources,now);
+    const report = snapshot(sources,now,options);
     if (once && sources.some(source=>!source.last && !source.closed)) return;
     if (monitor) {
       report.retryable = retryable(sources,report,now).length;
@@ -193,7 +224,7 @@ async function run(argv) {
     source.closed = false;
     source.waitingSince = Date.now();
     source.at = undefined;
-    const [bin,...args] = invocation(source,argv.includes("--no-cost"),process.env.TURBOTOKENS_BIN);
+    const [bin,...args] = invocation(source,options.noCost,process.env.TURBOTOKENS_BIN,options.insights);
     const child = source.child = spawn(bin,args,{stdio:["ignore","pipe","inherit"]});
     if (previous && previous.exitCode == null && previous.signalCode == null) previous.kill();
     const inactive = () => source.child !== child || source.closed || stopped;
@@ -201,6 +232,8 @@ async function run(argv) {
       if (inactive()) return;
       source.closed = true;
       console.error(source.id + " offline. " + reason);
+      if (options.insights && !source.last)
+        console.error("Check that this reader supports stream --insights. For v1.3.0, omit --insights.");
       publish();
     };
     child.on("error", e=>end(e.message));
@@ -208,14 +241,14 @@ async function run(argv) {
     const reader = createInterface({input:child.stdout,crlfDelay:Infinity});
     reader.on("line", raw => {
       if (inactive()) return;
+      const {last,at,waitingSince} = source;
       try {
         const sample = JSON.parse(raw);
-        if (argv.includes("--no-cost")) {
-          delete sample.cost;
-          delete sample.zeroCostTokens;
-        }
-        if (accept(source,sample)) publish();
+        if (accept(source,sample,options)) publish();
       } catch (error) {
+        // A group can overflow even if each source is a valid safe integer.
+        // Keep the previous reading so marking this source offline still works.
+        Object.assign(source,{last,at,waitingSince});
         child.kill();
         end(error instanceof SyntaxError ? "Expected NDJSON." : error.message);
       }

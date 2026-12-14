@@ -5,6 +5,7 @@
 | [dashboard.html](dashboard.html) | A report you can open offline and fill with your own data | Browser, plus v1.2.1 or newer for personal exports |
 | [Daily JSON](../demo/fixtures/daily.json) | Three synthetic days for a chart or pipeline | JSON reader |
 | [devices.mjs](devices.mjs) | One private HTML report across machines | Node.js 22+, local or trusted SSH readers |
+| [monitor.html](monitor.html) | A two-device sample with model costs and five minutes of activity | Browser only |
 | [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [v1.3.0 or later](../README.md#install) on each machine |
 | [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and Turbo Tokens v1.3.0 or later |
 
@@ -135,6 +136,48 @@ Each line is a complete snapshot. This example uses the Codex subtotal from the 
 - The totals feed excludes prompts, session identifiers, file paths, projects and model names. Diagnostic output goes to stderr. Review it separately before sharing.
 - The original [event feed](../docs/usage.md#stream-token-events) starts with a snapshot and can replay history. Use it for per-event details. Avoid summing that snapshot and the replay.
 
+## Compare machines and models
+
+Choose **Download raw file** on [monitor.html](monitor.html) and open the file locally. It contains a fixed sample from four synthetic Claude Code and Codex readers. It never connects to your agents.
+
+| Try this | What to look for |
+| --- | --- |
+| **Sources → Devices** | The laptop used 3.02M tokens for an estimated $2.32. The workstation used 1.47M for $6.46. |
+| **Daily model mix → Cost** | `gpt-6.3-astra` moves from 21.1% of tokens to 67.6% of estimated spend. |
+| Select **workstation**, then **60 sec** | 259,121 tokens and an estimated $1.14 in the last minute. The model ranking stays on the UTC day. |
+| Select a bar or use the arrow keys | Inspect an exact minute. Press Escape to return to the five-minute total. |
+
+From a checkout with Node.js 22+, try the [same sample](fixtures/live-insights.json) through the monitor or read its JSON. Neither command launches Turbo Tokens or SSH.
+
+```sh
+node examples/live.mjs --demo
+node examples/live.mjs --demo --json
+```
+
+### Use your own data
+
+**Source build only.** Each machine must support [`turbotokens stream --insights`](../docs/usage.md#measure-recent-activity). With v1.3.0, use the [totals monitor](#watch-more-than-one-machine) below. The example runs in the foreground and stops with Ctrl-C.
+
+```sh
+node examples/live.mjs --web --insights claude codex
+node examples/live.mjs --once --json --insights claude codex
+```
+
+Append `buildbox:codex` to include an existing SSH host. The detailed feed includes model names. Add `--no-cost` to omit prices throughout the report. A star marks estimates that include free or unpriced tokens. The model **Cost** switch appears only when the daily costs can be compared.
+
+| JSON field | Meaning |
+| --- | --- |
+| `devices[]`, `sources[]` | One row per host and per host/agent pair. Select the whole report or one level for a total. Adding levels counts the same usage twice. |
+| `insights.modelsToday` | Model totals for the UTC day. `unattributedModelTokensToday` and, when present, `unattributedModelCostToday` show usage and estimated USD outside the named rows. |
+| `insights.cacheReadShareToday` | Cache reads divided by all input, including writes and reads. Empty input gives `null`. |
+| `insights.last60s`, `insights.last300s` | Usage by event time at each reporting reader. These trailing windows can cross midnight. |
+| `insights.tokensByMinute` | Five one-minute counts, oldest first. The final count equals `last60s.totalTokens`. |
+| `insights.tokensPerSecond60s`, `insights.outputTokensPerSecond60s` | All tokens or output tokens in the last minute divided by 60. These averages include idle time. |
+| `insights.reportingSources`, `insights.activeSources` | Fresh readers and those with timestamped activity in the past 90 seconds. A heartbeat alone counts only as reporting. |
+| `insights.oldestObservation`, `insights.newestObservation` | Earliest and latest endpoints of the combined windows. Readers can report at slightly different times. |
+
+Daily totals keep the last same-day reading from a missing host. Recent windows use only fresh readers and disappear when none remain. **Arrival rate** tracks updates since you started the monitor. It starts at zero even when the recent windows already contain activity.
+
 ## Watch more than one machine
 
 Run from the repository root with [Turbo Tokens v1.3.0 or later](../docs/installation.md) on `PATH`. For a local source build, you can point `TURBOTOKENS_BIN` at the executable instead.
@@ -162,7 +205,7 @@ node examples/live.mjs --web claude codex buildbox:codex
 
 Open the URL printed in the terminal on the computer running Node. The [viewer](monitor.mjs) listens only on `127.0.0.1`, on a random port, with a random path. Keep the URL private. Anyone who can access that local URL can see the usage and device labels until you stop the process. Ctrl-C stops the server and the readers.
 
-The [page](monitor.html) receives server-sent events. It displays today's counters immediately and keeps up to five minutes of rate readings in the tab. Hover or use the arrow keys to inspect a reading. Choose a source to isolate one reader. Gaps mark incomplete combined readings. Refreshing the page clears the chart history. No usage database is needed.
+The [page](monitor.html) receives server-sent events. It displays today's counters immediately and keeps up to five minutes of arrival rates in the tab. Hover or use the arrow keys to inspect a reading. Choose **Devices** or **Agents** to group the table. Select a row to isolate its charts. Gaps mark incomplete combined readings. Refreshing clears the chart history. No usage database is needed.
 
 **If a machine goes offline**, restore its connection and choose **Retry**. The chart stays open even if every reader stops. A retry restarts only offline or stale readers and those still waiting for a first reading after 30 seconds. The next snapshot replaces the previous count. Activity recorded during the outage is included in the total. A restarted reader measures its rate from zero.
 

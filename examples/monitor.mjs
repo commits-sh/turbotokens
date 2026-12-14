@@ -6,7 +6,10 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 export async function startMonitor({retry} = {}) {
-  const page = readFileSync(new URL("./monitor.html",import.meta.url));
+  // Only the standalone download contains sample data. A served page always
+  // waits for its own feed, including when running with --no-cost.
+  const page = readFileSync(new URL("./monitor.html",import.meta.url),"utf8")
+    .replace(/(<script type="application\/json" id="sample-data">)[\s\S]*?<\/script>/,"$1</script>");
   const path = "/" + randomBytes(24).toString("hex") + "/";
   const viewers = new Set();
   let address, latest;

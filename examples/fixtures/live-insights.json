@@ -1,0 +1,246 @@
+[
+  {
+    "host": "laptop",
+    "sample": {
+      "agent": "claude",
+      "cacheCreationTokens": 66570,
+      "cacheReadTokens": 2152250,
+      "cost": 1.7564279999999999,
+      "date": "2026-12-12",
+      "inputTokens": 122802,
+      "insights": {
+        "activeWithin90s": true,
+        "cacheReadShareToday": 0.9191278524031633,
+        "last300s": {
+          "cacheCreationTokens": 18370,
+          "cacheReadShare": 0.882453540075248,
+          "cacheReadTokens": 464400,
+          "cost": 0.5199699999999999,
+          "inputTokens": 43490,
+          "outputTokens": 8064,
+          "totalTokens": 534324
+        },
+        "last60s": {
+          "cacheCreationTokens": 4320,
+          "cacheReadShare": 0.915209910529938,
+          "cacheReadTokens": 132980,
+          "cost": 0.103196,
+          "inputTokens": 8000,
+          "outputTokens": 1150,
+          "totalTokens": 146450
+        },
+        "lastActivityInWindowAt": "2026-12-12T18:29:35.000Z",
+        "modelsToday": [
+          {
+            "cacheCreationTokens": 66570,
+            "cacheReadShare": 0.9191278524031633,
+            "cacheReadTokens": 2152250,
+            "cost": 1.7564279999999999,
+            "inputTokens": 122802,
+            "model": "claude-opus-5-5",
+            "outputTokens": 25096,
+            "totalTokens": 2366718
+          }
+        ],
+        "outputTokensPerSecond60s": 19.166666666666668,
+        "tokensByMinute": [
+          90704,
+          96560,
+          142020,
+          58590,
+          146450
+        ],
+        "tokensPerSecond60s": 2440.8333333333335,
+        "unattributedModelTokensToday": 0
+      },
+      "observedAt": "2026-12-12T18:30:00.000Z",
+      "outputTokens": 25096,
+      "tokensPerMinute": 0,
+      "totalTokens": 2366718,
+      "type": "totals"
+    }
+  },
+  {
+    "host": "laptop",
+    "sample": {
+      "agent": "codex",
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 514512,
+      "cost": 0.5628912,
+      "date": "2026-12-12",
+      "inputTokens": 115660,
+      "insights": {
+        "activeWithin90s": true,
+        "cacheReadShareToday": 0.8164628069796818,
+        "last300s": {
+          "cacheCreationTokens": 0,
+          "cacheReadShare": 0.797965878681733,
+          "cacheReadTokens": 179512,
+          "cost": 0.20697120000000002,
+          "inputTokens": 45450,
+          "outputTokens": 9812,
+          "totalTokens": 234774
+        },
+        "last60s": {
+          "cacheCreationTokens": 0,
+          "cacheReadShare": null,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0
+        },
+        "lastActivityInWindowAt": "2026-12-12T18:28:46.000Z",
+        "modelsToday": [
+          {
+            "cacheCreationTokens": 0,
+            "cacheReadShare": 0.8164628069796818,
+            "cacheReadTokens": 514512,
+            "cost": 0.5628912,
+            "inputTokens": 115660,
+            "model": "gpt-6.2-sol",
+            "outputTokens": 28012,
+            "totalTokens": 658184
+          }
+        ],
+        "outputTokensPerSecond60s": 0,
+        "tokensByMinute": [
+          46132,
+          0,
+          64630,
+          124012,
+          0
+        ],
+        "tokensPerSecond60s": 0,
+        "unattributedModelTokensToday": 0
+      },
+      "observedAt": "2026-12-12T18:30:00.000Z",
+      "outputTokens": 28012,
+      "tokensPerMinute": 0,
+      "totalTokens": 658184,
+      "type": "totals"
+    }
+  },
+  {
+    "host": "workstation",
+    "sample": {
+      "agent": "claude",
+      "cacheCreationTokens": 15096,
+      "cacheReadTokens": 451340,
+      "cost": 0.522036,
+      "date": "2026-12-12",
+      "inputTokens": 45662,
+      "insights": {
+        "activeWithin90s": true,
+        "cacheReadShareToday": 0.881354740694164,
+        "last300s": {
+          "cacheCreationTokens": 9165,
+          "cacheReadShare": 0.8259737778520765,
+          "cacheReadTokens": 172930,
+          "cost": 0.242791,
+          "inputTokens": 27270,
+          "outputTokens": 2665,
+          "totalTokens": 212030
+        },
+        "last60s": {
+          "cacheCreationTokens": 1200,
+          "cacheReadShare": 0.8001921229586936,
+          "cacheReadTokens": 41650,
+          "cost": 0.07653000000000001,
+          "inputTokens": 9200,
+          "outputTokens": 1270,
+          "totalTokens": 53320
+        },
+        "lastActivityInWindowAt": "2026-12-12T18:29:44.000Z",
+        "modelsToday": [
+          {
+            "cacheCreationTokens": 15096,
+            "cacheReadShare": 0.881354740694164,
+            "cacheReadTokens": 451340,
+            "cost": 0.522036,
+            "inputTokens": 45662,
+            "model": "claude-opus-5-5",
+            "outputTokens": 8682,
+            "totalTokens": 520780
+          }
+        ],
+        "outputTokensPerSecond60s": 21.166666666666668,
+        "tokensByMinute": [
+          26057,
+          0,
+          0,
+          132653,
+          53320
+        ],
+        "tokensPerSecond60s": 888.6666666666666,
+        "unattributedModelTokensToday": 0
+      },
+      "observedAt": "2026-12-12T18:30:00.000Z",
+      "outputTokens": 8682,
+      "tokensPerMinute": 0,
+      "totalTokens": 520780,
+      "type": "totals"
+    }
+  },
+  {
+    "host": "workstation",
+    "sample": {
+      "agent": "codex",
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 534285,
+      "cost": 5.9408900000000004,
+      "date": "2026-12-12",
+      "inputTokens": 340697,
+      "insights": {
+        "activeWithin90s": true,
+        "cacheReadShareToday": 0.6106239899792224,
+        "last300s": {
+          "cacheCreationTokens": 0,
+          "cacheReadShare": 0.7293821243405286,
+          "cacheReadTokens": 480285,
+          "cost": 2.60249,
+          "inputTokens": 178197,
+          "outputTokens": 24620,
+          "totalTokens": 683102
+        },
+        "last60s": {
+          "cacheCreationTokens": 0,
+          "cacheReadShare": 0.5468489832988547,
+          "cacheReadTokens": 108380,
+          "cost": 1.066272,
+          "inputTokens": 89810,
+          "outputTokens": 7611,
+          "totalTokens": 205801
+        },
+        "lastActivityInWindowAt": "2026-12-12T18:29:47.000Z",
+        "modelsToday": [
+          {
+            "cacheCreationTokens": 0,
+            "cacheReadShare": 0.6106239899792224,
+            "cacheReadTokens": 534285,
+            "cost": 5.9408900000000004,
+            "inputTokens": 340697,
+            "model": "gpt-6.3-astra",
+            "outputTokens": 75040,
+            "totalTokens": 950022
+          }
+        ],
+        "outputTokensPerSecond60s": 126.85,
+        "tokensByMinute": [
+          44214,
+          0,
+          370325,
+          62762,
+          205801
+        ],
+        "tokensPerSecond60s": 3430.016666666667,
+        "unattributedModelTokensToday": 0
+      },
+      "observedAt": "2026-12-12T18:30:00.000Z",
+      "outputTokens": 75040,
+      "tokensPerMinute": 0,
+      "totalTokens": 950022,
+      "type": "totals"
+    }
+  }
+]
