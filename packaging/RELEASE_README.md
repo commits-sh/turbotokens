@@ -45,6 +45,18 @@ The stream reports updated daily totals and a recent token rate. Replace
 the previous value for each agent, device and day with each new snapshot.
 Press Ctrl-C to stop.
 
+## Check estimates before publishing
+
+A report can count tokens even when a model has no known price. Watch for
+warnings on stderr. Set `TURBOTOKENS_REQUIRE_PRICING=1` to reject JSON exports
+with flagged usage.
+
+For recurring reports, save an accepted `monthly --json --by-agent` export.
+Set `TURBOTOKENS_PREVIOUS_MONTHLY` to its path and run the same command with
+the same sources and settings. Write the new report to a **different file**.
+Check the exit status before replacing the saved copy.
+[See the checks and their limits](https://github.com/commits-sh/turbotokens/blob/@REVISION@/docs/usage.md#checking-estimates-before-publication).
+
 ## Guides for this release
 
 - [Combine devices or build a live chart](https://github.com/commits-sh/turbotokens/blob/@REVISION@/examples/README.md)
