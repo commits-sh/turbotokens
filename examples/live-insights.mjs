@@ -105,8 +105,10 @@ export function readInsights(info, today, at) {
   const named = totals(models);
   if (models.length && !fits(named,today)) invalid();
   if (info.unattributedModelTokensToday !== today.totalTokens - (named.totalTokens ?? 0)) invalid();
+  // Some readers hide the charge but still name a model that only incurred a fee.
+  const visible = today.cost == null ? models.filter(m=>m.totalTokens > 0) : models;
   return {
-    modelsToday:modelTotals(models),
+    modelsToday:modelTotals(visible),
     lastActivityInWindowAt:last == null ? null : new Date(last).toISOString(),
     tokensByMinute:[...buckets],
     last60s:{...short,cacheReadShare:share(short)},

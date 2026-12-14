@@ -240,6 +240,29 @@ test("a model or minute cannot claim more billing coverage than its parent", ()=
   }
 });
 
+test("a redacted reader cannot expose models reported only because of a charge", ()=>{
+  const [source] = parseSources(["openrouter"]);
+  const sample = structuredClone(fixture[0].sample);
+  sample.agent = "openrouter";
+  const empty = {inputTokens:0,cacheReadTokens:0,cacheCreationTokens:0,outputTokens:0,totalTokens:0};
+  sample.insights.modelsToday.push(
+    {...empty,model:"demo/charged-only",cost:0.002},
+    {...empty,model:"demo/unpriced-only",cost:0,unpricedRows:1},
+  );
+  sample.cost += .002;
+  sample.unpricedRows = 1;
+  accept(source,sample,options);
+  assert.equal(snapshot([source],now,options).insights.modelsToday.length,3);
+  // An older producer may omit the money but retain the zero-token label.
+  for (const reading of [sample,JSON.parse(JSON.stringify(sample,(key,value)=>
+    key==="cost" || key==="unpricedRows" ? undefined : value))]) {
+    accept(source,reading,{...options,noCost:true});
+    const report = snapshot([source],now,options);
+    assert.equal(report.insights.modelsToday.length,1);
+    assert.doesNotMatch(JSON.stringify(report),/demo\/|cost|charge|unpriced/i);
+  }
+});
+
 test("totals mode does not request or forward model names, device objects or other details", ()=>{
   const [local,remote] = parseSources(["claude","box:codex"]);
   const sample = fixture[0].sample;
