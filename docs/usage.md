@@ -32,7 +32,7 @@ The token total can include input, output, cache creation, and cache reads, depe
 
 ### Checking estimates before publication
 
-In builds after v1.3.0, daily, weekly, monthly and session reports warn on stderr when a reader flags a model with missing pricing. Those tokens still count. Only the usage with a known cost contributes to the estimate. Keep stderr separate from JSON.
+Starting in v1.4.0, daily, weekly, monthly and session reports warn on stderr when a reader flags a model with missing pricing. Those tokens still count. Only the usage with a known cost contributes to the estimate. Keep stderr separate from JSON.
 
 For a script that publishes costs, set `TURBOTOKENS_REQUIRE_PRICING=1` and check the exit status before replacing the last good report.
 
@@ -93,9 +93,9 @@ The default output path is `turbotokens.html`. Existing files are protected. `--
 
 ## Choose a local source
 
-Weekly reports for OpenRouter, Grok Bot, T3 Code and Hermes start on Monday, like the combined report. Muse and ZCode keep their Sunday start. In a source build, `--last 1` respects those boundaries. Use explicit dates when comparing reports with different weekly calendars.
+Weekly reports for OpenRouter, Grok Bot, T3 Code and Hermes start on Monday, like the combined report. Muse and ZCode keep their Sunday start. In v1.4.0 and later, `--last 1` respects those boundaries. Use explicit dates when comparing reports with different weekly calendars.
 
-These additions require a [source build](../README.md#build-from-source). See [installation](installation.md) for the v1.3.0 release. Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
+Use [Turbo Tokens v1.4.0 or later](installation.md) or [build from source](../README.md#build-from-source). Type `turbotokens stream --help` to check the selected binary. The extra readers use the existing foreground command. Nothing needs to run after you quit it.
 
 | Command | Where usage comes from | When the count moves |
 | --- | --- | --- |
@@ -126,7 +126,7 @@ turbotokens live --agent gemini
 turbotokens live --interval 250
 ```
 
-In v1.3.0 live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. [Source builds](#choose-a-local-source) also accept `openrouter`, `t3code`, `muse`, `hermes` and `grokbot`. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
+In v1.3.0 live mode follows **Claude Code** (default), **Codex**, **Grok Build**, **Antigravity**, or **Gemini CLI**. [v1.4.0 and later](#choose-a-local-source) also accept `openrouter`, `t3code`, `muse`, `hermes` and `grokbot`. It polls every 100 ms by default. The time until an event appears also depends on when the agent writes its log. Grok live tails `~/.grok/logs/unified.jsonl` and uses per-session `events.jsonl` files for model names.
 
 Press Ctrl-C to stop.
 
@@ -145,7 +145,7 @@ The rate covers new observed tokens over up to five minutes, with a minimum deno
 
 ### Measure recent activity
 
-Available from the current source checkout. Check for `--insights` in
+Available in v1.4.0 and later. Check for `--insights` in
 `turbotokens stream --help` before using this with a packaged binary.
 
 ```sh
@@ -225,7 +225,7 @@ read as the files grow. Each `type: "usage"` line looks like:
 }
 ```
 
-In v1.3.0 `agent` is `claude`, `codex`, `grok`, `antigravity` or `gemini`. See [source builds](#choose-a-local-source) for additional names. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
+In v1.3.0 `agent` is `claude`, `codex`, `grok`, `antigravity` or `gemini`. See [local sources](#choose-a-local-source) for the additional names supported in v1.4.0 and later. `totalTokens` is input + output + cache creation + cache read. `cost` is an estimate in USD. A broken pipe (`| head`) is a clean stop.
 
 ```sh
 # Inspect usage records, excluding the startup snapshot

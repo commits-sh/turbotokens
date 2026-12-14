@@ -82,11 +82,11 @@ Ranges end at the last reported day. All ratios use sums over the selection. The
 
 ## Compare Codie models
 
-Build the [current CLI](../README.md#build-from-source). These six [synthetic OpenRouter receipts](fixtures/openrouter/2026-12-12.jsonl) compare the same role across two model IDs. Run this from the repository root. No provider account, pricing download or key is needed.
+Put [Turbo Tokens v1.4.0 or later](../docs/installation.md) on your PATH. These six [synthetic OpenRouter receipts](fixtures/openrouter/2026-12-12.jsonl) compare the same role across two model IDs. Run this from the repository root. No provider account, pricing download or key is needed.
 
 ```sh
 OPENROUTER_USAGE_DIR="$PWD/examples/fixtures/openrouter" \
-  rust/target/release/turbotokens openrouter daily --offline --timezone UTC --json
+  turbotokens openrouter daily --offline --timezone UTC --json
 ```
 
 The report has **12,000 tokens** and **$0.020 of known charges**. The warning about one missing charge is expected. Look at `generations.byRoleAndModel`. With [jq](https://jqlang.org/) installed, replace `--json` with `--jq '.generations.byRoleAndModel[] | [.role, .model, .billing.meanCostUsd, .latencyMs.p95]'`.
@@ -156,7 +156,7 @@ node examples/live.mjs --demo --json
 
 ### Use your own data
 
-**Source build only.** Each machine must support [`turbotokens stream --insights`](../docs/usage.md#measure-recent-activity). With v1.3.0, use the [totals monitor](#watch-more-than-one-machine) below. The example runs in the foreground and stops with Ctrl-C.
+Each machine needs v1.4.0 or later for [`turbotokens stream --insights`](../docs/usage.md#measure-recent-activity). With v1.3.0, use the [totals monitor](#watch-more-than-one-machine) below. The example runs in the foreground and stops with Ctrl-C.
 
 ```sh
 node examples/live.mjs --web --insights claude codex
@@ -189,7 +189,7 @@ node examples/live.mjs claude codex gemini
 node examples/live.mjs --no-cost claude buildbox:codex
 ```
 
-With the [source build](../docs/usage.md#choose-a-local-source) on each host, you can also use `openrouter`, `hermes`, `muse`, `grokbot` or `t3code`. The example rejects a T3 view alongside `claude` or `codex` on the same host. Both would include the linked native sessions.
+With [v1.4.0 or later](../docs/usage.md#choose-a-local-source) on each host, you can also use `openrouter`, `hermes`, `muse`, `grokbot` or `t3code`. The example rejects a T3 view alongside `claude` or `codex` on the same host. Both would include the linked native sessions.
 
 The first command prints one JSON object. The other examples watch until Ctrl-C. Substitute your trusted SSH config alias for `buildbox`. The remote machine must have `turbotokens` on its noninteractive `PATH` and support `stream --totals`. Use synchronized clocks, independent histories and a single alias per machine. The example uses strict host-key checking and batch authentication. It never enrolls devices, requests passwords or copies logs.
 
