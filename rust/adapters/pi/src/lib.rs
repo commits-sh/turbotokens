@@ -9,7 +9,7 @@ mod paths;
 mod report;
 
 use crate::{
-    Result, cli::AgentCommandArgs, print_json_or_jq, print_usage_table, sort_summaries, wants_json,
+    Result, cli::AgentCommandArgs, print_usage_json, print_usage_table, sort_summaries, wants_json,
 };
 
 #[doc(hidden)]
@@ -31,11 +31,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         turbotokens_core::summary_period(row)
     });
     if wants_json(&args.shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            args.shared.jq.as_deref(),
-            args.shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &args.shared);
     }
     print_usage_table(
         "pi-agent Token Usage Report",

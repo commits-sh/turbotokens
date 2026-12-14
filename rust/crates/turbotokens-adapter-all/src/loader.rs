@@ -842,6 +842,7 @@ fn summary_rows(
                 metadata,
                 metadata_agents: Some(vec![agent]),
                 agent_breakdowns: None,
+                unpriced_unattributed: summary.unpriced_unattributed,
                 model_breakdowns: summary.model_breakdowns,
                 project_path: summary.project_path,
             })
@@ -914,6 +915,7 @@ where
         })),
         metadata_agents: Some(vec!["codex"]),
         agent_breakdowns: None,
+        unpriced_unattributed: false,
         model_breakdowns,
         project_path: None,
     }
@@ -967,6 +969,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: Vec::new(),
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,

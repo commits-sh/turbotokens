@@ -10,7 +10,7 @@ mod paths;
 mod report;
 
 use crate::{
-    PricingMap, Result, cli::AgentCommandArgs, print_json_or_jq, print_usage_table, sort_summaries,
+    PricingMap, Result, cli::AgentCommandArgs, print_usage_json, print_usage_table, sort_summaries,
     wants_json,
 };
 
@@ -30,11 +30,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     let mut rows = summarize_entries(&entries, args.kind)?;
     sort_summaries(&mut rows, &shared.order, turbotokens_core::summary_period);
     if wants_json(&shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &shared);
     }
     const TITLE: &str = "Hermes Token Usage Report";
     if turbotokens_adapter_common::period::try_print_narrow(TITLE, &rows, args.kind, &shared)? {

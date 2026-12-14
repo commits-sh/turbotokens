@@ -16,7 +16,7 @@ pub fn report_json(
     Ok(report_from_rows(&rows, kind))
 }
 
-fn report_from_rows(rows: &[crate::UsageSummary], kind: AgentReportKind) -> Value {
+pub(super) fn report_from_rows(rows: &[crate::UsageSummary], kind: AgentReportKind) -> Value {
     let rows_json = rows
         .iter()
         .map(|row| agent_summary_json(row, kind, false))
@@ -167,6 +167,7 @@ mod tests {
                 "gpt-5.2-codex".to_string(),
                 "claude-sonnet-4-20250514".to_string(),
             ],
+            unpriced_unattributed: false,
             model_breakdowns: vec![ModelBreakdown {
                 model_name: "gpt-5.2-codex".to_string(),
                 input_tokens: 100,

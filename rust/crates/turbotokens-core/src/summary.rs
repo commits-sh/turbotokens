@@ -45,6 +45,7 @@ struct UsageAccumulator {
     models: Vec<String>,
     breakdowns: Vec<ModelBreakdown>,
     breakdown_indexes: FxHashMap<String, usize>,
+    unpriced_unattributed: bool,
 }
 
 impl UsageAccumulator {
@@ -93,6 +94,8 @@ impl UsageAccumulator {
             if entry.missing_pricing_model.is_some() {
                 breakdown.missing_pricing = true;
             }
+        } else if entry.missing_pricing_model.is_some() {
+            self.unpriced_unattributed = true;
         }
     }
 
@@ -115,6 +118,7 @@ impl UsageAccumulator {
             credits: self.credits,
             message_count: self.message_count,
             models_used: self.models,
+            unpriced_unattributed: self.unpriced_unattributed,
             model_breakdowns: self.breakdowns,
             project: None,
             versions: None,
@@ -223,6 +227,7 @@ fn aggregate_summaries(rows: &[&UsageSummary]) -> UsageSummary {
         credits: None,
         message_count: None,
         models_used: Vec::new(),
+        unpriced_unattributed: false,
         model_breakdowns: Vec::new(),
         project: None,
         versions: None,
@@ -254,6 +259,7 @@ fn aggregate_summaries(rows: &[&UsageSummary]) -> UsageSummary {
                 summary.models_used.push(model.clone());
             }
         }
+        summary.unpriced_unattributed |= row.unpriced_unattributed;
         for item in &row.model_breakdowns {
             let index = if let Some(index) = breakdown_indexes.get(item.model_name.as_str()) {
                 *index
@@ -742,6 +748,7 @@ mod tests {
             credits: Some(0.5),
             message_count: Some(1),
             models_used: vec![fixture.model.to_string()],
+            unpriced_unattributed: false,
             model_breakdowns: vec![ModelBreakdown {
                 model_name: fixture.model.to_string(),
                 input_tokens: fixture.input_tokens,

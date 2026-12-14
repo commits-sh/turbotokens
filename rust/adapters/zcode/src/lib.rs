@@ -7,7 +7,7 @@ mod paths;
 mod report;
 
 use crate::{
-    PricingMap, Result, UsageTableOptions, cli::AgentCommandArgs, print_json_or_jq,
+    PricingMap, Result, UsageTableOptions, cli::AgentCommandArgs, print_usage_json,
     print_usage_table_with_options, sort_summaries, wants_json,
 };
 
@@ -29,11 +29,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         turbotokens_core::summary_period(row)
     });
     if wants_json(&shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &shared);
     }
     let table_options = UsageTableOptions {
         show_cache_creation: rows.iter().any(|row| row.cache_creation_tokens > 0),
@@ -73,6 +69,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: vec!["GLM-5.3".to_string()],
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,

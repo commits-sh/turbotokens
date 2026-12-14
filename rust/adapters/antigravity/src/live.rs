@@ -27,7 +27,7 @@ use super::{
     parser::{
         AntigravityUsageEvent, DEFAULT_MODEL, DbModelResolver, TranscriptKeys, event_to_loaded,
         file_modified_timestamp, is_unresolved_model_name, parse_sqlite_file,
-        parse_transcript_line, transcript_event,
+        parse_transcript_line, placeholder_fallback, transcript_event,
     },
     paths::{
         conversation_db_paths, data_dirs, sibling_db_path_for_transcript, transcript_paths,
@@ -374,16 +374,15 @@ impl TranscriptFileState {
                 .as_ref()
                 .and_then(|resolver| resolver.resolve(line_model))
             {
-                if !is_unresolved_model_name(&resolved) {
-                    self.last_model = Some(resolved.clone());
-                }
+                self.last_model = Some(resolved.clone());
                 return resolved;
             }
         }
-        if let Some(previous) = self.last_model.as_deref() {
-            return previous.to_string();
-        }
-        line_model.unwrap_or(DEFAULT_MODEL).to_string()
+        let model = line_model
+            .and_then(placeholder_fallback)
+            .unwrap_or_else(|| line_model.unwrap_or(DEFAULT_MODEL).to_string());
+        self.last_model = Some(model.clone());
+        model
     }
 }
 
@@ -1247,6 +1246,74 @@ mod tests {
         assert_eq!(events[0].session_id.as_ref(), "db-only-session");
         assert_eq!(events[0].usage.input_tokens, 200);
         assert_eq!(events[0].usage.output_tokens, 50);
+    }
+
+    #[test]
+    fn explicit_ids_use_their_own_labels_and_only_missing_fields_inherit() {
+        let fixture = Fixture::new();
+        let db = fixture.path("conversations/s.db");
+        create_database(
+            &db,
+            &[(
+                1,
+                metadata_blob(
+                    Some("Gemini 4 Carbon (High)"),
+                    Some(UsageFixture {
+                        model_id: Some(1532),
+                        ..UsageFixture::default()
+                    }),
+                    None,
+                    &[],
+                ),
+            )],
+            &[],
+            &[],
+        );
+        let path = fixture.path("brain/s/.system_generated/logs/transcript.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = [
+            planner_line(
+                1,
+                "2026-12-08T03:00:00Z",
+                Some("MODEL_PLACEHOLDER_M532 (High)"),
+                100,
+                0,
+                0,
+            ),
+            checkpoint_line(2, "2026-12-08T03:01:00Z", 10, 0, 0, 0),
+            planner_line(
+                3,
+                "2026-12-08T03:02:00Z",
+                Some("MODEL_PLACEHOLDER_M536"),
+                200,
+                0,
+                0,
+            ),
+            checkpoint_line(4, "2026-12-08T03:03:00Z", 20, 0, 0, 0),
+        ];
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let mut state = live_state();
+        let mut events = Vec::new();
+        state.seed(std::slice::from_ref(&path), &[db], &mut events);
+        let expected = [
+            "gemini-4-carbon",
+            "gemini-4-carbon",
+            "model_placeholder_m536",
+            "model_placeholder_m536",
+        ];
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e.model.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let history =
+            crate::parser::parse_transcript_file(&path, &mut TranscriptKeys::default()).unwrap();
+        assert_eq!(
+            history.iter().map(|e| e.model.as_str()).collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[test]

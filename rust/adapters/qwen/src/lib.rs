@@ -11,7 +11,7 @@ mod report;
 use crate::{
     Result,
     cli::{AgentCommandArgs, AgentReportKind, SharedArgs},
-    print_json_or_jq, print_usage_table, sort_summaries, wants_json,
+    print_usage_json, print_usage_table, sort_summaries, wants_json,
 };
 
 pub use loader::load_entries;
@@ -33,11 +33,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         turbotokens_core::summary_period(row)
     });
     if wants_json(&args.shared) {
-        return print_json_or_jq(
-            report_from_rows(&rows, args.kind),
-            args.shared.jq.as_deref(),
-            args.shared.no_cost,
-        );
+        return print_usage_json(report_from_rows(&rows, args.kind), &rows, &args.shared);
     }
     print_usage_table(
         "Qwen Token Usage Report",
@@ -182,6 +178,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: Vec::new(),
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,

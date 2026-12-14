@@ -18,6 +18,7 @@ pub(super) struct AllRow {
     pub(super) metadata: Option<Value>,
     pub(super) metadata_agents: Option<Vec<&'static str>>,
     pub(super) agent_breakdowns: Option<Vec<AllRow>>,
+    pub(super) unpriced_unattributed: bool,
     pub(super) model_breakdowns: Vec<ModelBreakdown>,
     /// Internal-only: the session row's project path, kept off the report JSON
     /// so the visual commands (wrapped) can aggregate by project without
@@ -127,6 +128,7 @@ impl AllAccumulator {
             total_cost: self.total_cost,
             metadata: None,
             metadata_agents: Some(self.agents.into_iter().collect()),
+            unpriced_unattributed: agent_breakdowns.iter().any(|row| row.unpriced_unattributed),
             agent_breakdowns: Some(agent_breakdowns),
             model_breakdowns,
             project_path: None,
@@ -141,6 +143,7 @@ fn merge_agent_breakdown(target: &mut AllRow, source: AllRow) {
     target.cache_read_tokens += source.cache_read_tokens;
     target.total_tokens += source.total_tokens;
     target.total_cost += source.total_cost;
+    target.unpriced_unattributed |= source.unpriced_unattributed;
     let mut models: BTreeSet<String> = target.models_used.drain(..).collect();
     models.extend(source.models_used);
     target.models_used = models.into_iter().collect();

@@ -1145,6 +1145,80 @@ mod tests {
     }
 
     #[test]
+    fn database_and_transcript_labels_precede_the_numeric_model_fallback() {
+        let fixture = Fixture::new();
+        let path = fixture.path("conversations/s.db");
+        let record = |id| UsageFixture {
+            input_tokens: 1_000_000,
+            response_id: Some(id),
+            ..UsageFixture::default()
+        };
+        create_database(
+            &path,
+            &[
+                (
+                    1,
+                    metadata_blob(Some("MODEL_PLACEHOLDER_M532"), Some(record("a")), None, &[]),
+                ),
+                (
+                    2,
+                    metadata_blob(
+                        None,
+                        Some(UsageFixture {
+                            model_id: Some(1533),
+                            ..record("b")
+                        }),
+                        None,
+                        &[],
+                    ),
+                ),
+                (
+                    3,
+                    metadata_blob(
+                        None,
+                        Some(UsageFixture {
+                            model_id: Some(1534),
+                            ..record("c")
+                        }),
+                        None,
+                        &[],
+                    ),
+                ),
+            ],
+            &[(
+                1,
+                step_metadata_blob(
+                    Some("Gemini 4 Carbon (High)"),
+                    Some(UsageFixture {
+                        model_id: Some(1532),
+                        ..UsageFixture::default()
+                    }),
+                    None,
+                    &[],
+                    None,
+                ),
+            )],
+            &[],
+        );
+        let _ = fixture.write_file("brain/s/.system_generated/logs/transcript.jsonl",
+            r#"{"type":"PLANNER_RESPONSE","response_id":"b","model":"Gemini 4 Carbon","input_tokens":1000000}"#);
+        let entries = load_from_fixture(&fixture, true);
+        assert_eq!(entries.len(), 3);
+        for (id, model, expected) in [
+            ("a", "gemini-4-carbon", 4.0),
+            ("b", "gemini-4-carbon", 4.0),
+            ("c", "gemini-4-neon", 3.0),
+        ] {
+            let entry = entries
+                .iter()
+                .find(|e| e.data.message.id.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(entry.model.as_deref(), Some(model));
+            assert!((entry.cost - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
     fn resolves_unknown_placeholder_ids_from_gen_metadata_and_prefers_concrete_context() {
         let fixture = Fixture::new();
         // Model ID 1999 is not in the static placeholder table, so steps referencing
@@ -1228,6 +1302,55 @@ mod tests {
         assert!(unmapped.cost > 0.0);
         assert!(mapped.missing_pricing_model.is_none());
         assert!(unmapped.missing_pricing_model.is_none());
+    }
+
+    #[test]
+    fn parent_transcript_label_cannot_price_an_unknown_retry() {
+        let fixture = Fixture::new();
+        let db = fixture.path("conversations/retry.db");
+        let usage = |id, response| UsageFixture {
+            input_tokens: 1_000_000,
+            model_id: Some(id),
+            response_id: Some(response),
+            ..UsageFixture::default()
+        };
+        create_database(
+            &db,
+            &[
+                (
+                    1,
+                    metadata_blob(
+                        Some("Gemini 4 Carbon"),
+                        Some(usage(1427, "parent")),
+                        None,
+                        &[usage(1536, "retry")],
+                    ),
+                ),
+                (
+                    2,
+                    metadata_blob(None, Some(usage(342, "legacy")), None, &[]),
+                ),
+            ],
+            &[],
+            &[],
+        );
+        let _ = fixture.write_file("brain/retry/.system_generated/logs/transcript.jsonl",
+            r#"{"type":"PLANNER_RESPONSE","response_id":"parent","model":"Gemini 4 Carbon","input_tokens":1000000}"#);
+        let entries = load_from_fixture(&fixture, true);
+        assert_eq!(entries.len(), 3);
+        let find = |id| {
+            entries
+                .iter()
+                .find(|e| e.data.message.id.as_deref() == Some(id))
+                .unwrap()
+        };
+        assert_eq!(find("parent").model.as_deref(), Some("gemini-4-carbon"));
+        assert_eq!(
+            find("retry").model.as_deref(),
+            Some("model_placeholder_m536")
+        );
+        assert!(find("retry").missing_pricing_model.is_some());
+        assert_eq!(find("legacy").model.as_deref(), Some("gpt-oss-120b-medium"));
     }
 
     #[test]

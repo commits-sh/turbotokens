@@ -253,9 +253,14 @@ impl FastMultiplierOverrides {
 
 impl PricingMap {
     pub fn load_embedded() -> Self {
+        Self::from_snapshot(BUILD_TIME_PRICING_JSON)
+    }
+
+    fn from_snapshot(json: &str) -> Self {
         let mut map = Self::default();
         let fast_multiplier_overrides = FastMultiplierOverrides::load();
-        map.load_json_with_overrides(BUILD_TIME_PRICING_JSON, &fast_multiplier_overrides);
+        map.put_fallback_pricing(&fast_multiplier_overrides);
+        map.load_json_with_overrides(json, &fast_multiplier_overrides);
         map.put_builtin_pricing(&fast_multiplier_overrides);
         map.apply_builtin_long_context_rates();
         // Resolve models that LiteLLM and the built-in table miss from the
@@ -294,7 +299,7 @@ impl PricingMap {
             }
         }
 
-        // A live LiteLLM refresh replaces whole entries, so re-apply the
+        // A live LiteLLM refresh replaces tiers, so re-apply the
         // built-in long-context rates it does not publish before user
         // overrides get the final word.
         map.apply_builtin_long_context_rates();
@@ -347,7 +352,21 @@ impl PricingMap {
                     cache_read: pricing.cache_read_input_token_cost_above_200k_tokens,
                 }
             };
-            let cache_read_explicit = pricing.cache_read_input_token_cost.is_some();
+            // Snapshots and live refreshes can omit cache prices. Keep known
+            // rates only for the exact same model and unchanged base prices.
+            // An explicit zero is a valid price.
+            let previous = self
+                .entries
+                .get(&model)
+                .filter(|base| base.input == input && base.output == output);
+            let cache_read = pricing.cache_read_input_token_cost.or_else(|| {
+                previous
+                    .filter(|base| base.cache_read_explicit)
+                    .map(|base| base.cache_read)
+            });
+            let cache_create = pricing
+                .cache_creation_input_token_cost
+                .or_else(|| previous.map(|base| base.cache_create));
             let fast_multiplier = pricing
                 .provider_specific_entry
                 .and_then(|entry| entry.fast)
@@ -358,11 +377,9 @@ impl PricingMap {
                 Pricing {
                     input,
                     output,
-                    cache_create: pricing
-                        .cache_creation_input_token_cost
-                        .unwrap_or(input * 1.25),
-                    cache_read: pricing.cache_read_input_token_cost.unwrap_or(input * 0.1),
-                    cache_read_explicit,
+                    cache_create: cache_create.unwrap_or(input * 1.25),
+                    cache_read: cache_read.unwrap_or(input * 0.1),
+                    cache_read_explicit: cache_read.is_some(),
                     input_above_200k: tier.input,
                     output_above_200k: tier.output,
                     cache_create_above_200k: tier.cache_create,
@@ -796,7 +813,7 @@ impl PricingMap {
 
     /// Fills in long-context tier rates for models whose upstream pricing
     /// entries only carry the flat rates. Runs after every pricing load
-    /// (embedded and live) because LiteLLM refreshes replace whole entries.
+    /// (embedded and live) because LiteLLM refreshes replace tiers.
     /// Entries that already carry any tier rate are left untouched so
     /// upstream data wins once it exists. The check is deliberately
     /// all-or-nothing rather than per field: upstream `*_above_200k_tokens`
@@ -1383,15 +1400,22 @@ impl PricingMap {
         ] {
             self.context_limits.insert(model.to_string(), 200_000);
         }
+    }
 
+    // Seed these rates before loading LiteLLM so the snapshot can supply
+    // explicit prices and metadata even when it omits one of the cache rates.
+    fn put_fallback_pricing(&mut self, fast_multiplier_overrides: &FastMultiplierOverrides) {
         // Standard per-token rates for snapshots that predate these models.
         // Checked 2026-12-12 against https://developers.openai.com/api/docs/pricing/
         // and https://platform.claude.com/docs/en/about-claude/pricing.
         for (model, input, output, cache_create, cache_read, context) in [
             ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6, 922_000),
+            ("gpt-6.2-astra", 8e-6, 40e-6, 10e-6, 0.4e-6, 922_000),
             ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6, 922_000),
             ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6, 922_000),
             ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6, 1_000_000),
+            ("claude-opus-5-5", 4e-6, 20e-6, 5e-6, 0.2e-6, 1_000_000),
+            ("claude-sonnet-5-5", 2e-6, 10e-6, 2.5e-6, 0.1e-6, 1_000_000),
         ] {
             self.entries
                 .entry(model.to_string())
@@ -1410,47 +1434,6 @@ impl PricingMap {
                 .entry(model.to_string())
                 .or_insert(context);
         }
-
-        // Built-in Claude 5.5 fallbacks for offline snapshots that predate them.
-        // Preserve richer embedded LiteLLM metadata (such as `fast`) when present.
-        self.entries
-            .entry("claude-opus-5-5".to_string())
-            .or_insert_with(|| Pricing {
-                input: 4e-6,
-                output: 20e-6,
-                cache_create: 5e-6,
-                cache_read: 0.2e-6,
-                cache_read_explicit: true,
-                input_above_200k: None,
-                output_above_200k: None,
-                cache_create_above_200k: None,
-                cache_read_above_200k: None,
-                long_context_threshold: None,
-                fast_multiplier: fast_multiplier_overrides
-                    .multiplier_for("claude-opus-5-5")
-                    .unwrap_or(1.0),
-            });
-        self.context_limits
-            .entry("claude-opus-5-5".to_string())
-            .or_insert(1_000_000);
-        self.entries
-            .entry("claude-sonnet-5-5".to_string())
-            .or_insert(Pricing {
-                input: 2e-6,
-                output: 10e-6,
-                cache_create: 2.5e-6,
-                cache_read: 0.1e-6,
-                cache_read_explicit: true,
-                input_above_200k: None,
-                output_above_200k: None,
-                cache_create_above_200k: None,
-                cache_read_above_200k: None,
-                long_context_threshold: None,
-                fast_multiplier: 1.0,
-            });
-        self.context_limits
-            .entry("claude-sonnet-5-5".to_string())
-            .or_insert(1_000_000);
 
         // Built-in Google Gemini pricing so offline reports always price current
         // Gemini families even when bare keys are absent from LiteLLM snapshots.
@@ -1777,7 +1760,7 @@ fn builtin_long_context_rates(base_model: &str) -> Option<LongContextRates> {
     // alias on flat pricing.
     let base_model = pricing_alias(base_model).unwrap_or(base_model);
     match base_model {
-        "gpt-6.3-astra" => Some(openai(16e-6, 60e-6, Some(20e-6), Some(0.8e-6))),
+        "gpt-6.3-astra" | "gpt-6.2-astra" => Some(openai(16e-6, 60e-6, Some(20e-6), Some(0.8e-6))),
         "gpt-6.2-sol" => Some(openai(4e-6, 15e-6, Some(5e-6), Some(0.2e-6))),
         "gpt-6.1-terra" => Some(openai(2e-6, 7.5e-6, Some(2.5e-6), Some(0.1e-6))),
         "gpt-5.6-sol" => Some(openai(10e-6, 45e-6, Some(12.5e-6), Some(1e-6))),
@@ -1847,6 +1830,7 @@ fn model_without_date_suffix(model: &str) -> &str {
 /// Maps model aliases to canonical pricing keys before fuzzy matching.
 fn pricing_alias(model: &str) -> Option<&'static str> {
     match model {
+        "openai/gpt-6.2-astra" => Some("gpt-6.2-astra"),
         "gpt-5.6" => Some("gpt-5.6-sol"),
         "gpt-5.3-spark" => Some("gpt-5.3-codex-spark"),
         "gemini-pro-orchestrator-argon" => Some("gemini-4-argon"),
@@ -2760,12 +2744,85 @@ mod tests {
     }
 
     #[test]
+    fn partial_snapshots_keep_known_cache_rates_for_the_same_model_and_base_prices() {
+        let mut pricing = PricingMap::from_snapshot(
+            r#"{"claude-opus-5-5":{"i":4e-6,"o":20e-6,"fast":3,"ctx":750000}}"#,
+        );
+        let rate = pricing.find("claude-opus-5.5").unwrap();
+        assert_eq!(rate.cache_read, 0.2e-6);
+        assert!(rate.cache_read_explicit);
+        assert_eq!(rate.fast_multiplier, 3.0);
+        assert_eq!(pricing.context_limit("claude-opus-5-5"), Some(750_000));
+        let usage = crate::TokenUsageRaw {
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cache_creation_input_tokens: 100,
+            cache_read_input_tokens: 100_000,
+            ..Default::default()
+        };
+        // ($4 * 1000 + $20 * 200 + $5 * 100 + $0.20 * 100000) / 1M
+        assert!((crate::calculate_cost_from_pricing(usage, rate) - 0.0285).abs() < 1e-12);
+
+        // A full refresh can change either cache rate, including to zero.
+        assert_eq!(
+            pricing.load_json(
+                r#"{"claude-opus-5-5":{
+                    "input_cost_per_token":4e-6, "output_cost_per_token":20e-6,
+                    "cache_creation_input_token_cost":7e-6, "cache_read_input_token_cost":0
+                }}"#
+            ),
+            1
+        );
+        let updated = pricing.find("claude-opus-5-5").unwrap();
+        assert_eq!((updated.cache_create, updated.cache_read), (7e-6, 0.0));
+
+        pricing.load_json(
+            r#"{
+                "claude-opus-5-5":{"input_cost_per_token":4e-6,"output_cost_per_token":20e-6},
+                "other/claude-opus-5-5":{"input_cost_per_token":4e-6,"output_cost_per_token":20e-6}
+            }"#,
+        );
+        let kept = pricing.find("claude-opus-5-5").unwrap();
+        assert_eq!((kept.cache_create, kept.cache_read), (7e-6, 0.0));
+        assert!(kept.cache_read_explicit);
+        let other = pricing.find("other/claude-opus-5-5").unwrap();
+        assert!(!other.cache_read_explicit);
+        assert_eq!(other.cache_read, other.input * 0.1);
+
+        pricing.load_json(r#"{"claude-opus-5-5":{"i":8e-6,"o":40e-6}}"#);
+        let changed = pricing.find("claude-opus-5-5").unwrap();
+        assert!(!changed.cache_read_explicit);
+        assert_eq!(changed.cache_read, changed.input * 0.1);
+        assert_eq!(changed.cache_create, changed.input * 1.25);
+    }
+
+    #[test]
+    fn direct_astra_uses_priority_rates_before_fuzzy_provider_matches() {
+        let pricing = PricingMap::from_snapshot(
+            r#"{"openrouter/openai/gpt-6.2-astra":{"i":8e-6,"o":40e-6}}"#,
+        );
+        assert_eq!(
+            pricing
+                .find("openai/gpt-6.2-astra")
+                .unwrap()
+                .fast_multiplier,
+            2.0
+        );
+        assert_eq!(
+            pricing
+                .find("openrouter/openai/gpt-6.2-astra")
+                .unwrap()
+                .fast_multiplier,
+            1.0
+        );
+    }
+
+    #[test]
     fn current_models_still_have_prices_with_an_older_offline_snapshot() {
-        let mut pricing = PricingMap::default();
-        pricing.put_builtin_pricing(&super::FastMultiplierOverrides::load());
-        pricing.apply_builtin_long_context_rates();
+        let pricing = PricingMap::from_snapshot("{}");
         for (model, input, output, write, read) in [
             ("gpt-6.3-astra", 8e-6, 40e-6, 10e-6, 0.4e-6),
+            ("gpt-6.2-astra", 8e-6, 40e-6, 10e-6, 0.4e-6),
             ("gpt-6.2-sol", 2e-6, 10e-6, 2.5e-6, 0.1e-6),
             ("gpt-6.1-terra", 1e-6, 5e-6, 1.25e-6, 0.05e-6),
             ("claude-fable-5-2", 8e-6, 40e-6, 10e-6, 0.2e-6),
@@ -2800,10 +2857,7 @@ mod tests {
                 "cache_creation_input_token_cost_above_272k_tokens":0.005,
                 "cache_read_input_token_cost_above_272k_tokens":0.006}}"#,
         ] {
-            let mut pricing = PricingMap::default();
-            assert_eq!(pricing.load_json(json), 1);
-            pricing.put_builtin_pricing(&super::FastMultiplierOverrides::load());
-            pricing.apply_builtin_long_context_rates();
+            let pricing = PricingMap::from_snapshot(json);
             let rate = pricing.find("gpt-6.3-astra").unwrap();
             assert_eq!(rate.input, 0.001);
             assert_eq!(rate.long_context_threshold, Some(272_000));

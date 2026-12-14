@@ -41,9 +41,9 @@ use crate::{
     filter_and_sort_summaries, filter_blocks_by_date, format_currency, format_date, format_number,
     format_remaining_time, format_rfc3339_millis, group_project_output, identify_session_blocks,
     load_daily_summaries, load_entries, print_active_block_detail, print_blocks_table,
-    print_json_or_jq, print_usage_table, session_summary_json, sort_blocks, sort_summaries,
-    summarize_summaries_by_bucket, summary_json, total_usage_tokens, totals_json, utc_now,
-    wants_json,
+    print_json_or_jq, print_usage_json, print_usage_table, session_summary_json, sort_blocks,
+    sort_summaries, summarize_summaries_by_bucket, summary_json, total_usage_tokens, totals_json,
+    utc_now, wants_json,
 };
 
 pub(crate) fn run_daily(args: DailyArgs) -> Result<()> {
@@ -83,20 +83,18 @@ fn render_daily_once(args: &DailyArgs) -> Result<()> {
     });
 
     if wants_json(&shared) {
-        if args.instances && rows.iter().any(|row| row.project.is_some()) {
-            let output = json!({
+        let output = if args.instances && rows.iter().any(|row| row.project.is_some()) {
+            json!({
                 "projects": group_project_output(&rows),
                 "totals": totals_json(&rows),
-            });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+            })
         } else {
-            let output = json!({
+            json!({
                 "daily": rows.iter().map(summary_json).collect::<Vec<_>>(),
                 "totals": totals_json(&rows),
-            });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
-        }
-        return Ok(());
+            })
+        };
+        return print_usage_json(output, &rows, &shared);
     }
 
     print_usage_table(
@@ -135,8 +133,7 @@ pub(crate) fn run_bucket(
             key: buckets.iter().map(summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&buckets),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
-        return Ok(());
+        return print_usage_json(output, &buckets, &shared);
     }
 
     let (title, col) = match kind {
@@ -205,8 +202,7 @@ pub(crate) fn run_session(args: SessionArgs) -> Result<()> {
             "sessions": rows.iter().map(session_summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&rows),
         });
-        print_json_or_jq(output, session_shared.jq.as_deref(), session_shared.no_cost)?;
-        return Ok(());
+        return print_usage_json(output, &rows, &session_shared);
     }
 
     print_usage_table(
@@ -240,6 +236,12 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
     }
 
     let total_cost = session_entries.iter().map(|entry| entry.cost).sum::<f64>();
+    crate::check_report_pricing(
+        session_entries
+            .iter()
+            .filter_map(|entry| entry.missing_pricing_model.as_deref()),
+        shared,
+    )?;
     let total_tokens = session_entries
         .iter()
         .map(|entry| total_usage_tokens(entry.data.message.usage))

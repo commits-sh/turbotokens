@@ -30,6 +30,49 @@ turbotokens daily --sections daily,weekly,monthly --json
 
 The token total can include input, output, cache creation, and cache reads, depending on the source. Costs use recorded costs or model rates according to the adapter and calculation mode. Missing usage or unknown model pricing can make a report incomplete. Inspect `doctor` and the source agent's output when totals look unexpected.
 
+### Checking estimates before publication
+
+In builds after v1.3.0, daily, weekly, monthly and session reports warn on stderr when a reader flags a model with missing pricing. Those tokens still count. Only the usage with a known cost contributes to the estimate. Keep stderr separate from JSON.
+
+For a script that publishes costs, set `TURBOTOKENS_REQUIRE_PRICING=1` and check the exit status before replacing the last good report.
+
+```sh
+TURBOTOKENS_REQUIRE_PRICING=1 turbotokens daily --json --offline
+```
+
+If the selected rows contain flagged usage, this setting makes `--json` and `--jq` exit unsuccessfully with empty stdout. Try a pricing refresh by omitting `--offline`, or supply the model's known rates in `defaults.pricingOverrides`. A recorded zero in Claude's auto mode and an explicit free rate are valid. Use `--no-cost` for a token-only report.
+
+The pricing check covers missing rates flagged by readers, including Claude
+usage marked `<synthetic>` that has no recorded price. This marker stays out
+of the public model breakdown. An explicit unknown Antigravity ID stays
+unpriced until it can be matched to a model. A checkpoint with no model
+can inherit the preceding turn. The check cannot validate provider bills or
+detect missing files.
+
+For automated publication, keep the last accepted, unfiltered unified
+`monthly --json --by-agent` report. Compare each new scan to that file using
+the same timezone, sources, filters and pricing mode.
+
+```sh
+TURBOTOKENS_PREVIOUS_MONTHLY=accepted.json TURBOTOKENS_REQUIRE_PRICING=1 \
+  turbotokens monthly --json --by-agent --offline --timezone UTC >candidate.json
+```
+
+Use a different file for the candidate. Shell redirection truncates its target
+before the command runs. The comparison reads the previous file and never
+updates it. Check the exit status before accepting the candidate. On a failed
+check the command exits with empty stdout before applying any jq filter.
+
+The comparison rejects lost months, agents or models, lower token totals,
+and cost decreases or changes on unchanged counts over half a cent. It also
+checks the four token categories combined for each model. The saved
+report's model totals must agree with its per-agent breakdowns. The new
+report must contain valid, nonnegative costs, including for newly observed
+months, agents and models. A legitimate rename
+or correction can trigger review. Compare both reports before accepting a
+new baseline. A missing event masked by new activity within the same bucket
+may still go undetected. This option covers unified monthly JSON commands only.
+
 ## Offline dashboard
 
 Open the [self-contained example](../examples/dashboard.html) in a browser and select **Import JSON**. The native v1.2.1 CLI can already export the required format. Use the same timezone and a unique filename on each device.

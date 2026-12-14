@@ -160,6 +160,9 @@ pub struct UsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_count: Option<u64>,
     pub models_used: Vec<String>,
+    /// Unpriced usage hidden from model breakdowns (Claude synthetic turns).
+    #[serde(default, skip_serializing)]
+    pub unpriced_unattributed: bool,
     pub model_breakdowns: Vec<ModelBreakdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,

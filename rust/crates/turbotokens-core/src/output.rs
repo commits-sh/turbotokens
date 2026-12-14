@@ -127,6 +127,35 @@ pub fn group_project_output(rows: &[UsageSummary]) -> Value {
     json!(projects)
 }
 
+/// Use the filtered rows because the public JSON format omits pricing flags.
+pub fn print_usage_json(value: Value, rows: &[UsageSummary], shared: &SharedArgs) -> Result<()> {
+    check_report_pricing(unpriced_models(rows), shared)?;
+    print_json_or_jq(value, shared.jq.as_deref(), shared.no_cost)
+}
+
+/// Check before writing anything to stdout, including the input to jq.
+/// Scripts can opt out of publishing a partial cost without changing the
+/// ordinary report format or treating a recorded zero as a missing rate.
+pub fn check_report_pricing<'a>(
+    models: impl IntoIterator<Item = &'a str>,
+    shared: &SharedArgs,
+) -> Result<()> {
+    if shared.no_cost {
+        return Ok(());
+    }
+    let mut models = models.into_iter().peekable();
+    if models.peek().is_none() {
+        return Ok(());
+    }
+    print_missing_pricing_warnings_for_models(models, shared.offline);
+    if wants_json(shared) && std::env::var("TURBOTOKENS_REQUIRE_PRICING").as_deref() == Ok("1") {
+        return Err(cli_error(
+            "Missing model pricing. No report written because TURBOTOKENS_REQUIRE_PRICING=1.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn print_json_or_jq(mut value: Value, jq: Option<&str>, no_cost: bool) -> Result<()> {
     if no_cost {
         strip_cost_json(&mut value);
@@ -347,7 +376,9 @@ pub fn print_usage_table_with_options(
     }
     table.push(total_row);
     table.print()?;
-    print_missing_pricing_warnings(rows, shared.offline);
+    if !shared.no_cost {
+        print_missing_pricing_warnings(rows, shared.offline);
+    }
     if compact {
         eprintln!("\nRunning in Compact Mode");
         eprintln!("Expand terminal width to see cache metrics and total tokens");
@@ -387,13 +418,17 @@ pub fn print_missing_pricing_warnings(rows: &[UsageSummary], offline: bool) {
 }
 
 fn missing_pricing_warnings(rows: &[UsageSummary], offline: bool) -> Vec<String> {
-    let models = rows
-        .iter()
-        .flat_map(|row| &row.model_breakdowns)
-        .filter(|breakdown| breakdown.missing_pricing)
-        .map(|breakdown| breakdown.model_name.as_str());
+    missing_pricing_warnings_for_models(unpriced_models(rows), offline)
+}
 
-    missing_pricing_warnings_for_models(models, offline)
+fn unpriced_models(rows: &[UsageSummary]) -> impl Iterator<Item = &str> {
+    rows.iter().flat_map(|row| {
+        row.model_breakdowns
+            .iter()
+            .filter(|model| model.missing_pricing)
+            .map(|model| model.model_name.as_str())
+            .chain(row.unpriced_unattributed.then_some("<synthetic>"))
+    })
 }
 
 pub fn print_missing_pricing_warnings_for_models<'a>(
@@ -417,11 +452,11 @@ fn missing_pricing_warnings_for_models<'a>(
             let model = escape_terminal_text(model);
             if offline {
                 format!(
-                    "WARN  Missing embedded pricing for {model}; cost excludes this model. Run without --offline or update turbotokens after pricing is added."
+                    "WARN  Missing embedded pricing for {model}. Cost excludes unpriced usage. Run without --offline or update turbotokens after pricing is added."
                 )
             } else {
                 format!(
-                    "WARN  Missing pricing for {model}; cost excludes this model. Update pricing or run again after LiteLLM has the model."
+                    "WARN  Missing pricing for {model}. Cost excludes unpriced usage. Update pricing or run again after LiteLLM has the model."
                 )
             }
         })
@@ -614,6 +649,7 @@ mod tests {
             credits: None,
             message_count: None,
             models_used: vec!["gpt-5".to_string()],
+            unpriced_unattributed: false,
             model_breakdowns: Vec::new(),
             project: None,
             versions: None,
@@ -710,8 +746,8 @@ mod tests {
         assert_eq!(
             missing_pricing_warnings(&[row], false),
             vec![
-                "WARN  Missing pricing for claude-sonnet-4-20250514; cost excludes this model. Update pricing or run again after LiteLLM has the model.",
-                "WARN  Missing pricing for gpt-5.2-codex; cost excludes this model. Update pricing or run again after LiteLLM has the model.",
+                "WARN  Missing pricing for claude-sonnet-4-20250514. Cost excludes unpriced usage. Update pricing or run again after LiteLLM has the model.",
+                "WARN  Missing pricing for gpt-5.2-codex. Cost excludes unpriced usage. Update pricing or run again after LiteLLM has the model.",
             ]
         );
     }
@@ -724,7 +760,7 @@ mod tests {
         assert_eq!(
             missing_pricing_warnings(&[row], true),
             vec![
-                "WARN  Missing embedded pricing for gpt-5.2-codex; cost excludes this model. Run without --offline or update turbotokens after pricing is added.",
+                "WARN  Missing embedded pricing for gpt-5.2-codex. Cost excludes unpriced usage. Run without --offline or update turbotokens after pricing is added.",
             ]
         );
     }
@@ -835,6 +871,7 @@ mod tests {
                 "gpt-5.2-codex".to_string(),
                 "claude-sonnet-4-20250514".to_string(),
             ],
+            unpriced_unattributed: false,
             model_breakdowns: vec![
                 ModelBreakdown {
                     model_name: "gpt-5.2-codex".to_string(),

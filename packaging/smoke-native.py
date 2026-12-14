@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -79,6 +80,55 @@ def stamp(path):
     metadata = path.stat()
     return {"size": metadata.st_size, "mtime_ns": metadata.st_mtime_ns,
             "ctime_ns": metadata.st_ctime_ns, "inode": metadata.st_ino}
+
+
+def check_offline_pricing(run, source, config):
+    # Standard rates in USD per million on 2026-12-12, in RAW_COUNTS order.
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    # https://developers.openai.com/api/docs/pricing/
+    # Review changes to historical estimates before packaging a new snapshot.
+    counts = (1_000, 200, 100, 100_000)
+    rates = {
+        "claude-opus-5-5": (4, 20, 5, 0.20),
+        "claude-opus-5.5": (4, 20, 5, 0.20),
+        "claude-sonnet-5-5": (2, 10, 2.5, 0.10),
+        "claude-fable-5-2": (8, 40, 10, 0.20),
+        "gpt-6.3-astra": (8, 40, 10, 0.40),
+        "gpt-6.2-astra": (8, 40, 10, 0.40),
+        "gpt-6.2-sol": (2, 10, 2.5, 0.10),
+    }
+    # Feed the same four counters through the Claude reader to exercise the
+    # shared price table independently of provider-specific token conventions.
+    events = []
+    expected = {}
+    for model, prices in rates.items():
+        event = json.loads(record(counts, date="2026-12-12"))
+        del event["costUSD"]
+        event["requestId"] = "req-" + model
+        event["message"].update(id="msg-" + model, model=model)
+        events.append(json.dumps(event))
+        expected[model] = sum(n * price for n, price in zip(counts, prices)) / 1_000_000
+    source.write_text("\n".join(events) + "\n", encoding="utf-8")
+    args = ["claude", "daily", "--offline", "--json", "--timezone", "UTC",
+            "--config", str(config)]
+    outputs = []
+    for cache in ("off", "on", "on"):
+        child = run(args, cache)
+        if child.returncode or b"Missing embedded pricing" in child.stderr:
+            raise AssertionError("offline pricing failed: " + str(process_evidence(child)))
+        outputs.append(child.stdout)
+    if len(set(outputs)) != 1:
+        raise AssertionError("cached pricing differs from uncached pricing")
+    report = json.loads(outputs[0])
+    actual = {item["modelName"]: item["cost"] for item in report["daily"][0]["modelBreakdowns"]}
+    if actual.keys() != expected.keys() or any(
+            not math.isclose(actual[key], cost, abs_tol=1e-12) for key, cost in expected.items()):
+        raise AssertionError("offline cost drift: expected %r, got %r" % (expected, actual))
+    totals = report["totals"]
+    if (totals["totalTokens"] != sum(counts) * len(rates)
+            or not math.isclose(totals["totalCost"], sum(expected.values()), abs_tol=1e-12)):
+        raise AssertionError("incorrect offline pricing totals: %r" % totals)
+    return {"passed": True, "byte_identical": True, "costs": actual, "totals": totals}
 
 
 def live_rewrites(binary, root, env, source, config):
@@ -277,6 +327,7 @@ def smoke(binary, output, root, evidence):
     except (AssertionError, OSError, ValueError) as error:
         evidence["checks"]["live_rewrites"] = {"passed": False, "error": str(error)}
 
+    evidence["checks"]["offline_pricing"] = check_offline_pricing(run, source, config)
     evidence["checks"]["svg_labels"] = svg_labels(run, source, root, config)
 
     stress = Path(__file__).resolve().parents[1] / "rust" / "bench" / "stress-claude.py"
