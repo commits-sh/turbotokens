@@ -120,23 +120,24 @@ export function demoReport(noCost = false) {
 
 function line(report) {
   const fmt = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
+  const tokens = n => fmt(n)+(n===1?" token":" tokens");
   const rate = item => fmt(item.tokensPerMinute) + " tok/min";
   function price(item) {
     if (item.cost == null) return "";
     const missing = uncertainTokens(item);
     const issues = [];
-    if (missing) issues.push(fmt(missing)+(missing===1?" token":" tokens")+" free or unpriced");
+    if (missing) issues.push(tokens(missing)+" free or unpriced");
     if (item.unpricedRows) issues.push(fmt(item.unpricedRows)+" missing charge"+(item.unpricedRows===1?"":"s"));
     const cost = !item.cost && issues.length ? "—" : item.cost > 0 && item.cost < .01 ? "<$0.01" : "~$"+item.cost.toFixed(2);
     return "  "+cost+(issues.length ? "  ("+issues.join(", ")+")" : "");
   }
   const title = report.date + " UTC  " + (report.complete ? "live" : "partial") + "  "
-    + fmt(report.totalTokens) + " tokens  " + rate(report) + price(report);
+    + tokens(report.totalTokens) + "  " + rate(report) + price(report);
   const details = report.sources.map(row =>
     [row.id.padEnd(24),row.status.padEnd(8),fmt(row.totalTokens).padStart(14),rate(row).padStart(19),price(row)].join(" "));
   const extra = report.insights;
   if (extra?.last60s) {
-    details.push(`Last 60s  ${fmt(extra.last60s.totalTokens)} tokens  ${extra.outputTokensPerSecond60s.toFixed(1)} output/s  ·  Last 5m  ${fmt(extra.last300s.totalTokens)} tokens`);
+    details.push(`Last 60s  ${tokens(extra.last60s.totalTokens)}  ${extra.outputTokensPerSecond60s.toFixed(1)} output/s  ·  Last 5m  ${tokens(extra.last300s.totalTokens)}`);
   }
   if (extra?.modelsToday?.length || extra?.unattributedModelTokensToday || extra?.unattributedModelCostToday) {
     details.push("Models today · UTC",...extra.modelsToday.map(m=>m.model+"  "+fmt(m.totalTokens)+price(m)));

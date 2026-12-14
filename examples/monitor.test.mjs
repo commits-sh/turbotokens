@@ -31,6 +31,7 @@ test("a recorded zero, an absent charge and an older reader display different pr
   assert.equal(render(free).warning,"");
   assert.equal(render(old).value,"—");
   assert.match(render(old).warning,/10 tokens/);
+  assert.match(render({...old,zeroCostTokens:1}).warning,/1 token with/);
   assert.equal(render({...free,cost:.02}).value,"$0.02");
   const failed = {totalTokens:0,cost:0,unpricedRows:1};
   assert.equal(render(failed).value,"—");

@@ -242,6 +242,7 @@ footer { flex-wrap:wrap; font-size:13px }
 "use strict";
 const $ = id => document.getElementById(id);
 const number = n => n == null ? "—" : Math.round(n).toLocaleString("en-US");
+const tokenCount = n => number(n)+(n===1?" token":" tokens");
 // Old readers know only zeroCostTokens. Only a receipt confirms a zero charge.
 const uncertainTokens = item => (item.zeroCostTokens ?? 0) - (item.zeroChargeTokens ?? 0);
 const incomplete = item => !!(uncertainTokens(item) || item.unpricedRows);
@@ -252,7 +253,7 @@ function costNotice(item,scoped = false) {
   const missing = uncertainTokens(item);
   const parts = [];
   if (item.unpricedRows) parts.push(missingCharges(item.unpricedRows));
-  if (missing) parts.push(number(missing)+(missing===1?" token":" tokens")+" with unconfirmed prices");
+  if (missing) parts.push(tokenCount(missing)+" with unconfirmed prices");
   return parts.length ? "* "+(scoped?"All sources · ":"")+parts.join(" · ")+". Estimates may be low." : "";
 }
 const clock = ms => new Date(ms).toISOString().slice(11,19);
@@ -408,11 +409,11 @@ function chooseMinute(index) {
   const details = selected(current.report).insights;
   if (!details?.last300s || disconnected) return;
   const i = bucket ?? 4, value = details.tokensByMinute[i];
-  const description = (i===4 ? "Last 60s" : (4-i)+"–"+(5-i)+"m ago")+" · "+number(value)+" tokens";
+  const description = (i===4 ? "Last 60s" : (4-i)+"–"+(5-i)+"m ago")+" · "+tokenCount(value);
   minutes.setAttribute("aria-valuenow",i+1);
   minutes.setAttribute("aria-valuetext",description);
   for (let j=0;j<5;j++) minutes.children[j].classList.toggle("current",bucket===j);
-  $("minute-total").textContent = bucket == null ? number(details.last300s.totalTokens)+" tokens" : description;
+  $("minute-total").textContent = bucket == null ? tokenCount(details.last300s.totalTokens) : description;
 }
 function minuteUnder(e) {
   const bounds = minutes.getBoundingClientRect();
@@ -498,7 +499,7 @@ function drawModels(row,demo) {
   $("more").textContent = expanded ? "Show fewer" : "Show all "+number(data.length)+" models";
   $("more").setAttribute("aria-expanded",String(expanded));
   const unassigned = [];
-  if (info?.unattributedModelTokensToday) unassigned.push(number(info.unattributedModelTokensToday)+" tokens");
+  if (info?.unattributedModelTokensToday) unassigned.push(tokenCount(info.unattributedModelTokensToday));
   if (info?.unattributedModelCostToday) unassigned.push(usd({cost:info.unattributedModelCostToday}));
   $("unassigned").hidden = !unassigned.length;
   $("unassigned").textContent = unassigned.join(" · ")+" without a model";
