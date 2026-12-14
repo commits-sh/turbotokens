@@ -47,9 +47,19 @@ async function collect(name, {since, until, noCost}, signal) {
     : ["ssh", ["-n","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10",
         name, "turbotokens", ...args]];
   try {
-    const {stdout} = await run(...command, {signal, timeout:60_000, maxBuffer:LIMIT, windowsHide:true});
+    const {stdout,stderr} = await run(...command, {signal, timeout:60_000, maxBuffer:LIMIT, windowsHide:true});
     const report = JSON.parse(stdout);
-    return {name:name+".json", report, size:Buffer.byteLength(stdout)};
+    // Daily JSON predates coverage flags. Keep only the affected source,
+    // never diagnostic text. A price-table warning has no agent scope.
+    const partial = new Set();
+    if (!noCost) for (const line of stderr.split("\n")) {
+      if (line.startsWith("Partial cost for ")) {
+        partial.add(/^Partial cost for (openrouter|grokbot)\./i.exec(line)?.[1].toLowerCase() ?? "*");
+      } else if (/^WARN  Missing (?:embedded )?pricing for /.test(line)) {
+        partial.add("*");
+      }
+    }
+    return {name:name+".json", report, partial, size:Buffer.byteLength(stdout)};
   } catch (error) {
     // Child stderr and malformed output can include paths or private records.
     const reason = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "Report exceeds 32 MiB."
@@ -125,9 +135,18 @@ export async function render(files, {since, until, noCost}) {
     histories.add(signature);
   }
   const rows = chart.combine(files);
+  const warnings = new Map(files.map(file => [file.name.replace(/\.json$/i,""), file.partial]));
+  for (const row of rows) {
+    if (noCost) {
+      row.cost = null;
+      delete row.partial;
+      delete row.recordedZero;
+    } else {
+      const partial = warnings.get(row.device);
+      if (partial?.has("*") || partial?.has(row.agent.toLowerCase())) row.partial = true;
+    }
+  }
   chart.summarize(rows);
-  // Normalized rows omit paths, project names and any other source metadata.
-  if (noCost) for (const row of rows) row.cost = null;
   const data = JSON.stringify({rows, since, until, timezone:"UTC"})
     .replaceAll("<","\\u003c").replaceAll(">","\\u003e").replaceAll("&","\\u0026");
   return template.replace(boot,"load(report.rows,false,report)")

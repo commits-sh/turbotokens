@@ -29,11 +29,17 @@ use super::{
 pub(super) fn load_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AllLoadResult> {
     let pricing = load_pricing(shared);
     let load_kind = load_kind_for_report(kind);
-    let loaded = load_base_rows(load_kind, shared, &pricing)?;
+    let loaded = load_base_rows(load_kind, shared, &pricing, false)?;
     Ok(AllLoadResult {
         rows: finish_rows(kind, loaded.rows, shared),
         detected_agents: loaded.detected_agents,
     })
+}
+
+pub(super) fn load_dashboard_rows(shared: &SharedArgs) -> Result<Vec<AllRow>> {
+    let kind = AgentReportKind::Daily;
+    let loaded = load_base_rows(kind, shared, &load_pricing(shared), !shared.no_cost)?;
+    Ok(finish_rows(kind, loaded.rows, shared))
 }
 
 pub(super) fn load_sections(
@@ -42,10 +48,10 @@ pub(super) fn load_sections(
 ) -> Result<AllSectionsLoadResult> {
     let pricing = load_pricing(shared);
     let daily_base = needs_daily_family(kinds)
-        .then(|| load_base_rows(AgentReportKind::Daily, shared, &pricing))
+        .then(|| load_base_rows(AgentReportKind::Daily, shared, &pricing, false))
         .transpose()?;
     let session_base = needs_session(kinds)
-        .then(|| load_base_rows(AgentReportKind::Session, shared, &pricing))
+        .then(|| load_base_rows(AgentReportKind::Session, shared, &pricing, false))
         .transpose()?;
 
     let daily_detected_agents = daily_base
@@ -101,6 +107,7 @@ fn load_base_rows(
     load_kind: AgentReportKind,
     shared: &SharedArgs,
     pricing: &PricingMap,
+    mark_charge_gaps: bool,
 ) -> Result<AllLoadResult> {
     let mut progress = crate::progress::UsageLoadProgress::new(
         crate::log_level() != Some(0)
@@ -112,6 +119,19 @@ fn load_base_rows(
     let loader_shared = SharedArgs {
         json: true,
         ..shared.clone()
+    };
+    // Only the dashboard needs this flag on each model. Ordinary reports
+    // use check_charges, since a missing receipt cannot be priced from a rate.
+    let recorded_entries = |load: fn(&SharedArgs, &PricingMap) -> Result<Vec<LoadedEntry>>| {
+        let mut entries = load(&loader_shared, pricing)?;
+        if mark_charge_gaps {
+            for entry in &mut entries {
+                if entry.data.cost_usd.is_none() {
+                    entry.missing_pricing_model = entry.model.clone();
+                }
+            }
+        }
+        Ok(entries)
     };
     let mut specs = vec![
         AgentLoadSpec {
@@ -374,12 +394,11 @@ fn load_base_rows(
             agent: BUILT_IN_AGENT_NAMES[19],
             progress_agent: crate::progress::UsageLoadAgent("OpenRouter"),
             load: Box::new(|| {
-                load_priced_summary_agent_rows(
+                load_summary_agent_rows(
                     "openrouter",
                     load_kind,
                     &loader_shared,
-                    pricing,
-                    openrouter::load_entries,
+                    || recorded_entries(openrouter::load_entries),
                     openrouter::summarize_entries,
                 )
             }),
@@ -389,12 +408,11 @@ fn load_base_rows(
             agent: BUILT_IN_AGENT_NAMES[20],
             progress_agent: crate::progress::UsageLoadAgent("Grok Bot"),
             load: Box::new(|| {
-                load_priced_summary_agent_rows(
+                load_summary_agent_rows(
                     "grokbot",
                     load_kind,
                     &loader_shared,
-                    pricing,
-                    grokbot::load_entries,
+                    || recorded_entries(grokbot::load_entries),
                     grokbot::summarize_entries,
                 )
             }),
@@ -596,7 +614,7 @@ fn load_summary_agent_rows(
     let mut entries = load_entries()?;
     let detected = !entries.is_empty();
     filter_loaded_entries_by_date(&mut entries, shared);
-    if matches!(agent, "openrouter" | "grokbot") {
+    if super::uses_recorded_charges(agent) {
         turbotokens_adapter_common::recorded::check_charges(agent, &entries, shared)?;
     }
     let summaries = summarize_entries(&entries, kind)?;

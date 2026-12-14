@@ -76,7 +76,9 @@ fn dashboard_only_embeds_aggregates_and_never_overwrites_files() {
     let day = &report["daily"][0];
     assert_eq!(day["period"], "2026-02-02");
     assert_eq!(day["agents"][0]["totalTokens"], 42);
-    assert_eq!(day["agents"][0]["modelBreakdowns"][0]["modelName"], model);
+    let item = &day["agents"][0]["modelBreakdowns"][0];
+    assert_eq!(item["modelName"], model);
+    assert!(item.get("missingPricing").is_none());
     assert!(day["agents"][0]["totalCost"].as_f64().unwrap() > 0.0);
     #[cfg(unix)]
     {
@@ -104,4 +106,101 @@ fn dashboard_only_embeds_aggregates_and_never_overwrites_files() {
     let sample = String::from_utf8(demo.stdout).unwrap();
     assert_eq!(sample, include_str!("../../../../examples/dashboard.html"));
     assert!(data(&sample).is_null());
+}
+
+#[test]
+fn dashboard_tracks_recorded_charge_gaps_per_day_agent_and_model() {
+    fn find<'a>(rows: &'a Value, key: &str, name: &str) -> &'a Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[key] == name)
+            .unwrap()
+    }
+    let receipt = |id: char, day: &str, model: &str, cost: Option<f64>| {
+        json!({
+            "schema": "commits.openrouter.v1", "source": "codie",
+            "timestamp": format!("{day}T12:00:00Z"), "generation": id.to_string().repeat(64),
+            "model": model, "requestedModel": model, "costUsd": cost,
+            "inputTokens": 2, "cacheReadTokens": 0, "cacheCreationTokens": 0,
+            "outputTokens": 1, "reasoningTokens": 0, "totalTokens": 3,
+            "latencyMs": 300, "finish": "stop"
+        })
+        .to_string()
+    };
+    let first = "2026-01-01";
+    let second = "2026-01-02";
+    let fixture = fs_fixture!({
+        "config.json": "{}",
+        "private-receipts/2026-01-01.jsonl": [
+            receipt('a', first, "openai/gpt-4o", Some(0.125)),
+            receipt('b', first, "openai/gpt-4o", None),
+            receipt('c', first, "sample/free", Some(0.0)),
+            receipt('d', second, "openai/gpt-4o", Some(0.0)),
+            receipt('e', second, "sample/paid", Some(0.25)),
+        ].join("\n") + "\n",
+        "private-export.csv": concat!(
+            "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n",
+            "2026-01-01,bot.chat,2,2,0,1,3,$0.00\n",
+            "2026-01-02,bot.chat,2,2,0,1,3,Included\n",
+            "2026-01-02,bot.chat,2,2,0,1,3,$0.25\n",
+            "2026-01-02,bot.other,2,2,0,1,3,Unknown\n"
+        ),
+    });
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+            .current_dir(fixture.root())
+            .env_clear()
+            .env("HOME", fixture.root())
+            .env("USERPROFILE", fixture.root())
+            .env("OPENROUTER_USAGE_DIR", fixture.path("private-receipts"))
+            .env("GROK_BOT_USAGE_CSV", fixture.path("private-export.csv"))
+            .env(
+                "TURBOTOKENS_MODEL_ALIASES",
+                "openai/gpt-4o=shared,bot.chat=shared",
+            )
+            .args(args)
+            .args(["--timezone", "UTC", "--config", "config.json"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{stderr}");
+        assert!(!stderr.contains("Missing embedded pricing"), "{stderr}");
+        assert_eq!(
+            stderr.contains("Partial cost"),
+            !args.contains(&"--no-cost")
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let report = data(&run(&["dashboard", "--out", "-"]));
+    assert!(!report.to_string().contains("private-"));
+    assert!(!report.to_string().contains(&"a".repeat(64)));
+    assert_eq!(report["daily"].as_array().unwrap().len(), 2);
+    for (day, agent, model, cost, missing) in [
+        (first, "openrouter", "shared", 0.125, true),
+        (first, "openrouter", "sample/free", 0.0, false),
+        (first, "grokbot", "shared", 0.0, false),
+        (second, "openrouter", "shared", 0.0, false),
+        (second, "openrouter", "sample/paid", 0.25, false),
+        (second, "grokbot", "shared", 0.25, true),
+        (second, "grokbot", "bot.other", 0.0, true),
+    ] {
+        let row = find(&report["daily"], "period", day);
+        let group = find(&row["agents"], "agent", agent);
+        let item = find(&group["modelBreakdowns"], "modelName", model);
+        assert_eq!(item["cost"], cost);
+        assert_eq!(item["missingPricing"], missing, "{day} {agent} {model}");
+    }
+    let tokens = data(&run(&["dashboard", "--out", "-", "--no-cost"]));
+    let text = tokens.to_string();
+    assert!(
+        !text.contains("missingPricing")
+            && !text.contains("totalCost")
+            && !text.contains("\"cost\"")
+    );
+    let json = run(&["daily", "--offline", "--json", "--by-agent"]);
+    assert!(!json.contains("missingPricing"));
+    let daily: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(daily["totals"]["totalCost"], 0.625);
+    assert_eq!(daily["totals"]["totalTokens"], 27);
 }
