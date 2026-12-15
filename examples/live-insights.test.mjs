@@ -231,12 +231,45 @@ test("a model or minute cannot claim more billing coverage than its parent", ()=
     r=>r.zeroChargeTokens=11, r=>r.unpricedRows=-1, r=>r.unpricedRows=1.5,
     r=>r.insights.last60s.unpricedRows=1,
     r=>Object.assign(r.insights.modelsToday[0],{zeroChargeTokens:9,zeroCostTokens:9}),
-    r=>r.insights.modelsToday[0].zeroCostTokens=10,
+    r=>delete r.insights.modelsToday[0].zeroChargeTokens,
+    r=>r.insights.modelsToday[0].zeroCostTokens--,
   ]) {
     const row = {...structuredClone(fixture[0].sample),zeroCostTokens:10,zeroChargeTokens:5};
+    Object.assign(row.insights.modelsToday[0],{zeroCostTokens:10,zeroChargeTokens:5});
     change(row);
     assert.throws(()=>accept(source,row,options),/inconsistent|Invalid totals/);
     assert.deepEqual(source.last,before);
+  }
+});
+
+test("unattributed models and earlier minutes must have room for the remaining zero-cost tokens", ()=>{
+  const [source] = parseSources(["openrouter"]);
+  const counts = (n,zeroCostTokens,zeroChargeTokens,unpricedRows)=>({
+    inputTokens:n,outputTokens:0,cacheCreationTokens:0,cacheReadTokens:0,totalTokens:n,
+    cost:1,zeroCostTokens,zeroChargeTokens,unpricedRows,
+  });
+  // Ten tokens incurred a charge. The other tokens can be free or unpriced.
+  const sample = {
+    type:"totals",agent:"openrouter",date:fixture[0].sample.date,observedAt:fixture[0].sample.observedAt,
+    tokensPerMinute:0,...counts(30,20,8,4),
+    insights:{
+      modelsToday:[{model:"demo/model",...counts(24,14,6,3)}],unattributedModelTokensToday:6,
+      last60s:counts(13,3,2,1),last300s:counts(20,10,4,2),
+      tokensByMinute:[0,0,0,7,13],lastActivityInWindowAt:new Date(now-1000).toISOString(),
+    },
+  };
+  for (const model of ["demo/model","/private/model"]) {
+    sample.insights.modelsToday[0].model = model;
+    assert.ok(accept(source,sample,options));
+    const before = structuredClone(source.last);
+    assert.equal(snapshot([source],now,options).insights.unattributedModelTokensToday,
+      model.startsWith("/") ? 30 : 6);
+    for (const part of [info=>info.modelsToday[0],info=>info.last60s]) {
+      const bad = structuredClone(sample);
+      part(bad.insights).zeroCostTokens--;
+      assert.throws(()=>accept(source,bad,options),/inconsistent/);
+      assert.deepEqual(source.last,before);
+    }
   }
 });
 

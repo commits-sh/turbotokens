@@ -31,7 +31,7 @@ mod tests {
     use super::*;
     use turbotokens_core::{PricingMap, cli::SharedArgs};
     use turbotokens_test_support::{EnvVarsGuard, fs_fixture};
-    fn receipt(id: char, cost: Option<f64>) -> serde_json::Value {
+    pub(super) fn receipt(id: char, cost: Option<f64>) -> serde_json::Value {
         json!({"schema":"commits.openrouter.v1","source":"codie","timestamp":"2026-12-12T00:15:00.000Z",
                "generation":id.to_string().repeat(64),"model":"lab/model","requestedModel":"lab/model",
                "inputTokens":50,"cacheReadTokens":40,"cacheCreationTokens":10,"outputTokens":30,
