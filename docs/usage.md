@@ -9,7 +9,7 @@ Moving an existing app or script? See [migrating from ccusage](migrating-from-cc
 | Command | Grouping or purpose |
 | --- | --- |
 | `daily` | Calendar day |
-| [`models`](#find-a-model) | Local model ranking and per-agent usage in a source build |
+| [`models`](#find-a-model) | Local model ranking and per-agent usage (v1.4.1+) |
 | `weekly` | Calendar week |
 | `monthly` | Calendar month |
 | `session` | Agent session |
@@ -90,13 +90,15 @@ monthly JSON commands only.
 
 ## Find a model
 
-**Source build only.** The published v1.4.0 CLI does not have this command. [Build this checkout](../CONTRIBUTING.md#get-a-working-build) and run the binary from the `rust` directory.
+With [Turbo Tokens v1.4.1 or later](installation.md), search across agents for a model ID or part of its name.
 
 ```sh
-./target/release/turbotokens models --match astra --last 30 --timezone UTC --offline
+turbotokens models --match astra --last 30 --timezone UTC --offline
 ```
 
-Search ignores case and keeps each model’s **rank across the whole period**. If two matches rank 129 and 130, you’ll see both. The local report has no 128-row cutoff. A Commits upload can include up to 128 model rows per device, and its dates, filters and ranking can differ. A local rank alone cannot tell you what reached your profile.
+Search ignores case and keeps each model’s **rank across the whole period**. If two matches rank 129 and 130, you’ll see both. The local report has no row limit.
+
+**Comparing with Commits?** Older collectors truncate uploads to 128 model rows. Newer uploads depend on the row limits set by the collector and server, plus the maximum request size. Dates, filters and rankings can also differ.
 
 | Question | Options |
 | --- | --- |
@@ -111,7 +113,7 @@ Search ignores case and keeps each model’s **rank across the whole period**. I
 ### Read the JSON
 
 ```sh
-./target/release/turbotokens models --sort output --last 7 --offline --json
+turbotokens models --sort output --last 7 --offline --json
 ```
 
 | Field | Meaning |
@@ -254,11 +256,13 @@ Codex exec records and Antigravity turns dated only by file modification
 time count toward their report day and stay out of the activity windows.
 The windows use source timestamps, including recent history available at
 startup. A reader restart can show 120 recent tokens and a top-level
-`tokensPerMinute` of zero. The latter measures arrivals since startup. Source
-builds exclude newly discovered events older than 90 seconds and future
-timestamps from that arrival rate. They still count toward their dated
-totals. The 60- and 300-second windows cross midnight, while today's
+`tokensPerMinute` of zero. This rate measures arrivals since startup.
+Since v1.4.0 it excludes newly discovered events older than 90 seconds and events
+with future timestamps. Both still count toward their dated totals.
+The 60- and 300-second windows cross midnight, while today's
 breakdown resets in the chosen time zone. Replace each snapshot in full.
+
+The [v1.4.1 live viewer](../examples/README.md#compare-machines-and-models) updates the active count as soon as the last recorded activity falls outside the 90-second window. A heartbeat alone keeps the reader connected without extending its activity.
 
 ### Check when usage happened
 

@@ -80,7 +80,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.0](CHANGELOG.md) adds live model comparisons, Codie receipts and checks for missing prices.
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.1](CHANGELOG.md), released on December 15, 2026 (UTC), adds the [`models` report](docs/usage.md#find-a-model) for ranking models across agents.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
@@ -89,7 +89,7 @@ brew install commits-sh/tap/turbotokens
 | Question | Command |
 | --- | --- |
 | What did all my agents use in the last seven days? | `turbotokens daily --last 7 --offline` |
-| Where does a model rank across agents? | [Source build](docs/usage.md#find-a-model) · `turbotokens models --match astra --last 30 --offline` |
+| Where does a model rank across agents? | `turbotokens models --match astra --last 30 --offline` |
 | Which Claude model or project drove the cost? | `turbotokens claude daily --breakdown` or `--instances` |
 | Which Codex session used the most? | `turbotokens codex session` |
 | How did usage change by month? | `turbotokens monthly` |
@@ -178,7 +178,9 @@ Watch today's counters, recent token rate and active sessions update as the agen
 node examples/live.mjs --web claude codex
 ```
 
-Add `buildbox:codex` for a trusted SSH host with a separate history. Use **Retry** if it drops offline. For the model and recent usage panels, [add `--insights` with v1.4.0 or later on each host](examples/README.md#compare-machines-and-models). You can also [compare saved daily reports](#explore-your-usage).
+Add `buildbox:codex` for a trusted SSH host with a separate history. Use **Retry** if it drops offline. You can also [compare saved daily reports](#explore-your-usage).
+
+For model costs and recent activity, [add `--insights` with v1.4.0 or later on each host](examples/README.md#compare-machines-and-models). The v1.4.1 live viewer stops counting a reader as active after 90 seconds without recorded usage, even between heartbeats.
 
 ## Build with Turbo Tokens
 
