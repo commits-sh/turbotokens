@@ -18,6 +18,21 @@ Both tools read existing agent logs. You can keep ccusage installed and switch
 back without converting those logs. For deployed integrations, pin a tested
 release and verify its archive checksum. See the [installation details](installation.md).
 
+## From a status line to a stream
+
+The [ccusage status line](https://ccusage.com/guide/statusline) shows usage in Claude Code or Codex. For another app, run a persistent reader and consume newline-delimited JSON as agent logs change.
+
+```sh
+turbotokens stream --agent claude --totals --timezone UTC --no-cost --offline
+```
+
+- Store the opening row as the baseline. Replace the current value by device, agent and date on each new row.
+- Repeated values on a heartbeat mean the reader is running. After 90 seconds without a reading, mark it stale.
+- Treat a downward correction as a revised total. Reconcile gaps with a daily report over the same UTC dates.
+- Use [the event feed](usage.md#stream-token-events) for individual records. It can replay history on startup. Keep that history separate from the opening snapshot.
+
+[Machine-readable fields](../examples/README.md#read-the-live-feed) · [Multi-device reader](../examples/live.mjs)
+
 ## Choose the same source
 
 Unqualified `turbotokens daily` combines detected agents. Use an explicit source

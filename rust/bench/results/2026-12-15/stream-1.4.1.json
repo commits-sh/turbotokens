@@ -1,0 +1,6381 @@
+{
+  "schema_version": 1,
+  "started_at": "2026-12-15T23:18:40.849Z",
+  "platform": "macOS-26.6-x86_64-i386-64bit",
+  "machine": "x86_64",
+  "harness_sha256": "7e707a0539aa08552ba7eb6b36a18f17a6604dca7c9519d27d5f7b7ec4c6f66a",
+  "interval_ms": 100,
+  "settle_ms": 500,
+  "agent_scope": "all",
+  "samples_requested": 50,
+  "commits": null,
+  "binary_sha256": "9bed0f9754b39e3f691702a82e9ae6fc8a36cfaa9266f24f62fb1c9e82539c3d",
+  "binary_version": "turbotokens 1.4.1",
+  "scenarios": [
+    {
+      "scenario": "claude-append",
+      "agent": "claude",
+      "steps": [
+        {
+          "name": "first-response",
+          "operation": "append",
+          "expected_history": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "cost": 0.000598,
+              "inputTokens": 10,
+              "model": "claude-opus-5-5",
+              "outputTokens": 20,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:41.256Z",
+              "totalTokens": 100,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.000598,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 20
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 20,
+                "totalCost": 0.000598,
+                "totalTokens": 100
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 20,
+              "totalCost": 0.000598,
+              "totalTokens": 100
+            }
+          },
+          "report_ms": 15.898750000000073,
+          "report_matches": true
+        },
+        {
+          "name": "duplicate-content-block",
+          "operation": "append",
+          "expected_history": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "events": [],
+          "expected_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.000598,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 20
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 20,
+                "totalCost": 0.000598,
+                "totalTokens": 100
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 20,
+              "totalCost": 0.000598,
+              "totalTokens": 100
+            }
+          },
+          "report_ms": 14.402209,
+          "report_matches": true
+        },
+        {
+          "name": "partial-line",
+          "operation": "append",
+          "expected_history": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "events": [],
+          "expected_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.000598,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 20
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 20,
+                "totalCost": 0.000598,
+                "totalTokens": 100
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 20,
+              "totalCost": 0.000598,
+              "totalTokens": 100
+            }
+          },
+          "report_ms": 14.083124999999974,
+          "report_matches": true
+        },
+        {
+          "name": "complete-partial-line",
+          "operation": "append",
+          "expected_history": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 11,
+              "cacheReadTokens": 13,
+              "cost": 0.00020960000000000003,
+              "inputTokens": 3,
+              "model": "claude-opus-5-5",
+              "outputTokens": 7,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:41.256Z",
+              "totalTokens": 34,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "stream_since_start": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 41,
+                "cacheReadTokens": 53,
+                "date": "2026-12-15",
+                "inputTokens": 13,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 41,
+                    "cacheReadTokens": 53,
+                    "cost": 0.0008076,
+                    "inputTokens": 13,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 27
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 27,
+                "totalCost": 0.0008076,
+                "totalTokens": 134
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 41,
+              "cacheReadTokens": 53,
+              "inputTokens": 13,
+              "outputTokens": 27,
+              "totalCost": 0.0008076,
+              "totalTokens": 134
+            }
+          },
+          "report_ms": 14.85262499999962,
+          "report_matches": true
+        },
+        {
+          "name": "malformed-line",
+          "operation": "append",
+          "expected_history": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "events": [],
+          "expected_since_start": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "stream_since_start": [
+            13,
+            27,
+            41,
+            53
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 41,
+                "cacheReadTokens": 53,
+                "date": "2026-12-15",
+                "inputTokens": 13,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 41,
+                    "cacheReadTokens": 53,
+                    "cost": 0.0008076,
+                    "inputTokens": 13,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 27
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 27,
+                "totalCost": 0.0008076,
+                "totalTokens": 134
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 41,
+              "cacheReadTokens": 53,
+              "inputTokens": 13,
+              "outputTokens": 27,
+              "totalCost": 0.0008076,
+              "totalTokens": 134
+            }
+          },
+          "report_ms": 14.612999999999765,
+          "report_matches": true
+        },
+        {
+          "name": "copied-parent-plus-subagent",
+          "operation": "append",
+          "expected_history": [
+            15,
+            32,
+            48,
+            62
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 7,
+              "cacheReadTokens": 9,
+              "cost": 0.0001448,
+              "inputTokens": 2,
+              "model": "claude-opus-5-5",
+              "outputTokens": 5,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:41.256Z",
+              "totalTokens": 23,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            15,
+            32,
+            48,
+            62
+          ],
+          "stream_since_start": [
+            15,
+            32,
+            48,
+            62
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 48,
+                "cacheReadTokens": 62,
+                "date": "2026-12-15",
+                "inputTokens": 15,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 48,
+                    "cacheReadTokens": 62,
+                    "cost": 0.0009524,
+                    "inputTokens": 15,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 32
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 32,
+                "totalCost": 0.0009524,
+                "totalTokens": 157
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 48,
+              "cacheReadTokens": 62,
+              "inputTokens": 15,
+              "outputTokens": 32,
+              "totalCost": 0.0009524,
+              "totalTokens": 157
+            }
+          },
+          "report_ms": 18.757208000000247,
+          "report_matches": true
+        },
+        {
+          "name": "restart",
+          "operation": "restart",
+          "expected_history": [
+            15,
+            32,
+            48,
+            62
+          ],
+          "restart_snapshot": {
+            "agent": "claude",
+            "cacheCreationTokens": 48,
+            "cacheReadTokens": 62,
+            "cost": 0.0009524,
+            "date": "2026-12-15",
+            "files": 2,
+            "inputTokens": 15,
+            "outputTokens": 32,
+            "totalTokens": 157,
+            "type": "snapshot"
+          },
+          "restart_snapshot_matches": true,
+          "startup_replayed_events": 3,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 48,
+                "cacheReadTokens": 62,
+                "date": "2026-12-15",
+                "inputTokens": 15,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 48,
+                    "cacheReadTokens": 62,
+                    "cost": 0.0009524,
+                    "inputTokens": 15,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 32
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 32,
+                "totalCost": 0.0009524,
+                "totalTokens": 157
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 48,
+              "cacheReadTokens": 62,
+              "inputTokens": 15,
+              "outputTokens": 32,
+              "totalCost": 0.0009524,
+              "totalTokens": 157
+            }
+          },
+          "report_ms": 22.060957999999964,
+          "report_matches": true
+        },
+        {
+          "name": "post-restart-response",
+          "operation": "append",
+          "expected_history": [
+            18,
+            39,
+            59,
+            75
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 11,
+              "cacheReadTokens": 13,
+              "cost": 0.00020960000000000003,
+              "inputTokens": 3,
+              "model": "claude-opus-5-5",
+              "outputTokens": 7,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:41.256Z",
+              "totalTokens": 34,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            3,
+            7,
+            11,
+            13
+          ],
+          "stream_since_start": [
+            3,
+            7,
+            11,
+            13
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 59,
+                "cacheReadTokens": 75,
+                "date": "2026-12-15",
+                "inputTokens": 18,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 59,
+                    "cacheReadTokens": 75,
+                    "cost": 0.001162,
+                    "inputTokens": 18,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 39
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 39,
+                "totalCost": 0.001162,
+                "totalTokens": 191
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 59,
+              "cacheReadTokens": 75,
+              "inputTokens": 18,
+              "outputTokens": 39,
+              "totalCost": 0.001162,
+              "totalTokens": 191
+            }
+          },
+          "report_ms": 25.227540999999576,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 8,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:41.256Z",
+      "startup": {
+        "snapshot": {
+          "agent": "claude",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 0,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "claude-response-growth",
+      "agent": "claude",
+      "steps": [
+        {
+          "name": "first-content-block",
+          "operation": "append",
+          "expected_history": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "cost": 0.000598,
+              "inputTokens": 10,
+              "model": "claude-opus-5-5",
+              "outputTokens": 20,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:45.986Z",
+              "totalTokens": 100,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            20,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.000598,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 20
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 20,
+                "totalCost": 0.000598,
+                "totalTokens": 100
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 20,
+              "totalCost": 0.000598,
+              "totalTokens": 100
+            }
+          },
+          "report_ms": 67.00466699999996,
+          "report_matches": true
+        },
+        {
+          "name": "final-content-block",
+          "operation": "append",
+          "expected_history": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 0,
+              "cost": 0.0020000000000000005,
+              "inputTokens": 0,
+              "model": "claude-opus-5-5",
+              "outputTokens": 100,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:45.986Z",
+              "totalTokens": 100,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.0025980000000000005,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 120
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 120,
+                "totalCost": 0.0025980000000000005,
+                "totalTokens": 200
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 120,
+              "totalCost": 0.0025980000000000005,
+              "totalTokens": 200
+            }
+          },
+          "report_ms": 28.33683400000009,
+          "report_matches": true
+        },
+        {
+          "name": "duplicate-final-block",
+          "operation": "append",
+          "expected_history": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "events": [],
+          "expected_since_start": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "stream_since_start": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.0025980000000000005,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 120
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 120,
+                "totalCost": 0.0025980000000000005,
+                "totalTokens": 200
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 120,
+              "totalCost": 0.0025980000000000005,
+              "totalTokens": 200
+            }
+          },
+          "report_ms": 24.161458000000025,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 3,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:45.986Z",
+      "startup": {
+        "snapshot": {
+          "agent": "claude",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 0,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "claude-startup-growth",
+      "agent": "claude",
+      "steps": [
+        {
+          "name": "response-straddles-startup",
+          "operation": "append",
+          "expected_history": [
+            10,
+            120,
+            30,
+            40
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 0,
+              "cost": 0.0020000000000000005,
+              "inputTokens": 0,
+              "model": "claude-opus-5-5",
+              "outputTokens": 100,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:48.147Z",
+              "totalTokens": 100,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            0,
+            100,
+            0,
+            0
+          ],
+          "stream_since_start": [
+            0,
+            100,
+            0,
+            0
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 40,
+                    "cost": 0.0025980000000000005,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 120
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 120,
+                "totalCost": 0.0025980000000000005,
+                "totalTokens": 200
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "inputTokens": 10,
+              "outputTokens": 120,
+              "totalCost": 0.0025980000000000005,
+              "totalTokens": 200
+            }
+          },
+          "report_ms": 50.3342920000005,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 1,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:48.147Z",
+      "startup": {
+        "snapshot": {
+          "agent": "claude",
+          "cacheCreationTokens": 30,
+          "cacheReadTokens": 40,
+          "cost": 0.000598,
+          "date": "2026-12-15",
+          "files": 1,
+          "inputTokens": 10,
+          "outputTokens": 20,
+          "totalTokens": 100,
+          "type": "snapshot"
+        },
+        "replayed": [
+          {
+            "receivedAt": 7.411849333,
+            "value": {
+              "agent": "claude",
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 40,
+              "cost": 0.000598,
+              "inputTokens": 10,
+              "model": "claude-opus-5-5",
+              "outputTokens": 20,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:18:48.147Z",
+              "totalTokens": 100,
+              "type": "usage"
+            }
+          }
+        ],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "codex-cumulative",
+      "agent": "codex",
+      "steps": [
+        {
+          "name": "first-counter",
+          "operation": "append",
+          "expected_history": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "cost": 0.0012959999999999998,
+              "inputTokens": 60,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 20,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:49.232Z",
+              "totalTokens": 120,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 40,
+                "costUSD": 0.0012959999999999998,
+                "date": "2026-12-15",
+                "inputTokens": 60,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 40,
+                    "inputTokens": 60,
+                    "isFallback": false,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 120
+                  }
+                },
+                "outputTokens": 20,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 120
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "costUSD": 0.0012959999999999998,
+              "inputTokens": 60,
+              "outputTokens": 20,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 120
+            }
+          },
+          "report_ms": 44.0024999999995,
+          "report_matches": true
+        },
+        {
+          "name": "repeated-counter",
+          "operation": "append",
+          "expected_history": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "events": [],
+          "expected_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 40,
+                "costUSD": 0.0012959999999999998,
+                "date": "2026-12-15",
+                "inputTokens": 60,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 40,
+                    "inputTokens": 60,
+                    "isFallback": false,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 120
+                  }
+                },
+                "outputTokens": 20,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 120
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "costUSD": 0.0012959999999999998,
+              "inputTokens": 60,
+              "outputTokens": 20,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 120
+            }
+          },
+          "report_ms": 20.236625000000785,
+          "report_matches": true
+        },
+        {
+          "name": "growing-counter",
+          "operation": "append",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 20,
+              "cost": 0.001248,
+              "inputTokens": 80,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 15,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:49.232Z",
+              "totalTokens": 115,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 80.04441699999987,
+          "report_matches": true
+        },
+        {
+          "name": "reset-with-last-usage",
+          "operation": "append",
+          "expected_history": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "cost": 0.00036399999999999996,
+              "inputTokens": 20,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 5,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:49.232Z",
+              "totalTokens": 35,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 70,
+                "costUSD": 0.002908,
+                "date": "2026-12-15",
+                "inputTokens": 160,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 70,
+                    "inputTokens": 160,
+                    "isFallback": false,
+                    "outputTokens": 40,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 270
+                  }
+                },
+                "outputTokens": 40,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 270
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 70,
+              "costUSD": 0.002908,
+              "inputTokens": 160,
+              "outputTokens": 40,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 270
+            }
+          },
+          "report_ms": 75.1356249999997,
+          "report_matches": true
+        },
+        {
+          "name": "partial-counter",
+          "operation": "append",
+          "expected_history": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "events": [],
+          "expected_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 70,
+                "costUSD": 0.002908,
+                "date": "2026-12-15",
+                "inputTokens": 160,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 70,
+                    "inputTokens": 160,
+                    "isFallback": false,
+                    "outputTokens": 40,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 270
+                  }
+                },
+                "outputTokens": 40,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 270
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 70,
+              "costUSD": 0.002908,
+              "inputTokens": 160,
+              "outputTokens": 40,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 270
+            }
+          },
+          "report_ms": 23.036875000000734,
+          "report_matches": true
+        },
+        {
+          "name": "complete-counter",
+          "operation": "append",
+          "expected_history": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 2,
+              "cost": 0.00018480000000000002,
+              "inputTokens": 8,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 3,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:49.232Z",
+              "totalTokens": 13,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 72,
+                "costUSD": 0.0030928,
+                "date": "2026-12-15",
+                "inputTokens": 168,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 72,
+                    "inputTokens": 168,
+                    "isFallback": false,
+                    "outputTokens": 43,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 283
+                  }
+                },
+                "outputTokens": 43,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 283
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 72,
+              "costUSD": 0.0030928,
+              "inputTokens": 168,
+              "outputTokens": 43,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 283
+            }
+          },
+          "report_ms": 22.326749999999507,
+          "report_matches": true
+        },
+        {
+          "name": "restart",
+          "operation": "restart",
+          "expected_history": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "restart_snapshot": {
+            "agent": "codex",
+            "cacheCreationTokens": 0,
+            "cacheReadTokens": 72,
+            "cost": 0.0030928,
+            "date": "2026-12-15",
+            "files": 1,
+            "inputTokens": 168,
+            "outputTokens": 43,
+            "totalTokens": 283,
+            "type": "snapshot"
+          },
+          "restart_snapshot_matches": true,
+          "startup_replayed_events": 4,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 72,
+                "costUSD": 0.0030928,
+                "date": "2026-12-15",
+                "inputTokens": 168,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 72,
+                    "inputTokens": 168,
+                    "isFallback": false,
+                    "outputTokens": 43,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 283
+                  }
+                },
+                "outputTokens": 43,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 283
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 72,
+              "costUSD": 0.0030928,
+              "inputTokens": 168,
+              "outputTokens": 43,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 283
+            }
+          },
+          "report_ms": 21.635791000001348,
+          "report_matches": true
+        },
+        {
+          "name": "post-restart-counter",
+          "operation": "append",
+          "expected_history": [
+            170,
+            45,
+            0,
+            73
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1,
+              "cost": 9.640000000000001e-05,
+              "inputTokens": 2,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 2,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:49.232Z",
+              "totalTokens": 5,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            2,
+            2,
+            0,
+            1
+          ],
+          "stream_since_start": [
+            2,
+            2,
+            0,
+            1
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 73,
+                "costUSD": 0.0031892,
+                "date": "2026-12-15",
+                "inputTokens": 170,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 73,
+                    "inputTokens": 170,
+                    "isFallback": false,
+                    "outputTokens": 45,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 288
+                  }
+                },
+                "outputTokens": 45,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 288
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 73,
+              "costUSD": 0.0031892,
+              "inputTokens": 170,
+              "outputTokens": 45,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 288
+            }
+          },
+          "report_ms": 34.84958299999974,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 8,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:49.232Z",
+      "startup": {
+        "snapshot": {
+          "agent": "codex",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "codex-rotation",
+      "agent": "codex",
+      "steps": [
+        {
+          "name": "first-counter",
+          "operation": "append",
+          "expected_history": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "cost": 0.0012959999999999998,
+              "inputTokens": 60,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 20,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:54.179Z",
+              "totalTokens": 120,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 40,
+                "costUSD": 0.0012959999999999998,
+                "date": "2026-12-15",
+                "inputTokens": 60,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 40,
+                    "inputTokens": 60,
+                    "isFallback": false,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 120
+                  }
+                },
+                "outputTokens": 20,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 120
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "costUSD": 0.0012959999999999998,
+              "inputTokens": 60,
+              "outputTokens": 20,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 120
+            }
+          },
+          "report_ms": 68.93729199999932,
+          "report_matches": true
+        },
+        {
+          "name": "replace-and-replay",
+          "operation": "replace",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 20,
+              "cost": 0.001248,
+              "inputTokens": 80,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 15,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:54.179Z",
+              "totalTokens": 115,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 78.69174999999906,
+          "report_matches": true
+        },
+        {
+          "name": "replace-identical-history",
+          "operation": "replace",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [],
+          "expected_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 20.270958000001116,
+          "report_matches": true
+        },
+        {
+          "name": "reset-after-replacement",
+          "operation": "append",
+          "expected_history": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "cost": 0.00036399999999999996,
+              "inputTokens": 20,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 5,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:54.179Z",
+              "totalTokens": 35,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 70,
+                "costUSD": 0.002908,
+                "date": "2026-12-15",
+                "inputTokens": 160,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 70,
+                    "inputTokens": 160,
+                    "isFallback": false,
+                    "outputTokens": 40,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 270
+                  }
+                },
+                "outputTokens": 40,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 270
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 70,
+              "costUSD": 0.002908,
+              "inputTokens": 160,
+              "outputTokens": 40,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 270
+            }
+          },
+          "report_ms": 22.23737499999956,
+          "report_matches": true
+        },
+        {
+          "name": "replay-across-reset",
+          "operation": "replace",
+          "expected_history": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 2,
+              "cost": 0.00018480000000000002,
+              "inputTokens": 8,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 3,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:54.179Z",
+              "totalTokens": 13,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 72,
+                "costUSD": 0.0030928,
+                "date": "2026-12-15",
+                "inputTokens": 168,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 72,
+                    "inputTokens": 168,
+                    "isFallback": false,
+                    "outputTokens": 43,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 283
+                  }
+                },
+                "outputTokens": 43,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 283
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 72,
+              "costUSD": 0.0030928,
+              "inputTokens": 168,
+              "outputTokens": 43,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 283
+            }
+          },
+          "report_ms": 34.90312499999959,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 5,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:54.179Z",
+      "startup": {
+        "snapshot": {
+          "agent": "codex",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "codex-truncation",
+      "agent": "codex",
+      "steps": [
+        {
+          "name": "first-counter",
+          "operation": "append",
+          "expected_history": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "cost": 0.0012959999999999998,
+              "inputTokens": 60,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 20,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:57.513Z",
+              "totalTokens": 120,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_since_start": [
+            60,
+            20,
+            0,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 40,
+                "costUSD": 0.0012959999999999998,
+                "date": "2026-12-15",
+                "inputTokens": 60,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 40,
+                    "inputTokens": 60,
+                    "isFallback": false,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 120
+                  }
+                },
+                "outputTokens": 20,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 120
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "costUSD": 0.0012959999999999998,
+              "inputTokens": 60,
+              "outputTokens": 20,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 120
+            }
+          },
+          "report_ms": 30.838250000002176,
+          "report_matches": true
+        },
+        {
+          "name": "growing-counter",
+          "operation": "append",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 20,
+              "cost": 0.001248,
+              "inputTokens": 80,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 15,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:57.513Z",
+              "totalTokens": 115,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 29.45558300000073,
+          "report_matches": true
+        },
+        {
+          "name": "truncate-retaining-cumulative-total",
+          "operation": "truncate",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [],
+          "expected_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_since_start": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 20.750833000001023,
+          "report_matches": true
+        },
+        {
+          "name": "reset-after-truncation",
+          "operation": "append",
+          "expected_history": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "cost": 0.00036399999999999996,
+              "inputTokens": 20,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 5,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:57.513Z",
+              "totalTokens": 35,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_since_start": [
+            160,
+            40,
+            0,
+            70
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 70,
+                "costUSD": 0.002908,
+                "date": "2026-12-15",
+                "inputTokens": 160,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 70,
+                    "inputTokens": 160,
+                    "isFallback": false,
+                    "outputTokens": 40,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 270
+                  }
+                },
+                "outputTokens": 40,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 270
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 70,
+              "costUSD": 0.002908,
+              "inputTokens": 160,
+              "outputTokens": 40,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 270
+            }
+          },
+          "report_ms": 40.29966699999932,
+          "report_matches": true
+        },
+        {
+          "name": "growth-after-truncation",
+          "operation": "append",
+          "expected_history": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 2,
+              "cost": 0.00018480000000000002,
+              "inputTokens": 8,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 3,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:57.513Z",
+              "totalTokens": 13,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_since_start": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 72,
+                "costUSD": 0.0030928,
+                "date": "2026-12-15",
+                "inputTokens": 168,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 72,
+                    "inputTokens": 168,
+                    "isFallback": false,
+                    "outputTokens": 43,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 283
+                  }
+                },
+                "outputTokens": 43,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 283
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 72,
+              "costUSD": 0.0030928,
+              "inputTokens": 168,
+              "outputTokens": 43,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 283
+            }
+          },
+          "report_ms": 29.32995800000171,
+          "report_matches": true
+        },
+        {
+          "name": "restart-after-truncation",
+          "operation": "restart",
+          "expected_history": [
+            168,
+            43,
+            0,
+            72
+          ],
+          "restart_snapshot": {
+            "agent": "codex",
+            "cacheCreationTokens": 0,
+            "cacheReadTokens": 72,
+            "cost": 0.0030928,
+            "date": "2026-12-15",
+            "files": 1,
+            "inputTokens": 168,
+            "outputTokens": 43,
+            "totalTokens": 283,
+            "type": "snapshot"
+          },
+          "restart_snapshot_matches": true,
+          "startup_replayed_events": 3,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 72,
+                "costUSD": 0.0030928,
+                "date": "2026-12-15",
+                "inputTokens": 168,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 72,
+                    "inputTokens": 168,
+                    "isFallback": false,
+                    "outputTokens": 43,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 283
+                  }
+                },
+                "outputTokens": 43,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 283
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 72,
+              "costUSD": 0.0030928,
+              "inputTokens": 168,
+              "outputTokens": 43,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 283
+            }
+          },
+          "report_ms": 25.029499999998706,
+          "report_matches": true
+        },
+        {
+          "name": "growth-after-truncation-and-restart",
+          "operation": "append",
+          "expected_history": [
+            170,
+            45,
+            0,
+            73
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1,
+              "cost": 9.640000000000001e-05,
+              "inputTokens": 2,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 2,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:18:57.513Z",
+              "totalTokens": 5,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            2,
+            2,
+            0,
+            1
+          ],
+          "stream_since_start": [
+            2,
+            2,
+            0,
+            1
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 73,
+                "costUSD": 0.0031892,
+                "date": "2026-12-15",
+                "inputTokens": 170,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 73,
+                    "inputTokens": 170,
+                    "isFallback": false,
+                    "outputTokens": 45,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 288
+                  }
+                },
+                "outputTokens": 45,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 288
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 73,
+              "costUSD": 0.0031892,
+              "inputTokens": 170,
+              "outputTokens": 45,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 288
+            }
+          },
+          "report_ms": 25.372209000000367,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 7,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:18:57.513Z",
+      "startup": {
+        "snapshot": {
+          "agent": "codex",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 1,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "codex-startup-rotation",
+      "agent": "codex",
+      "steps": [
+        {
+          "name": "replacement-before-first-append",
+          "operation": "replace",
+          "expected_history": [
+            140,
+            35,
+            0,
+            60
+          ],
+          "events": [
+            {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 20,
+              "cost": 0.001248,
+              "inputTokens": 80,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 15,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:19:01.801Z",
+              "totalTokens": 115,
+              "type": "usage"
+            }
+          ],
+          "expected_since_start": [
+            80,
+            15,
+            0,
+            20
+          ],
+          "stream_since_start": [
+            80,
+            15,
+            0,
+            20
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 60,
+                "costUSD": 0.0025440000000000003,
+                "date": "2026-12-15",
+                "inputTokens": 140,
+                "models": {
+                  "gpt-6.3-astra": {
+                    "cacheCreationTokens": 0,
+                    "cacheReadTokens": 60,
+                    "inputTokens": 140,
+                    "isFallback": false,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 0,
+                    "totalTokens": 235
+                  }
+                },
+                "outputTokens": 35,
+                "reasoningOutputTokens": 0,
+                "totalTokens": 235
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 60,
+              "costUSD": 0.0025440000000000003,
+              "inputTokens": 140,
+              "outputTokens": 35,
+              "reasoningOutputTokens": 0,
+              "totalTokens": 235
+            }
+          },
+          "report_ms": 105.53833299999837,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 1,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:19:01.801Z",
+      "startup": {
+        "snapshot": {
+          "agent": "codex",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 40,
+          "cost": 0.0012959999999999998,
+          "date": "2026-12-15",
+          "files": 1,
+          "inputTokens": 60,
+          "outputTokens": 20,
+          "totalTokens": 120,
+          "type": "snapshot"
+        },
+        "replayed": [
+          {
+            "receivedAt": 21.063714833,
+            "value": {
+              "agent": "codex",
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 40,
+              "cost": 0.0012959999999999998,
+              "inputTokens": 60,
+              "model": "gpt-6.3-astra",
+              "outputTokens": 20,
+              "project": "2026/10/19",
+              "sessionId": "2026/10/19/replay",
+              "timestamp": "2026-12-15T23:19:01.801Z",
+              "totalTokens": 120,
+              "type": "usage"
+            }
+          }
+        ],
+        "matches_expected": true
+      }
+    },
+    {
+      "scenario": "claude-latency",
+      "agent": "claude",
+      "steps": [
+        {
+          "name": "sample-000",
+          "operation": "append",
+          "expected_history": [
+            1,
+            3,
+            2,
+            5
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 7.500000000000001e-05,
+              "inputTokens": 1,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 11,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 12.318875000001839,
+          "expected_since_start": [
+            1,
+            3,
+            2,
+            5
+          ],
+          "stream_since_start": [
+            1,
+            3,
+            2,
+            5
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 2,
+                "cacheReadTokens": 5,
+                "date": "2026-12-15",
+                "inputTokens": 1,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 2,
+                    "cacheReadTokens": 5,
+                    "cost": 7.500000000000001e-05,
+                    "inputTokens": 1,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 3
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 3,
+                "totalCost": 7.500000000000001e-05,
+                "totalTokens": 11
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "inputTokens": 1,
+              "outputTokens": 3,
+              "totalCost": 7.500000000000001e-05,
+              "totalTokens": 11
+            }
+          },
+          "report_ms": 27.246999999999133,
+          "report_matches": true
+        },
+        {
+          "name": "sample-001",
+          "operation": "append",
+          "expected_history": [
+            3,
+            6,
+            4,
+            10
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 7.900000000000001e-05,
+              "inputTokens": 2,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 12,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 3.9029160000012553,
+          "expected_since_start": [
+            3,
+            6,
+            4,
+            10
+          ],
+          "stream_since_start": [
+            3,
+            6,
+            4,
+            10
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 4,
+                "cacheReadTokens": 10,
+                "date": "2026-12-15",
+                "inputTokens": 3,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 4,
+                    "cacheReadTokens": 10,
+                    "cost": 0.000154,
+                    "inputTokens": 3,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 6
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 6,
+                "totalCost": 0.000154,
+                "totalTokens": 23
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 4,
+              "cacheReadTokens": 10,
+              "inputTokens": 3,
+              "outputTokens": 6,
+              "totalCost": 0.000154,
+              "totalTokens": 23
+            }
+          },
+          "report_ms": 40.92870799999915,
+          "report_matches": true
+        },
+        {
+          "name": "sample-002",
+          "operation": "append",
+          "expected_history": [
+            6,
+            9,
+            6,
+            15
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 8.300000000000001e-05,
+              "inputTokens": 3,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 13,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 85.77058299999862,
+          "expected_since_start": [
+            6,
+            9,
+            6,
+            15
+          ],
+          "stream_since_start": [
+            6,
+            9,
+            6,
+            15
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 6,
+                "cacheReadTokens": 15,
+                "date": "2026-12-15",
+                "inputTokens": 6,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 6,
+                    "cacheReadTokens": 15,
+                    "cost": 0.00023700000000000001,
+                    "inputTokens": 6,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 9
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 9,
+                "totalCost": 0.00023700000000000001,
+                "totalTokens": 36
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 6,
+              "cacheReadTokens": 15,
+              "inputTokens": 6,
+              "outputTokens": 9,
+              "totalCost": 0.00023700000000000001,
+              "totalTokens": 36
+            }
+          },
+          "report_ms": 21.804542000001703,
+          "report_matches": true
+        },
+        {
+          "name": "sample-003",
+          "operation": "append",
+          "expected_history": [
+            10,
+            12,
+            8,
+            20
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 8.7e-05,
+              "inputTokens": 4,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 14,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 76.92062499999963,
+          "expected_since_start": [
+            10,
+            12,
+            8,
+            20
+          ],
+          "stream_since_start": [
+            10,
+            12,
+            8,
+            20
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 8,
+                "cacheReadTokens": 20,
+                "date": "2026-12-15",
+                "inputTokens": 10,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 8,
+                    "cacheReadTokens": 20,
+                    "cost": 0.000324,
+                    "inputTokens": 10,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 12
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 12,
+                "totalCost": 0.000324,
+                "totalTokens": 50
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 8,
+              "cacheReadTokens": 20,
+              "inputTokens": 10,
+              "outputTokens": 12,
+              "totalCost": 0.000324,
+              "totalTokens": 50
+            }
+          },
+          "report_ms": 230.6072499999985,
+          "report_matches": true
+        },
+        {
+          "name": "sample-004",
+          "operation": "append",
+          "expected_history": [
+            15,
+            15,
+            10,
+            25
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 9.1e-05,
+              "inputTokens": 5,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 15,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 81.56433299999932,
+          "expected_since_start": [
+            15,
+            15,
+            10,
+            25
+          ],
+          "stream_since_start": [
+            15,
+            15,
+            10,
+            25
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 10,
+                "cacheReadTokens": 25,
+                "date": "2026-12-15",
+                "inputTokens": 15,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 10,
+                    "cacheReadTokens": 25,
+                    "cost": 0.000415,
+                    "inputTokens": 15,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 15
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 15,
+                "totalCost": 0.000415,
+                "totalTokens": 65
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 10,
+              "cacheReadTokens": 25,
+              "inputTokens": 15,
+              "outputTokens": 15,
+              "totalCost": 0.000415,
+              "totalTokens": 65
+            }
+          },
+          "report_ms": 32.72966700000168,
+          "report_matches": true
+        },
+        {
+          "name": "sample-005",
+          "operation": "append",
+          "expected_history": [
+            21,
+            18,
+            12,
+            30
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 9.5e-05,
+              "inputTokens": 6,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 16,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 58.61262500000208,
+          "expected_since_start": [
+            21,
+            18,
+            12,
+            30
+          ],
+          "stream_since_start": [
+            21,
+            18,
+            12,
+            30
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 12,
+                "cacheReadTokens": 30,
+                "date": "2026-12-15",
+                "inputTokens": 21,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 12,
+                    "cacheReadTokens": 30,
+                    "cost": 0.00051,
+                    "inputTokens": 21,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 18
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 18,
+                "totalCost": 0.00051,
+                "totalTokens": 81
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 12,
+              "cacheReadTokens": 30,
+              "inputTokens": 21,
+              "outputTokens": 18,
+              "totalCost": 0.00051,
+              "totalTokens": 81
+            }
+          },
+          "report_ms": 24.068708000001493,
+          "report_matches": true
+        },
+        {
+          "name": "sample-006",
+          "operation": "append",
+          "expected_history": [
+            28,
+            21,
+            14,
+            35
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 9.900000000000001e-05,
+              "inputTokens": 7,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 17,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 49.72991700000051,
+          "expected_since_start": [
+            28,
+            21,
+            14,
+            35
+          ],
+          "stream_since_start": [
+            28,
+            21,
+            14,
+            35
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 14,
+                "cacheReadTokens": 35,
+                "date": "2026-12-15",
+                "inputTokens": 28,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 14,
+                    "cacheReadTokens": 35,
+                    "cost": 0.0006090000000000001,
+                    "inputTokens": 28,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 21
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 21,
+                "totalCost": 0.0006090000000000001,
+                "totalTokens": 98
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 14,
+              "cacheReadTokens": 35,
+              "inputTokens": 28,
+              "outputTokens": 21,
+              "totalCost": 0.0006090000000000001,
+              "totalTokens": 98
+            }
+          },
+          "report_ms": 59.14841700000295,
+          "report_matches": true
+        },
+        {
+          "name": "sample-007",
+          "operation": "append",
+          "expected_history": [
+            36,
+            24,
+            16,
+            40
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00010300000000000001,
+              "inputTokens": 8,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 18,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 10.888542000000001,
+          "expected_since_start": [
+            36,
+            24,
+            16,
+            40
+          ],
+          "stream_since_start": [
+            36,
+            24,
+            16,
+            40
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 16,
+                "cacheReadTokens": 40,
+                "date": "2026-12-15",
+                "inputTokens": 36,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 16,
+                    "cacheReadTokens": 40,
+                    "cost": 0.0007120000000000001,
+                    "inputTokens": 36,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 24
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 24,
+                "totalCost": 0.0007120000000000001,
+                "totalTokens": 116
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 16,
+              "cacheReadTokens": 40,
+              "inputTokens": 36,
+              "outputTokens": 24,
+              "totalCost": 0.0007120000000000001,
+              "totalTokens": 116
+            }
+          },
+          "report_ms": 33.59179199999929,
+          "report_matches": true
+        },
+        {
+          "name": "sample-008",
+          "operation": "append",
+          "expected_history": [
+            45,
+            27,
+            18,
+            45
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000107,
+              "inputTokens": 9,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 19,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 101.66562500000254,
+          "expected_since_start": [
+            45,
+            27,
+            18,
+            45
+          ],
+          "stream_since_start": [
+            45,
+            27,
+            18,
+            45
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 18,
+                "cacheReadTokens": 45,
+                "date": "2026-12-15",
+                "inputTokens": 45,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 18,
+                    "cacheReadTokens": 45,
+                    "cost": 0.0008190000000000001,
+                    "inputTokens": 45,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 27
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 27,
+                "totalCost": 0.0008190000000000001,
+                "totalTokens": 135
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 18,
+              "cacheReadTokens": 45,
+              "inputTokens": 45,
+              "outputTokens": 27,
+              "totalCost": 0.0008190000000000001,
+              "totalTokens": 135
+            }
+          },
+          "report_ms": 25.70691700000083,
+          "report_matches": true
+        },
+        {
+          "name": "sample-009",
+          "operation": "append",
+          "expected_history": [
+            55,
+            30,
+            20,
+            50
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000111,
+              "inputTokens": 10,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 20,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 86.6572500000018,
+          "expected_since_start": [
+            55,
+            30,
+            20,
+            50
+          ],
+          "stream_since_start": [
+            55,
+            30,
+            20,
+            50
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 20,
+                "cacheReadTokens": 50,
+                "date": "2026-12-15",
+                "inputTokens": 55,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 20,
+                    "cacheReadTokens": 50,
+                    "cost": 0.00093,
+                    "inputTokens": 55,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 30
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 30,
+                "totalCost": 0.00093,
+                "totalTokens": 155
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 20,
+              "cacheReadTokens": 50,
+              "inputTokens": 55,
+              "outputTokens": 30,
+              "totalCost": 0.00093,
+              "totalTokens": 155
+            }
+          },
+          "report_ms": 27.170707999999877,
+          "report_matches": true
+        },
+        {
+          "name": "sample-010",
+          "operation": "append",
+          "expected_history": [
+            66,
+            33,
+            22,
+            55
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000115,
+              "inputTokens": 11,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 21,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 74.13645900000176,
+          "expected_since_start": [
+            66,
+            33,
+            22,
+            55
+          ],
+          "stream_since_start": [
+            66,
+            33,
+            22,
+            55
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 22,
+                "cacheReadTokens": 55,
+                "date": "2026-12-15",
+                "inputTokens": 66,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 22,
+                    "cacheReadTokens": 55,
+                    "cost": 0.0010450000000000001,
+                    "inputTokens": 66,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 33
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 33,
+                "totalCost": 0.0010450000000000001,
+                "totalTokens": 176
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 22,
+              "cacheReadTokens": 55,
+              "inputTokens": 66,
+              "outputTokens": 33,
+              "totalCost": 0.0010450000000000001,
+              "totalTokens": 176
+            }
+          },
+          "report_ms": 20.968874999997666,
+          "report_matches": true
+        },
+        {
+          "name": "sample-011",
+          "operation": "append",
+          "expected_history": [
+            78,
+            36,
+            24,
+            60
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000119,
+              "inputTokens": 12,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 22,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 54.24204199999849,
+          "expected_since_start": [
+            78,
+            36,
+            24,
+            60
+          ],
+          "stream_since_start": [
+            78,
+            36,
+            24,
+            60
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 24,
+                "cacheReadTokens": 60,
+                "date": "2026-12-15",
+                "inputTokens": 78,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 24,
+                    "cacheReadTokens": 60,
+                    "cost": 0.001164,
+                    "inputTokens": 78,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 36
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 36,
+                "totalCost": 0.001164,
+                "totalTokens": 198
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 24,
+              "cacheReadTokens": 60,
+              "inputTokens": 78,
+              "outputTokens": 36,
+              "totalCost": 0.001164,
+              "totalTokens": 198
+            }
+          },
+          "report_ms": 20.371624999999227,
+          "report_matches": true
+        },
+        {
+          "name": "sample-012",
+          "operation": "append",
+          "expected_history": [
+            91,
+            39,
+            26,
+            65
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000123,
+              "inputTokens": 13,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 23,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 48.97925000000214,
+          "expected_since_start": [
+            91,
+            39,
+            26,
+            65
+          ],
+          "stream_since_start": [
+            91,
+            39,
+            26,
+            65
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 26,
+                "cacheReadTokens": 65,
+                "date": "2026-12-15",
+                "inputTokens": 91,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 26,
+                    "cacheReadTokens": 65,
+                    "cost": 0.0012870000000000002,
+                    "inputTokens": 91,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 39
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 39,
+                "totalCost": 0.0012870000000000002,
+                "totalTokens": 221
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 26,
+              "cacheReadTokens": 65,
+              "inputTokens": 91,
+              "outputTokens": 39,
+              "totalCost": 0.0012870000000000002,
+              "totalTokens": 221
+            }
+          },
+          "report_ms": 23.912958000000373,
+          "report_matches": true
+        },
+        {
+          "name": "sample-013",
+          "operation": "append",
+          "expected_history": [
+            105,
+            42,
+            28,
+            70
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000127,
+              "inputTokens": 14,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 24,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 39.18725000000123,
+          "expected_since_start": [
+            105,
+            42,
+            28,
+            70
+          ],
+          "stream_since_start": [
+            105,
+            42,
+            28,
+            70
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 28,
+                "cacheReadTokens": 70,
+                "date": "2026-12-15",
+                "inputTokens": 105,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 28,
+                    "cacheReadTokens": 70,
+                    "cost": 0.0014140000000000001,
+                    "inputTokens": 105,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 42
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 42,
+                "totalCost": 0.0014140000000000001,
+                "totalTokens": 245
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 28,
+              "cacheReadTokens": 70,
+              "inputTokens": 105,
+              "outputTokens": 42,
+              "totalCost": 0.0014140000000000001,
+              "totalTokens": 245
+            }
+          },
+          "report_ms": 24.114499999999595,
+          "report_matches": true
+        },
+        {
+          "name": "sample-014",
+          "operation": "append",
+          "expected_history": [
+            120,
+            45,
+            30,
+            75
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000131,
+              "inputTokens": 15,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 25,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 29.950541999998137,
+          "expected_since_start": [
+            120,
+            45,
+            30,
+            75
+          ],
+          "stream_since_start": [
+            120,
+            45,
+            30,
+            75
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 30,
+                "cacheReadTokens": 75,
+                "date": "2026-12-15",
+                "inputTokens": 120,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 30,
+                    "cacheReadTokens": 75,
+                    "cost": 0.0015450000000000001,
+                    "inputTokens": 120,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 45
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 45,
+                "totalCost": 0.0015450000000000001,
+                "totalTokens": 270
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 30,
+              "cacheReadTokens": 75,
+              "inputTokens": 120,
+              "outputTokens": 45,
+              "totalCost": 0.0015450000000000001,
+              "totalTokens": 270
+            }
+          },
+          "report_ms": 21.505999999998693,
+          "report_matches": true
+        },
+        {
+          "name": "sample-015",
+          "operation": "append",
+          "expected_history": [
+            136,
+            48,
+            32,
+            80
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000135,
+              "inputTokens": 16,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 26,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 23.96370800000014,
+          "expected_since_start": [
+            136,
+            48,
+            32,
+            80
+          ],
+          "stream_since_start": [
+            136,
+            48,
+            32,
+            80
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 32,
+                "cacheReadTokens": 80,
+                "date": "2026-12-15",
+                "inputTokens": 136,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 32,
+                    "cacheReadTokens": 80,
+                    "cost": 0.00168,
+                    "inputTokens": 136,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 48
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 48,
+                "totalCost": 0.00168,
+                "totalTokens": 296
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 32,
+              "cacheReadTokens": 80,
+              "inputTokens": 136,
+              "outputTokens": 48,
+              "totalCost": 0.00168,
+              "totalTokens": 296
+            }
+          },
+          "report_ms": 25.16133399999987,
+          "report_matches": true
+        },
+        {
+          "name": "sample-016",
+          "operation": "append",
+          "expected_history": [
+            153,
+            51,
+            34,
+            85
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00013900000000000002,
+              "inputTokens": 17,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 27,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 12.262040999999613,
+          "expected_since_start": [
+            153,
+            51,
+            34,
+            85
+          ],
+          "stream_since_start": [
+            153,
+            51,
+            34,
+            85
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 34,
+                "cacheReadTokens": 85,
+                "date": "2026-12-15",
+                "inputTokens": 153,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 34,
+                    "cacheReadTokens": 85,
+                    "cost": 0.001819,
+                    "inputTokens": 153,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 51
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 51,
+                "totalCost": 0.001819,
+                "totalTokens": 323
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 34,
+              "cacheReadTokens": 85,
+              "inputTokens": 153,
+              "outputTokens": 51,
+              "totalCost": 0.001819,
+              "totalTokens": 323
+            }
+          },
+          "report_ms": 30.820792000000097,
+          "report_matches": true
+        },
+        {
+          "name": "sample-017",
+          "operation": "append",
+          "expected_history": [
+            171,
+            54,
+            36,
+            90
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000143,
+              "inputTokens": 18,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 28,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 94.90591600000187,
+          "expected_since_start": [
+            171,
+            54,
+            36,
+            90
+          ],
+          "stream_since_start": [
+            171,
+            54,
+            36,
+            90
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 36,
+                "cacheReadTokens": 90,
+                "date": "2026-12-15",
+                "inputTokens": 171,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 36,
+                    "cacheReadTokens": 90,
+                    "cost": 0.001962,
+                    "inputTokens": 171,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 54
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 54,
+                "totalCost": 0.001962,
+                "totalTokens": 351
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 36,
+              "cacheReadTokens": 90,
+              "inputTokens": 171,
+              "outputTokens": 54,
+              "totalCost": 0.001962,
+              "totalTokens": 351
+            }
+          },
+          "report_ms": 19.481500000004814,
+          "report_matches": true
+        },
+        {
+          "name": "sample-018",
+          "operation": "append",
+          "expected_history": [
+            190,
+            57,
+            38,
+            95
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000147,
+              "inputTokens": 19,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 29,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 96.42437500000511,
+          "expected_since_start": [
+            190,
+            57,
+            38,
+            95
+          ],
+          "stream_since_start": [
+            190,
+            57,
+            38,
+            95
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 38,
+                "cacheReadTokens": 95,
+                "date": "2026-12-15",
+                "inputTokens": 190,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 38,
+                    "cacheReadTokens": 95,
+                    "cost": 0.002109,
+                    "inputTokens": 190,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 57
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 57,
+                "totalCost": 0.002109,
+                "totalTokens": 380
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 38,
+              "cacheReadTokens": 95,
+              "inputTokens": 190,
+              "outputTokens": 57,
+              "totalCost": 0.002109,
+              "totalTokens": 380
+            }
+          },
+          "report_ms": 61.55070799999862,
+          "report_matches": true
+        },
+        {
+          "name": "sample-019",
+          "operation": "append",
+          "expected_history": [
+            210,
+            60,
+            40,
+            100
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00015099999999999998,
+              "inputTokens": 20,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 30,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 55.34179100000358,
+          "expected_since_start": [
+            210,
+            60,
+            40,
+            100
+          ],
+          "stream_since_start": [
+            210,
+            60,
+            40,
+            100
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 40,
+                "cacheReadTokens": 100,
+                "date": "2026-12-15",
+                "inputTokens": 210,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 40,
+                    "cacheReadTokens": 100,
+                    "cost": 0.0022600000000000003,
+                    "inputTokens": 210,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 60
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 60,
+                "totalCost": 0.0022600000000000003,
+                "totalTokens": 410
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 40,
+              "cacheReadTokens": 100,
+              "inputTokens": 210,
+              "outputTokens": 60,
+              "totalCost": 0.0022600000000000003,
+              "totalTokens": 410
+            }
+          },
+          "report_ms": 85.41133399999978,
+          "report_matches": true
+        },
+        {
+          "name": "sample-020",
+          "operation": "append",
+          "expected_history": [
+            231,
+            63,
+            42,
+            105
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000155,
+              "inputTokens": 21,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 31,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 11.591666000001055,
+          "expected_since_start": [
+            231,
+            63,
+            42,
+            105
+          ],
+          "stream_since_start": [
+            231,
+            63,
+            42,
+            105
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 42,
+                "cacheReadTokens": 105,
+                "date": "2026-12-15",
+                "inputTokens": 231,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 42,
+                    "cacheReadTokens": 105,
+                    "cost": 0.0024150000000000005,
+                    "inputTokens": 231,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 63
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 63,
+                "totalCost": 0.0024150000000000005,
+                "totalTokens": 441
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 42,
+              "cacheReadTokens": 105,
+              "inputTokens": 231,
+              "outputTokens": 63,
+              "totalCost": 0.0024150000000000005,
+              "totalTokens": 441
+            }
+          },
+          "report_ms": 47.83120799999807,
+          "report_matches": true
+        },
+        {
+          "name": "sample-021",
+          "operation": "append",
+          "expected_history": [
+            253,
+            66,
+            44,
+            110
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00015900000000000002,
+              "inputTokens": 22,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 32,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 91.53170899999452,
+          "expected_since_start": [
+            253,
+            66,
+            44,
+            110
+          ],
+          "stream_since_start": [
+            253,
+            66,
+            44,
+            110
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 44,
+                "cacheReadTokens": 110,
+                "date": "2026-12-15",
+                "inputTokens": 253,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 44,
+                    "cacheReadTokens": 110,
+                    "cost": 0.0025740000000000003,
+                    "inputTokens": 253,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 66
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 66,
+                "totalCost": 0.0025740000000000003,
+                "totalTokens": 473
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 44,
+              "cacheReadTokens": 110,
+              "inputTokens": 253,
+              "outputTokens": 66,
+              "totalCost": 0.0025740000000000003,
+              "totalTokens": 473
+            }
+          },
+          "report_ms": 55.322791000001814,
+          "report_matches": true
+        },
+        {
+          "name": "sample-022",
+          "operation": "append",
+          "expected_history": [
+            276,
+            69,
+            46,
+            115
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000163,
+              "inputTokens": 23,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 33,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 71.08283399999493,
+          "expected_since_start": [
+            276,
+            69,
+            46,
+            115
+          ],
+          "stream_since_start": [
+            276,
+            69,
+            46,
+            115
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 46,
+                "cacheReadTokens": 115,
+                "date": "2026-12-15",
+                "inputTokens": 276,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 46,
+                    "cacheReadTokens": 115,
+                    "cost": 0.0027370000000000003,
+                    "inputTokens": 276,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 69
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 69,
+                "totalCost": 0.0027370000000000003,
+                "totalTokens": 506
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 46,
+              "cacheReadTokens": 115,
+              "inputTokens": 276,
+              "outputTokens": 69,
+              "totalCost": 0.0027370000000000003,
+              "totalTokens": 506
+            }
+          },
+          "report_ms": 29.980375000000947,
+          "report_matches": true
+        },
+        {
+          "name": "sample-023",
+          "operation": "append",
+          "expected_history": [
+            300,
+            72,
+            48,
+            120
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000167,
+              "inputTokens": 24,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 34,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 64.75991599999986,
+          "expected_since_start": [
+            300,
+            72,
+            48,
+            120
+          ],
+          "stream_since_start": [
+            300,
+            72,
+            48,
+            120
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 48,
+                "cacheReadTokens": 120,
+                "date": "2026-12-15",
+                "inputTokens": 300,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 48,
+                    "cacheReadTokens": 120,
+                    "cost": 0.0029040000000000003,
+                    "inputTokens": 300,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 72
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 72,
+                "totalCost": 0.0029040000000000003,
+                "totalTokens": 540
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 48,
+              "cacheReadTokens": 120,
+              "inputTokens": 300,
+              "outputTokens": 72,
+              "totalCost": 0.0029040000000000003,
+              "totalTokens": 540
+            }
+          },
+          "report_ms": 81.49120799999565,
+          "report_matches": true
+        },
+        {
+          "name": "sample-024",
+          "operation": "append",
+          "expected_history": [
+            325,
+            75,
+            50,
+            125
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00017099999999999998,
+              "inputTokens": 25,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 35,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 4.894249999999545,
+          "expected_since_start": [
+            325,
+            75,
+            50,
+            125
+          ],
+          "stream_since_start": [
+            325,
+            75,
+            50,
+            125
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 50,
+                "cacheReadTokens": 125,
+                "date": "2026-12-15",
+                "inputTokens": 325,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 50,
+                    "cacheReadTokens": 125,
+                    "cost": 0.0030750000000000005,
+                    "inputTokens": 325,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 75
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 75,
+                "totalCost": 0.0030750000000000005,
+                "totalTokens": 575
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 50,
+              "cacheReadTokens": 125,
+              "inputTokens": 325,
+              "outputTokens": 75,
+              "totalCost": 0.0030750000000000005,
+              "totalTokens": 575
+            }
+          },
+          "report_ms": 65.91608299999763,
+          "report_matches": true
+        },
+        {
+          "name": "sample-025",
+          "operation": "append",
+          "expected_history": [
+            351,
+            78,
+            52,
+            130
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000175,
+              "inputTokens": 26,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 36,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 77.74700000000223,
+          "expected_since_start": [
+            351,
+            78,
+            52,
+            130
+          ],
+          "stream_since_start": [
+            351,
+            78,
+            52,
+            130
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 52,
+                "cacheReadTokens": 130,
+                "date": "2026-12-15",
+                "inputTokens": 351,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 52,
+                    "cacheReadTokens": 130,
+                    "cost": 0.0032500000000000003,
+                    "inputTokens": 351,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 78
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 78,
+                "totalCost": 0.0032500000000000003,
+                "totalTokens": 611
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 52,
+              "cacheReadTokens": 130,
+              "inputTokens": 351,
+              "outputTokens": 78,
+              "totalCost": 0.0032500000000000003,
+              "totalTokens": 611
+            }
+          },
+          "report_ms": 66.81583299999971,
+          "report_matches": true
+        },
+        {
+          "name": "sample-026",
+          "operation": "append",
+          "expected_history": [
+            378,
+            81,
+            54,
+            135
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00017900000000000001,
+              "inputTokens": 27,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 37,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 56.742708999998115,
+          "expected_since_start": [
+            378,
+            81,
+            54,
+            135
+          ],
+          "stream_since_start": [
+            378,
+            81,
+            54,
+            135
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 54,
+                "cacheReadTokens": 135,
+                "date": "2026-12-15",
+                "inputTokens": 378,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 54,
+                    "cacheReadTokens": 135,
+                    "cost": 0.003429,
+                    "inputTokens": 378,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 81
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 81,
+                "totalCost": 0.003429,
+                "totalTokens": 648
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 54,
+              "cacheReadTokens": 135,
+              "inputTokens": 378,
+              "outputTokens": 81,
+              "totalCost": 0.003429,
+              "totalTokens": 648
+            }
+          },
+          "report_ms": 72.25020900000345,
+          "report_matches": true
+        },
+        {
+          "name": "sample-027",
+          "operation": "append",
+          "expected_history": [
+            406,
+            84,
+            56,
+            140
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000183,
+              "inputTokens": 28,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 38,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 31.91404100000028,
+          "expected_since_start": [
+            406,
+            84,
+            56,
+            140
+          ],
+          "stream_since_start": [
+            406,
+            84,
+            56,
+            140
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 56,
+                "cacheReadTokens": 140,
+                "date": "2026-12-15",
+                "inputTokens": 406,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 56,
+                    "cacheReadTokens": 140,
+                    "cost": 0.003612,
+                    "inputTokens": 406,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 84
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 84,
+                "totalCost": 0.003612,
+                "totalTokens": 686
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 56,
+              "cacheReadTokens": 140,
+              "inputTokens": 406,
+              "outputTokens": 84,
+              "totalCost": 0.003612,
+              "totalTokens": 686
+            }
+          },
+          "report_ms": 36.07179099999769,
+          "report_matches": true
+        },
+        {
+          "name": "sample-028",
+          "operation": "append",
+          "expected_history": [
+            435,
+            87,
+            58,
+            145
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000187,
+              "inputTokens": 29,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 39,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 79.71995799999831,
+          "expected_since_start": [
+            435,
+            87,
+            58,
+            145
+          ],
+          "stream_since_start": [
+            435,
+            87,
+            58,
+            145
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 58,
+                "cacheReadTokens": 145,
+                "date": "2026-12-15",
+                "inputTokens": 435,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 58,
+                    "cacheReadTokens": 145,
+                    "cost": 0.0037990000000000003,
+                    "inputTokens": 435,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 87
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 87,
+                "totalCost": 0.0037990000000000003,
+                "totalTokens": 725
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 58,
+              "cacheReadTokens": 145,
+              "inputTokens": 435,
+              "outputTokens": 87,
+              "totalCost": 0.0037990000000000003,
+              "totalTokens": 725
+            }
+          },
+          "report_ms": 71.67091699999872,
+          "report_matches": true
+        },
+        {
+          "name": "sample-029",
+          "operation": "append",
+          "expected_history": [
+            465,
+            90,
+            60,
+            150
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00019099999999999998,
+              "inputTokens": 30,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 40,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 29.712124999996092,
+          "expected_since_start": [
+            465,
+            90,
+            60,
+            150
+          ],
+          "stream_since_start": [
+            465,
+            90,
+            60,
+            150
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 60,
+                "cacheReadTokens": 150,
+                "date": "2026-12-15",
+                "inputTokens": 465,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 60,
+                    "cacheReadTokens": 150,
+                    "cost": 0.0039900000000000005,
+                    "inputTokens": 465,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 90
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 90,
+                "totalCost": 0.0039900000000000005,
+                "totalTokens": 765
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 60,
+              "cacheReadTokens": 150,
+              "inputTokens": 465,
+              "outputTokens": 90,
+              "totalCost": 0.0039900000000000005,
+              "totalTokens": 765
+            }
+          },
+          "report_ms": 33.9016249999986,
+          "report_matches": true
+        },
+        {
+          "name": "sample-030",
+          "operation": "append",
+          "expected_history": [
+            496,
+            93,
+            62,
+            155
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00019500000000000002,
+              "inputTokens": 31,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 41,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 14.884125000001802,
+          "expected_since_start": [
+            496,
+            93,
+            62,
+            155
+          ],
+          "stream_since_start": [
+            496,
+            93,
+            62,
+            155
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 62,
+                "cacheReadTokens": 155,
+                "date": "2026-12-15",
+                "inputTokens": 496,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 62,
+                    "cacheReadTokens": 155,
+                    "cost": 0.004185,
+                    "inputTokens": 496,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 93
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 93,
+                "totalCost": 0.004185,
+                "totalTokens": 806
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 62,
+              "cacheReadTokens": 155,
+              "inputTokens": 496,
+              "outputTokens": 93,
+              "totalCost": 0.004185,
+              "totalTokens": 806
+            }
+          },
+          "report_ms": 50.50454200000587,
+          "report_matches": true
+        },
+        {
+          "name": "sample-031",
+          "operation": "append",
+          "expected_history": [
+            528,
+            96,
+            64,
+            160
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000199,
+              "inputTokens": 32,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 42,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 87.0626250000015,
+          "expected_since_start": [
+            528,
+            96,
+            64,
+            160
+          ],
+          "stream_since_start": [
+            528,
+            96,
+            64,
+            160
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 64,
+                "cacheReadTokens": 160,
+                "date": "2026-12-15",
+                "inputTokens": 528,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 64,
+                    "cacheReadTokens": 160,
+                    "cost": 0.004384000000000001,
+                    "inputTokens": 528,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 96
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 96,
+                "totalCost": 0.004384000000000001,
+                "totalTokens": 848
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 64,
+              "cacheReadTokens": 160,
+              "inputTokens": 528,
+              "outputTokens": 96,
+              "totalCost": 0.004384000000000001,
+              "totalTokens": 848
+            }
+          },
+          "report_ms": 47.67574999999624,
+          "report_matches": true
+        },
+        {
+          "name": "sample-032",
+          "operation": "append",
+          "expected_history": [
+            561,
+            99,
+            66,
+            165
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000203,
+              "inputTokens": 33,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 43,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 56.47570800000068,
+          "expected_since_start": [
+            561,
+            99,
+            66,
+            165
+          ],
+          "stream_since_start": [
+            561,
+            99,
+            66,
+            165
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 66,
+                "cacheReadTokens": 165,
+                "date": "2026-12-15",
+                "inputTokens": 561,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 66,
+                    "cacheReadTokens": 165,
+                    "cost": 0.004587000000000001,
+                    "inputTokens": 561,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 99
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 99,
+                "totalCost": 0.004587000000000001,
+                "totalTokens": 891
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 66,
+              "cacheReadTokens": 165,
+              "inputTokens": 561,
+              "outputTokens": 99,
+              "totalCost": 0.004587000000000001,
+              "totalTokens": 891
+            }
+          },
+          "report_ms": 72.94616599999415,
+          "report_matches": true
+        },
+        {
+          "name": "sample-033",
+          "operation": "append",
+          "expected_history": [
+            595,
+            102,
+            68,
+            170
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000207,
+              "inputTokens": 34,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 44,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 1.593625000005261,
+          "expected_since_start": [
+            595,
+            102,
+            68,
+            170
+          ],
+          "stream_since_start": [
+            595,
+            102,
+            68,
+            170
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 68,
+                "cacheReadTokens": 170,
+                "date": "2026-12-15",
+                "inputTokens": 595,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 68,
+                    "cacheReadTokens": 170,
+                    "cost": 0.0047940000000000005,
+                    "inputTokens": 595,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 102
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 102,
+                "totalCost": 0.0047940000000000005,
+                "totalTokens": 935
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 68,
+              "cacheReadTokens": 170,
+              "inputTokens": 595,
+              "outputTokens": 102,
+              "totalCost": 0.0047940000000000005,
+              "totalTokens": 935
+            }
+          },
+          "report_ms": 24.11383300000125,
+          "report_matches": true
+        },
+        {
+          "name": "sample-034",
+          "operation": "append",
+          "expected_history": [
+            630,
+            105,
+            70,
+            175
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00021099999999999998,
+              "inputTokens": 35,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 45,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 87.70583300000112,
+          "expected_since_start": [
+            630,
+            105,
+            70,
+            175
+          ],
+          "stream_since_start": [
+            630,
+            105,
+            70,
+            175
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 70,
+                "cacheReadTokens": 175,
+                "date": "2026-12-15",
+                "inputTokens": 630,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 70,
+                    "cacheReadTokens": 175,
+                    "cost": 0.005005000000000001,
+                    "inputTokens": 630,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 105
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 105,
+                "totalCost": 0.005005000000000001,
+                "totalTokens": 980
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 70,
+              "cacheReadTokens": 175,
+              "inputTokens": 630,
+              "outputTokens": 105,
+              "totalCost": 0.005005000000000001,
+              "totalTokens": 980
+            }
+          },
+          "report_ms": 17.731124999997405,
+          "report_matches": true
+        },
+        {
+          "name": "sample-035",
+          "operation": "append",
+          "expected_history": [
+            666,
+            108,
+            72,
+            180
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00021500000000000002,
+              "inputTokens": 36,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 46,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 79.51583300000209,
+          "expected_since_start": [
+            666,
+            108,
+            72,
+            180
+          ],
+          "stream_since_start": [
+            666,
+            108,
+            72,
+            180
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 72,
+                "cacheReadTokens": 180,
+                "date": "2026-12-15",
+                "inputTokens": 666,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 72,
+                    "cacheReadTokens": 180,
+                    "cost": 0.005220000000000001,
+                    "inputTokens": 666,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 108
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 108,
+                "totalCost": 0.005220000000000001,
+                "totalTokens": 1026
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 72,
+              "cacheReadTokens": 180,
+              "inputTokens": 666,
+              "outputTokens": 108,
+              "totalCost": 0.005220000000000001,
+              "totalTokens": 1026
+            }
+          },
+          "report_ms": 21.35762500000027,
+          "report_matches": true
+        },
+        {
+          "name": "sample-036",
+          "operation": "append",
+          "expected_history": [
+            703,
+            111,
+            74,
+            185
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000219,
+              "inputTokens": 37,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 47,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 74.69116599999381,
+          "expected_since_start": [
+            703,
+            111,
+            74,
+            185
+          ],
+          "stream_since_start": [
+            703,
+            111,
+            74,
+            185
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 74,
+                "cacheReadTokens": 185,
+                "date": "2026-12-15",
+                "inputTokens": 703,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 74,
+                    "cacheReadTokens": 185,
+                    "cost": 0.005439000000000001,
+                    "inputTokens": 703,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 111
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 111,
+                "totalCost": 0.005439000000000001,
+                "totalTokens": 1073
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 74,
+              "cacheReadTokens": 185,
+              "inputTokens": 703,
+              "outputTokens": 111,
+              "totalCost": 0.005439000000000001,
+              "totalTokens": 1073
+            }
+          },
+          "report_ms": 87.78916699999684,
+          "report_matches": true
+        },
+        {
+          "name": "sample-037",
+          "operation": "append",
+          "expected_history": [
+            741,
+            114,
+            76,
+            190
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000223,
+              "inputTokens": 38,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 48,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 5.324292000004505,
+          "expected_since_start": [
+            741,
+            114,
+            76,
+            190
+          ],
+          "stream_since_start": [
+            741,
+            114,
+            76,
+            190
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 76,
+                "cacheReadTokens": 190,
+                "date": "2026-12-15",
+                "inputTokens": 741,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 76,
+                    "cacheReadTokens": 190,
+                    "cost": 0.005662000000000001,
+                    "inputTokens": 741,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 114
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 114,
+                "totalCost": 0.005662000000000001,
+                "totalTokens": 1121
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 76,
+              "cacheReadTokens": 190,
+              "inputTokens": 741,
+              "outputTokens": 114,
+              "totalCost": 0.005662000000000001,
+              "totalTokens": 1121
+            }
+          },
+          "report_ms": 37.5204999999994,
+          "report_matches": true
+        },
+        {
+          "name": "sample-038",
+          "operation": "append",
+          "expected_history": [
+            780,
+            117,
+            78,
+            195
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000227,
+              "inputTokens": 39,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 49,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 94.03487499999841,
+          "expected_since_start": [
+            780,
+            117,
+            78,
+            195
+          ],
+          "stream_since_start": [
+            780,
+            117,
+            78,
+            195
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 78,
+                "cacheReadTokens": 195,
+                "date": "2026-12-15",
+                "inputTokens": 780,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 78,
+                    "cacheReadTokens": 195,
+                    "cost": 0.005889000000000001,
+                    "inputTokens": 780,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 117
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 117,
+                "totalCost": 0.005889000000000001,
+                "totalTokens": 1170
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 78,
+              "cacheReadTokens": 195,
+              "inputTokens": 780,
+              "outputTokens": 117,
+              "totalCost": 0.005889000000000001,
+              "totalTokens": 1170
+            }
+          },
+          "report_ms": 56.33379199999666,
+          "report_matches": true
+        },
+        {
+          "name": "sample-039",
+          "operation": "append",
+          "expected_history": [
+            820,
+            120,
+            80,
+            200
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00023099999999999998,
+              "inputTokens": 40,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 50,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 57.51691699999384,
+          "expected_since_start": [
+            820,
+            120,
+            80,
+            200
+          ],
+          "stream_since_start": [
+            820,
+            120,
+            80,
+            200
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 80,
+                "cacheReadTokens": 200,
+                "date": "2026-12-15",
+                "inputTokens": 820,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 80,
+                    "cacheReadTokens": 200,
+                    "cost": 0.006120000000000001,
+                    "inputTokens": 820,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 120
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 120,
+                "totalCost": 0.006120000000000001,
+                "totalTokens": 1220
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 80,
+              "cacheReadTokens": 200,
+              "inputTokens": 820,
+              "outputTokens": 120,
+              "totalCost": 0.006120000000000001,
+              "totalTokens": 1220
+            }
+          },
+          "report_ms": 48.66062500000368,
+          "report_matches": true
+        },
+        {
+          "name": "sample-040",
+          "operation": "append",
+          "expected_history": [
+            861,
+            123,
+            82,
+            205
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00023500000000000002,
+              "inputTokens": 41,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 51,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 32.84212499999484,
+          "expected_since_start": [
+            861,
+            123,
+            82,
+            205
+          ],
+          "stream_since_start": [
+            861,
+            123,
+            82,
+            205
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 82,
+                "cacheReadTokens": 205,
+                "date": "2026-12-15",
+                "inputTokens": 861,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 82,
+                    "cacheReadTokens": 205,
+                    "cost": 0.006355000000000001,
+                    "inputTokens": 861,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 123
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 123,
+                "totalCost": 0.006355000000000001,
+                "totalTokens": 1271
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 82,
+              "cacheReadTokens": 205,
+              "inputTokens": 861,
+              "outputTokens": 123,
+              "totalCost": 0.006355000000000001,
+              "totalTokens": 1271
+            }
+          },
+          "report_ms": 35.000749999994696,
+          "report_matches": true
+        },
+        {
+          "name": "sample-041",
+          "operation": "append",
+          "expected_history": [
+            903,
+            126,
+            84,
+            210
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000239,
+              "inputTokens": 42,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 52,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 21.7515829999968,
+          "expected_since_start": [
+            903,
+            126,
+            84,
+            210
+          ],
+          "stream_since_start": [
+            903,
+            126,
+            84,
+            210
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 84,
+                "cacheReadTokens": 210,
+                "date": "2026-12-15",
+                "inputTokens": 903,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 84,
+                    "cacheReadTokens": 210,
+                    "cost": 0.006594000000000001,
+                    "inputTokens": 903,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 126
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 126,
+                "totalCost": 0.006594000000000001,
+                "totalTokens": 1323
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 84,
+              "cacheReadTokens": 210,
+              "inputTokens": 903,
+              "outputTokens": 126,
+              "totalCost": 0.006594000000000001,
+              "totalTokens": 1323
+            }
+          },
+          "report_ms": 57.192249999999945,
+          "report_matches": true
+        },
+        {
+          "name": "sample-042",
+          "operation": "append",
+          "expected_history": [
+            946,
+            129,
+            86,
+            215
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.000243,
+              "inputTokens": 43,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 53,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 91.02337499999891,
+          "expected_since_start": [
+            946,
+            129,
+            86,
+            215
+          ],
+          "stream_since_start": [
+            946,
+            129,
+            86,
+            215
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 86,
+                "cacheReadTokens": 215,
+                "date": "2026-12-15",
+                "inputTokens": 946,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 86,
+                    "cacheReadTokens": 215,
+                    "cost": 0.006837000000000001,
+                    "inputTokens": 946,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 129
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 129,
+                "totalCost": 0.006837000000000001,
+                "totalTokens": 1376
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 86,
+              "cacheReadTokens": 215,
+              "inputTokens": 946,
+              "outputTokens": 129,
+              "totalCost": 0.006837000000000001,
+              "totalTokens": 1376
+            }
+          },
+          "report_ms": 56.063084000001595,
+          "report_matches": true
+        },
+        {
+          "name": "sample-043",
+          "operation": "append",
+          "expected_history": [
+            990,
+            132,
+            88,
+            220
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00024700000000000004,
+              "inputTokens": 44,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 54,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 56.96908299999848,
+          "expected_since_start": [
+            990,
+            132,
+            88,
+            220
+          ],
+          "stream_since_start": [
+            990,
+            132,
+            88,
+            220
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 88,
+                "cacheReadTokens": 220,
+                "date": "2026-12-15",
+                "inputTokens": 990,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 88,
+                    "cacheReadTokens": 220,
+                    "cost": 0.007084000000000001,
+                    "inputTokens": 990,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 132
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 132,
+                "totalCost": 0.007084000000000001,
+                "totalTokens": 1430
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 88,
+              "cacheReadTokens": 220,
+              "inputTokens": 990,
+              "outputTokens": 132,
+              "totalCost": 0.007084000000000001,
+              "totalTokens": 1430
+            }
+          },
+          "report_ms": 32.10599999999886,
+          "report_matches": true
+        },
+        {
+          "name": "sample-044",
+          "operation": "append",
+          "expected_history": [
+            1035,
+            135,
+            90,
+            225
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00025100000000000003,
+              "inputTokens": 45,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 55,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 43.47054099999781,
+          "expected_since_start": [
+            1035,
+            135,
+            90,
+            225
+          ],
+          "stream_since_start": [
+            1035,
+            135,
+            90,
+            225
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 90,
+                "cacheReadTokens": 225,
+                "date": "2026-12-15",
+                "inputTokens": 1035,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 90,
+                    "cacheReadTokens": 225,
+                    "cost": 0.007335000000000001,
+                    "inputTokens": 1035,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 135
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 135,
+                "totalCost": 0.007335000000000001,
+                "totalTokens": 1485
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 90,
+              "cacheReadTokens": 225,
+              "inputTokens": 1035,
+              "outputTokens": 135,
+              "totalCost": 0.007335000000000001,
+              "totalTokens": 1485
+            }
+          },
+          "report_ms": 40.45858299999594,
+          "report_matches": true
+        },
+        {
+          "name": "sample-045",
+          "operation": "append",
+          "expected_history": [
+            1081,
+            138,
+            92,
+            230
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00025500000000000007,
+              "inputTokens": 46,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 56,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 20.7050419999959,
+          "expected_since_start": [
+            1081,
+            138,
+            92,
+            230
+          ],
+          "stream_since_start": [
+            1081,
+            138,
+            92,
+            230
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 92,
+                "cacheReadTokens": 230,
+                "date": "2026-12-15",
+                "inputTokens": 1081,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 92,
+                    "cacheReadTokens": 230,
+                    "cost": 0.007590000000000001,
+                    "inputTokens": 1081,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 138
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 138,
+                "totalCost": 0.007590000000000001,
+                "totalTokens": 1541
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 92,
+              "cacheReadTokens": 230,
+              "inputTokens": 1081,
+              "outputTokens": 138,
+              "totalCost": 0.007590000000000001,
+              "totalTokens": 1541
+            }
+          },
+          "report_ms": 32.46529200000481,
+          "report_matches": true
+        },
+        {
+          "name": "sample-046",
+          "operation": "append",
+          "expected_history": [
+            1128,
+            141,
+            94,
+            235
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00025900000000000006,
+              "inputTokens": 47,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 57,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 97.77058299999908,
+          "expected_since_start": [
+            1128,
+            141,
+            94,
+            235
+          ],
+          "stream_since_start": [
+            1128,
+            141,
+            94,
+            235
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 94,
+                "cacheReadTokens": 235,
+                "date": "2026-12-15",
+                "inputTokens": 1128,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 94,
+                    "cacheReadTokens": 235,
+                    "cost": 0.007849000000000002,
+                    "inputTokens": 1128,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 141
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 141,
+                "totalCost": 0.007849000000000002,
+                "totalTokens": 1598
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 94,
+              "cacheReadTokens": 235,
+              "inputTokens": 1128,
+              "outputTokens": 141,
+              "totalCost": 0.007849000000000002,
+              "totalTokens": 1598
+            }
+          },
+          "report_ms": 33.79749999999859,
+          "report_matches": true
+        },
+        {
+          "name": "sample-047",
+          "operation": "append",
+          "expected_history": [
+            1176,
+            144,
+            96,
+            240
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00026300000000000005,
+              "inputTokens": 48,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 58,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 89.73833299999967,
+          "expected_since_start": [
+            1176,
+            144,
+            96,
+            240
+          ],
+          "stream_since_start": [
+            1176,
+            144,
+            96,
+            240
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 96,
+                "cacheReadTokens": 240,
+                "date": "2026-12-15",
+                "inputTokens": 1176,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 96,
+                    "cacheReadTokens": 240,
+                    "cost": 0.008112000000000001,
+                    "inputTokens": 1176,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 144
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 144,
+                "totalCost": 0.008112000000000001,
+                "totalTokens": 1656
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 96,
+              "cacheReadTokens": 240,
+              "inputTokens": 1176,
+              "outputTokens": 144,
+              "totalCost": 0.008112000000000001,
+              "totalTokens": 1656
+            }
+          },
+          "report_ms": 28.810165999999526,
+          "report_matches": true
+        },
+        {
+          "name": "sample-048",
+          "operation": "append",
+          "expected_history": [
+            1225,
+            147,
+            98,
+            245
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00026700000000000004,
+              "inputTokens": 49,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 59,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 73.01629099999474,
+          "expected_since_start": [
+            1225,
+            147,
+            98,
+            245
+          ],
+          "stream_since_start": [
+            1225,
+            147,
+            98,
+            245
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 98,
+                "cacheReadTokens": 245,
+                "date": "2026-12-15",
+                "inputTokens": 1225,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 98,
+                    "cacheReadTokens": 245,
+                    "cost": 0.008379000000000001,
+                    "inputTokens": 1225,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 147
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 147,
+                "totalCost": 0.008379000000000001,
+                "totalTokens": 1715
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 98,
+              "cacheReadTokens": 245,
+              "inputTokens": 1225,
+              "outputTokens": 147,
+              "totalCost": 0.008379000000000001,
+              "totalTokens": 1715
+            }
+          },
+          "report_ms": 25.275125000000287,
+          "report_matches": true
+        },
+        {
+          "name": "sample-049",
+          "operation": "append",
+          "expected_history": [
+            1275,
+            150,
+            100,
+            250
+          ],
+          "events": [
+            {
+              "agent": "claude",
+              "cacheCreationTokens": 2,
+              "cacheReadTokens": 5,
+              "cost": 0.00027100000000000003,
+              "inputTokens": 50,
+              "model": "claude-opus-5-5",
+              "outputTokens": 3,
+              "project": "replay",
+              "sessionId": "session",
+              "timestamp": "2026-12-15T23:19:02.946Z",
+              "totalTokens": 60,
+              "type": "usage"
+            }
+          ],
+          "latency_ms": 53.41333300000173,
+          "expected_since_start": [
+            1275,
+            150,
+            100,
+            250
+          ],
+          "stream_since_start": [
+            1275,
+            150,
+            100,
+            250
+          ],
+          "stream_matches": true,
+          "report": {
+            "daily": [
+              {
+                "cacheCreationTokens": 100,
+                "cacheReadTokens": 250,
+                "date": "2026-12-15",
+                "inputTokens": 1275,
+                "modelBreakdowns": [
+                  {
+                    "cacheCreationTokens": 100,
+                    "cacheReadTokens": 250,
+                    "cost": 0.008650000000000001,
+                    "inputTokens": 1275,
+                    "modelName": "claude-opus-5-5",
+                    "outputTokens": 150
+                  }
+                ],
+                "modelsUsed": [
+                  "claude-opus-5-5"
+                ],
+                "outputTokens": 150,
+                "totalCost": 0.008650000000000001,
+                "totalTokens": 1775
+              }
+            ],
+            "totals": {
+              "cacheCreationTokens": 100,
+              "cacheReadTokens": 250,
+              "inputTokens": 1275,
+              "outputTokens": 150,
+              "totalCost": 0.008650000000000001,
+              "totalTokens": 1775
+            }
+          },
+          "report_ms": 20.453875000001176,
+          "report_matches": true
+        }
+      ],
+      "errors": [],
+      "expected_checkpoints": 50,
+      "commits_required": false,
+      "fixture_timestamp": "2026-12-15T23:19:02.946Z",
+      "startup": {
+        "snapshot": {
+          "agent": "claude",
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0,
+          "date": "2026-12-15",
+          "files": 0,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "type": "snapshot"
+        },
+        "replayed": [],
+        "matches_expected": true
+      }
+    }
+  ],
+  "summary": {
+    "checks": 174,
+    "failures": [],
+    "passed": true,
+    "latency": {
+      "samples": 50,
+      "p50_ms": 56.742708999998115,
+      "p95_ms": 96.42437500000511,
+      "budget_ms": 250
+    }
+  }
+}
