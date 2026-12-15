@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.4.1 · Unreleased
+## 1.4.1 · 2026-12-15
 
+- Find a model across agents with [`turbotokens models`](docs/usage.md#find-a-model). Search by name without losing its overall rank, or sort the full list by tokens, output or known cost.
+- Update the [live viewer](examples/README.md#compare-machines-and-models) when activity leaves the 90-second window, even between heartbeats. Reject inconsistent zero-cost token counts.
 - Keep OpenRouter fees on days with zero tokens. A recorded $0, a missing charge and a paid request stay distinct in offline reports.
 - Reject duplicate device histories even when only one reader includes a fee-only day. Keep the fees in the subtotal when the histories are different.
 - Apply the selected dates and time zone to OpenRouter live streams, including late receipts. Reject inconsistent zero-charge counts.

@@ -49,6 +49,14 @@ turbotokens daily --last 30 --offline --timezone UTC --by-agent --json > laptop.
 
 For an existing ccusage integration, start with `turbotokens claude daily --offline --json`. Choose an explicit agent to avoid the different combined JSON format. This package exposes the native CLI. For JavaScript, see the [subprocess example](https://github.com/commits-sh/turbotokens/blob/main/docs/migrating-from-ccusage.md).
 
+## Find a model across agents
+
+```sh
+npx --allow-scripts=turbotokens turbotokens@latest models --match astra --last 30 --offline
+```
+
+In v1.4.1 and later, [`models`](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md#find-a-model) shows each match’s rank across the full date range and which agents used it. Omit `--match astra` for the full local ranking.
+
 ## Watch a session
 
 ```sh
