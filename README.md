@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <strong>Track tokens and cost across your coding agents.</strong><br>
-  Follow a session live, find the model behind a spike, or compare machines.
+  <strong>Stream AI token usage as your agents work.</strong><br>
+  Watch in your menu bar. Pipe live counts into your own app.
 </p>
 
 <p align="center">
@@ -20,17 +20,38 @@
   <a href="#benchmarks">Benchmarks</a>
 </p>
 
-**Turbo Tokens** reads the local logs that Claude Code, Codex, Gemini CLI and other agents already write.
+**[Download Commits for Mac ↗](https://commits.sh/download/mac)** for a live menu-bar counter. Pair your Macs to see daily totals together. The app bundles Turbo Tokens for reports and uses a native reader for live activity. Apple silicon · macOS 14+ · [How it works](https://commits.sh/docs/mac-app)
 
-**[Commits for Mac ↗](https://commits.sh/download/mac)** is the Turbo Tokens dashboard. Watch token usage in your menu bar. Choose **More → Open usage report** for 30 days on this Mac, or [pair your Macs](https://commits.sh/docs/mac-app) to see daily totals together. Commits includes Turbo Tokens and keeps it updated. Requires Apple silicon and macOS 14+.
+<a id="watch-your-agents-work"></a>
 
-**In the terminal**, see your last seven days without an account or API key.
+## Live dashboard
+
+Run this alongside Claude Code. For Codex, replace `claude` with `codex`.
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest --last 7
+npx --allow-scripts=turbotokens turbotokens@latest live --agent claude --offline
 ```
 
-The command above uses [npm 12](docs/installation.md#npm-and-npx). With npm 11 or earlier, run `npx turbotokens@latest --last 7`. [Install without Node.js](#install) on macOS, Linux or Windows.
+With npm 11 or earlier, omit `--allow-scripts=turbotokens`. [Install without Node.js](#install) · [Supported sources](docs/usage.md#choose-a-local-source)
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
+  <img src="assets/live-demo.gif" alt="A terminal recording of the live Claude Code report as synthetic usage events arrive." width="100%">
+</picture>
+
+[Budget alerts](docs/usage.md#budget-alerts) · [Prometheus](docs/usage.md#prometheus-metrics) · [Status line](docs/usage.md#claude-code-and-antigravity-status-line) · [Recording source](demo/README.md)
+
+## Stream to your app
+
+Start one process and read one JSON object per line. The first line gives you today's totals. Each change replaces the previous reading. You also get a heartbeat after about 15 seconds of silence.
+
+```sh
+turbotokens stream --agent codex --totals --offline --timezone UTC --no-cost
+```
+
+**Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Verify a signed Mac stream](examples/signed-feed/README.md)
+
+**How live is it?** Turbo Tokens reads usage as agents write to disk. In a [50-update replay](#benchmarks), the median delay from a synthetic Claude log write to a CLI event was **57 ms**. Agents can buffer usage before writing it. A single update can include many tokens.
 
 ## Explore your usage
 
@@ -142,23 +163,6 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 
 [Live commands and limits for each source →](docs/usage.md#choose-a-local-source)
 
-<a id="watch-your-agents-work"></a>
-
-## Live dashboard
-
-```sh
-turbotokens live --agent codex --offline
-```
-
-Watch today's counters, recent token rate and active sessions update as the agent writes to disk. Use `--agent` with `claude` (default), `codex`, `grok`, `gemini`, `antigravity`, [`openrouter`, `t3code`, `hermes`, `muse` or `grokbot`](docs/usage.md#choose-a-local-source). The default file check interval is 100 ms. An agent that buffers its writes will appear later.
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/live-dashboard.png">
-  <img src="assets/live-demo.gif" alt="A terminal recording of the live Claude Code report as synthetic usage events arrive." width="100%">
-</picture>
-
-[Budget alerts](docs/usage.md#budget-alerts) · [Prometheus](docs/usage.md#prometheus-metrics) · [Status line](docs/usage.md#claude-code-and-antigravity-status-line) · [Recording source](demo/README.md)
-
 ## Across devices
 
 **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
@@ -212,7 +216,9 @@ Open `report.html` locally. Use `--demo` instead of `--last 30` to try synthetic
 
 ## Coming from ccusage?
 
-Keep both tools installed and compare the same agent and dates.
+Keep your [ccusage status line](https://ccusage.com/guide/statusline) if you like it. For a dashboard, budget alert or data pipeline, [read a continuous stream](#stream-to-your-app) without launching a new report on every refresh.
+
+Compare daily reports over the same agent and dates before switching.
 
 ```sh
 turbotokens claude daily --last 7 --offline --json
@@ -224,6 +230,8 @@ Use an explicit agent for a single-source integration. The combined report has a
 <a id="see-the-speed"></a>
 
 ## Benchmarks
+
+**How quickly does a running stream respond?** On macOS, v1.4.1 emitted all 50 synthetic Claude Code updates with a **56.7 ms median** and **96.4 ms p95**. This measures the start of a log write to the matching CLI usage event with a 100 ms file check interval. It excludes provider buffering, app refresh and network delivery. All 174 replay checks passed, including Codex rotation and duplicate events. [Raw measurements](rust/bench/results/2026-12-15/stream-1.4.1.json) · [Run the replay](rust/bench/live-replay.md)
 
 **How long until the first live number?** We compared [the build behind v1.3.0](https://github.com/commits-sh/turbotokens/commit/e3ec84351cfcb12fc6633b5f3a1ce387d34b04f9) with v1.2.1. On 317,010 synthetic Claude records, `stream --totals` returned the first number in **309 ms**, down from **752 ms** for the v1.2.1 stream. On one large Codex session with 100,000 turns, the first number arrived in **216 ms**, down from **390 ms**. Median peak memory for that Codex run fell from **541 MiB to 81 MiB**.
 
