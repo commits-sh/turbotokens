@@ -29,11 +29,41 @@ use super::{
 pub(super) fn load_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AllLoadResult> {
     let pricing = load_pricing(shared);
     let load_kind = load_kind_for_report(kind);
-    let loaded = load_base_rows(load_kind, shared, &pricing)?;
+    let loaded = load_base_rows(load_kind, shared, &pricing, false)?;
     Ok(AllLoadResult {
         rows: finish_rows(kind, loaded.rows, shared),
         detected_agents: loaded.detected_agents,
     })
+}
+
+pub(super) fn load_dashboard_rows(shared: &SharedArgs) -> Result<Vec<AllRow>> {
+    let kind = AgentReportKind::Daily;
+    let loaded = load_base_rows(kind, shared, &load_pricing(shared), !shared.no_cost)?;
+    let mut days = finish_rows(kind, loaded.rows, shared);
+    if shared.no_cost {
+        // Price order and labels for fee-only rows can disclose charges even
+        // after the amounts have been stripped from the HTML.
+        for row in days
+            .iter_mut()
+            .flat_map(|day| day.agent_breakdowns.iter_mut().flatten())
+        {
+            row.model_breakdowns.retain(|m| {
+                m.input_tokens > 0
+                    || m.output_tokens > 0
+                    || m.cache_creation_tokens > 0
+                    || m.cache_read_tokens > 0
+                    || m.extra_total_tokens > 0
+            });
+            row.model_breakdowns
+                .sort_by(|a, b| a.model_name.cmp(&b.model_name));
+            row.models_used = row
+                .model_breakdowns
+                .iter()
+                .map(|m| m.model_name.clone())
+                .collect();
+        }
+    }
+    Ok(days)
 }
 
 pub(super) fn load_sections(
@@ -42,10 +72,10 @@ pub(super) fn load_sections(
 ) -> Result<AllSectionsLoadResult> {
     let pricing = load_pricing(shared);
     let daily_base = needs_daily_family(kinds)
-        .then(|| load_base_rows(AgentReportKind::Daily, shared, &pricing))
+        .then(|| load_base_rows(AgentReportKind::Daily, shared, &pricing, false))
         .transpose()?;
     let session_base = needs_session(kinds)
-        .then(|| load_base_rows(AgentReportKind::Session, shared, &pricing))
+        .then(|| load_base_rows(AgentReportKind::Session, shared, &pricing, false))
         .transpose()?;
 
     let daily_detected_agents = daily_base
@@ -101,6 +131,7 @@ fn load_base_rows(
     load_kind: AgentReportKind,
     shared: &SharedArgs,
     pricing: &PricingMap,
+    mark_charge_gaps: bool,
 ) -> Result<AllLoadResult> {
     let mut progress = crate::progress::UsageLoadProgress::new(
         crate::log_level() != Some(0)
@@ -112,6 +143,19 @@ fn load_base_rows(
     let loader_shared = SharedArgs {
         json: true,
         ..shared.clone()
+    };
+    // Only the dashboard needs this flag on each model. Ordinary reports
+    // use check_charges, since a missing receipt cannot be priced from a rate.
+    let recorded_entries = |load: fn(&SharedArgs, &PricingMap) -> Result<Vec<LoadedEntry>>| {
+        let mut entries = load(&loader_shared, pricing)?;
+        if mark_charge_gaps {
+            for entry in &mut entries {
+                if entry.data.cost_usd.is_none() {
+                    entry.missing_pricing_model = entry.model.clone();
+                }
+            }
+        }
+        Ok(entries)
     };
     let mut specs = vec![
         AgentLoadSpec {
@@ -374,12 +418,11 @@ fn load_base_rows(
             agent: BUILT_IN_AGENT_NAMES[19],
             progress_agent: crate::progress::UsageLoadAgent("OpenRouter"),
             load: Box::new(|| {
-                load_priced_summary_agent_rows(
+                load_summary_agent_rows(
                     "openrouter",
                     load_kind,
                     &loader_shared,
-                    pricing,
-                    openrouter::load_entries,
+                    || recorded_entries(openrouter::load_entries),
                     openrouter::summarize_entries,
                 )
             }),
@@ -389,12 +432,11 @@ fn load_base_rows(
             agent: BUILT_IN_AGENT_NAMES[20],
             progress_agent: crate::progress::UsageLoadAgent("Grok Bot"),
             load: Box::new(|| {
-                load_priced_summary_agent_rows(
+                load_summary_agent_rows(
                     "grokbot",
                     load_kind,
                     &loader_shared,
-                    pricing,
-                    grokbot::load_entries,
+                    || recorded_entries(grokbot::load_entries),
                     grokbot::summarize_entries,
                 )
             }),
@@ -596,12 +638,12 @@ fn load_summary_agent_rows(
     let mut entries = load_entries()?;
     let detected = !entries.is_empty();
     filter_loaded_entries_by_date(&mut entries, shared);
-    if matches!(agent, "openrouter" | "grokbot") {
+    if super::uses_recorded_charges(agent) {
         turbotokens_adapter_common::recorded::check_charges(agent, &entries, shared)?;
     }
     let summaries = summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, false),
+        rows: summary_rows(agent, summaries, shared, false),
         detected,
     })
 }
@@ -623,7 +665,7 @@ fn load_pi_format_agent_rows(
         pi::summarize_entries(&entries, kind)?
     };
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, true),
+        rows: summary_rows(agent, summaries, shared, true),
         detected,
     })
 }
@@ -662,7 +704,7 @@ fn filtered_pi_format_agent_rows(
     filter_loaded_entries_by_date(&mut entries, shared);
     let summaries = pi::summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows(agent, summaries, include_project_path),
+        rows: summary_rows(agent, summaries, shared, include_project_path),
         detected,
     })
 }
@@ -674,7 +716,7 @@ fn load_claude_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentR
         let mut summaries = summarize_entry_sessions(&entries)?;
         filter_session_summaries(&mut summaries, shared);
         return Ok(AgentRows {
-            rows: summary_rows("claude", summaries, false),
+            rows: summary_rows("claude", summaries, shared, false),
             detected,
         });
     }
@@ -683,7 +725,7 @@ fn load_claude_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentR
     let detected = !summaries.is_empty();
     filter_daily_summaries_by_date(&mut summaries, shared);
     Ok(AgentRows {
-        rows: summary_rows("claude", summaries, false),
+        rows: summary_rows("claude", summaries, shared, false),
         detected,
     })
 }
@@ -755,14 +797,14 @@ fn load_qwen_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentRow
         let mut summaries = qwen::summarize_entries(&entries, kind)?;
         filter_session_summaries(&mut summaries, shared);
         return Ok(AgentRows {
-            rows: summary_rows("qwen", summaries, false),
+            rows: summary_rows("qwen", summaries, shared, false),
             detected,
         });
     }
     filter_loaded_entries_by_date(&mut entries, shared);
     let summaries = qwen::summarize_entries(&entries, kind)?;
     Ok(AgentRows {
-        rows: summary_rows("qwen", summaries, false),
+        rows: summary_rows("qwen", summaries, shared, false),
         detected,
     })
 }
@@ -812,6 +854,7 @@ fn filter_session_summaries(rows: &mut Vec<UsageSummary>, shared: &SharedArgs) {
 fn summary_rows(
     agent: &'static str,
     summaries: Vec<UsageSummary>,
+    shared: &SharedArgs,
     include_project_path: bool,
 ) -> Vec<AllRow> {
     summaries
@@ -825,8 +868,16 @@ fn summary_rows(
                 .or(summary.session_id.as_ref())?
                 .clone();
             let total_tokens = summary.total_tokens();
+            // A receipt can carry a charge even when no tokens were returned.
+            // Keep token-only reports independent of the recorded price.
             if total_tokens == 0 {
-                return None;
+                // Only the dashboard marks recorded charge gaps. Retain its
+                // warning even if no model returned tokens that day.
+                let unknown_charge = super::uses_recorded_charges(agent)
+                    && summary.model_breakdowns.iter().any(|m| m.missing_pricing);
+                if shared.no_cost || (summary.total_cost <= 0.0 && !unknown_charge) {
+                    return None;
+                }
             }
             let metadata = summary_metadata(&summary, include_project_path);
             Some(AllRow {
@@ -1090,7 +1141,7 @@ mod tests {
         let mut entries = pi::load_entries(shared, Some(store_path), Some(pricing))?;
         filter_loaded_entries_by_date(&mut entries, shared);
         let summaries = pi::summarize_entries(&entries, kind)?;
-        Ok(summary_rows("pi", summaries, true))
+        Ok(summary_rows("pi", summaries, shared, true))
     }
 
     fn usage_fingerprint(rows: &[AllRow]) -> Vec<(String, u64, u64, u64, u64, u64)> {

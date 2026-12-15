@@ -57,6 +57,8 @@ function fits(part,whole) {
   return fields.every(k=>part[k] <= whole[k])
     && costCounts.every(k=>(part[k] ?? 0) <= (whole[k] ?? 0))
     && uncertainTokens(part) <= uncertainTokens(whole)
+    // Zero-cost tokens outside the subset must fit in the remaining usage.
+    && (whole.zeroCostTokens ?? 0) - (part.zeroCostTokens ?? 0) <= whole.totalTokens - part.totalTokens
     && (whole.cost == null || part.cost <= whole.cost + 1e-8 * Math.max(1,whole.cost));
 }
 

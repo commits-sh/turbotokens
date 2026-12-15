@@ -147,3 +147,76 @@ exec "$TURBOTOKENS_BIN" "$@"
   assert.doesNotMatch(failed.stderr,/private-error/);
   assert.equal(existsSync(join(home,"turbotokens.html")),false);
 });
+
+test("scanner warnings keep known subtotals without exposing diagnostics or guessing a rate", {
+  skip:process.platform === "win32",
+}, t=>{
+  const home = mkdtempSync(join(tmpdir(),"tt-devices-warning-"));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const runner = join(home,"reader");
+  const stamp = new Date().toISOString().slice(0,10);
+  const counts = {inputTokens:7,outputTokens:3,cacheReadTokens:0,cacheCreationTokens:0,totalTokens:10,totalCost:0.1};
+  const totals = {...counts,inputTokens:14,outputTokens:6,totalTokens:20,totalCost:0.2};
+  const agents = ["openrouter","codex"].map(agent=>({agent,...counts}));
+  const report = {daily:[{period:stamp,...totals,agents}],totals};
+  writeFileSync(runner,`#!${process.execPath}
+console.error(process.env.WARNING);
+console.log(JSON.stringify(${JSON.stringify(report)}));
+`,{mode:0o700});
+  function collect(warning,noCost=false) {
+    const filename = join(home,"result.html");
+    const result = spawnSync(process.execPath,[cli,"local","--out",filename,...(noCost?["--no-cost"]:[])],{
+      cwd:home,env:{HOME:home,PATH:home,WARNING:warning,TURBOTOKENS_BIN:runner},encoding:"utf8",timeout:10000,
+    });
+    assert.equal(result.status,0,result.stderr);
+    const html = readFileSync(filename,"utf8");
+    rmSync(filename);
+    assert.doesNotMatch(html+result.stderr+result.stdout,/private-fixture/);
+    return read(html).rows;
+  }
+  const warning = "Partial cost for openrouter. 1 record has no recorded charge. /private-fixture";
+  const rows = collect(warning);
+  assert.equal(rows[0].partial,true);
+  assert.equal(rows[0].cost,0.1);
+  assert.ok(!rows[1].partial);
+  for (const prefix of ["WARN  Missing embedded pricing for ","WARN  Missing pricing for "]) {
+    assert.ok(collect(prefix+"private-fixture").every(row=>row.partial));
+  }
+  assert.ok(collect("diagnostic "+warning).every(row=>!row.partial));
+  assert.ok(collect(warning,true).every(row=>row.cost==null && !row.partial));
+});
+
+test("token-only reports omit fee labels and cannot reveal the cost ranking", async () => {
+  const first = device("laptop");
+  const agent = first.report.daily[0].agents[0];
+  const model = agent.modelBreakdowns[0];
+  agent.modelBreakdowns.push({modelName:"hidden-fee",inputTokens:0,outputTokens:0,cost:0.01});
+  model.cost -= 0.01;
+  const counts = async () => read(await render([first],{...range,noCost:true})).rows;
+  const before = await counts();
+  assert.ok(before.every(row => row.model !== "hidden-fee" && row.cost == null));
+  for (const day of first.report.daily) for (const item of day.agents) item.modelBreakdowns.reverse();
+  assert.deepEqual(await counts(),before);
+});
+
+test("a missing fee-only day or agent cannot disguise the same token history", async () => {
+  const fee = {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:0.05};
+  const older = device("older");
+  for (const separate of [true,false]) {
+    const next = device("next");
+    if (separate) {
+      next.report.daily.push({period:"2026-12-09",totalTokens:0,totalCost:fee.totalCost,agents:[fee]});
+    } else {
+      next.report.daily[0].agents.push(fee);
+      next.report.daily[0].totalCost += fee.totalCost;
+    }
+    next.report.totals.totalCost += fee.totalCost;
+    const options = {...range,since:"2026-12-09"};
+    for (const files of [[older,next],[next,older]]) {
+      for (const noCost of [false,true])
+        await assert.rejects(render(files,{...options,noCost}),/identical usage/);
+    }
+    const rows = read(await render([next],options)).rows;
+    assert.equal(rows.find(row=>row.agent==="openrouter").cost,0.05);
+  }
+});

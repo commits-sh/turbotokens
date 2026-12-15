@@ -47,9 +47,25 @@ async function collect(name, {since, until, noCost}, signal) {
     : ["ssh", ["-n","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=10",
         name, "turbotokens", ...args]];
   try {
-    const {stdout} = await run(...command, {signal, timeout:60_000, maxBuffer:LIMIT, windowsHide:true});
+    const {stdout,stderr} = await run(...command, {signal, timeout:60_000, maxBuffer:LIMIT, windowsHide:true});
     const report = JSON.parse(stdout);
-    return {name:name+".json", report, size:Buffer.byteLength(stdout)};
+    // Daily JSON predates coverage flags. Keep only the affected source,
+    // never diagnostic text. A price-table warning has no agent scope.
+    const partial = new Set();
+    if (!noCost) for (const line of stderr.split("\n")) {
+      if (line.startsWith("Partial cost for ")) {
+        partial.add(/^Partial cost for (openrouter|grokbot)\./i.exec(line)?.[1].toLowerCase() ?? "*");
+      } else if (/^WARN  Missing (?:embedded )?pricing for /.test(line)) {
+        partial.add("*");
+      }
+    }
+    // Older readers can warn about a provider but omit its zero-token rows.
+    for (const agent of partial) {
+      if (agent !== "*" && !report.daily?.some(day => day.agents?.some(row => row.agent === agent))) {
+        partial.add("*");
+      }
+    }
+    return {name:name+".json", report, partial, size:Buffer.byteLength(stdout)};
   } catch (error) {
     // Child stderr and malformed output can include paths or private records.
     const reason = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "Report exceeds 32 MiB."
@@ -78,7 +94,7 @@ function checkHistory(chart, device, report, first, last, noCost) {
     if (Math.abs(amount - actual.totalCost) > 1e-7 + 1e-12 * amount)
       throw Error(`${device} cost does not match the ${level} total.`);
   }
-  const signature = [], total = totals();
+  const total = totals();
   for (const row of report.daily) {
     const day = chart.dayIndex(row?.period);
     if (day < first || day > last) throw Error(`${device} returned days outside the requested UTC range.`);
@@ -94,14 +110,11 @@ function checkHistory(chart, device, report, first, last, noCost) {
         total[key] = chart.count(total[key] + counts[i]);
       }
       if (!noCost) daily.totalCost += chart.cost(agent.totalCost) ?? 0;
-      signature.push(JSON.stringify([day,chart.label(agent.agent),...counts]));
     }
     check(row,daily,"daily");
     total.totalCost += daily.totalCost;
   }
   check(report.totals,total,"report");
-  // Two copies can have different price tables, row orders or model detail.
-  return signature.sort().join("\n");
 }
 
 export async function render(files, {since, until, noCost}) {
@@ -116,18 +129,28 @@ export async function render(files, {since, until, noCost}) {
   const chart = vm.createContext({}, {codeGeneration:{strings:false,wasm:false}});
   vm.runInContext(analytics, chart, {filename:"dashboard.html"});
   const first = chart.dayIndex(since), last = chart.dayIndex(until);
-  const histories = new Set();
   for (const {name,report} of files) {
     const device = name.replace(/\.json$/i,"");
-    const signature = checkHistory(chart,device,report,first,last,noCost);
-    if (histories.has(signature))
-      throw Error("Two readers returned identical usage. Choose each history only once.");
-    histories.add(signature);
+    checkHistory(chart,device,report,first,last,noCost);
   }
-  const rows = chart.combine(files);
+  let rows = chart.combine(files);
+  if (noCost) {
+    rows = rows.filter(row => row.tokens > 0);
+    rows.sort((a,b) => a.day - b.day || a.device.localeCompare(b.device)
+      || a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model));
+  }
+  const warnings = new Map(files.map(file => [file.name.replace(/\.json$/i,""), file.partial]));
+  for (const row of rows) {
+    if (noCost) {
+      row.cost = null;
+      delete row.partial;
+      delete row.recordedZero;
+    } else {
+      const partial = warnings.get(row.device);
+      if (partial?.has("*") || partial?.has(row.agent.toLowerCase())) row.partial = true;
+    }
+  }
   chart.summarize(rows);
-  // Normalized rows omit paths, project names and any other source metadata.
-  if (noCost) for (const row of rows) row.cost = null;
   const data = JSON.stringify({rows, since, until, timezone:"UTC"})
     .replaceAll("<","\\u003c").replaceAll(">","\\u003e").replaceAll("&","\\u0026");
   return template.replace(boot,"load(report.rows,false,report)")

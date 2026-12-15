@@ -196,3 +196,53 @@ test("the downloadable page has no external dependencies", () => {
   assert.doesNotMatch(html,/<script[^>]+src=|<link[^>]+href="https?:|<iframe|fetch\(|XMLHttpRequest|innerHTML/);
   assert.equal(JSON.parse(block("report-data")),null);
 });
+
+test("an explicit zero charge is usable, while zero without coverage stays ambiguous", () => {
+  const free = read({agent:"openrouter",totalCost:0,modelBreakdowns:[{...model,cost:0,missingPricing:false}]});
+  const summary = summarize(free);
+  assert.equal(summary.cost,0);
+  assert.equal(summary.partial,false);
+  assert.equal(summary.perK,0);
+  assert.match(csv(free),/recorded zero/);
+  const absent = read({agent:"openrouter",totalCost:undefined,modelBreakdowns:[{...model,cost:0,missingPricing:false}]});
+  assert.equal(summarize(absent).cost,null);
+  assert.equal(summarize(absent).partial,true);
+});
+
+test("an unpriced fee can make a paid subtotal incomplete even with no extra tokens", () => {
+  const fee = {modelName:"fee", inputTokens:0, outputTokens:0, cost:0, missingPricing:true};
+  const mixed = read({agent:"openrouter",modelBreakdowns:[model,fee]});
+  const summary = summarize(mixed);
+  assert.equal(summary.tokens,85);
+  assert.equal(summary.cost,1.25);
+  assert.equal(summary.partial,true);
+  assert.equal(summary.perK,null);
+  assert.equal(periodChanges([],mixed,"agent")[0].costChange,null);
+  const fallback = read({modelBreakdowns:[model,{...fee,inputTokens:100}]});
+  assert.equal(summarize(fallback).partial,true);
+});
+
+test("mixed reader versions cannot count a mirrored history twice", () => {
+  const fee = {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:0.05};
+  const one = {name:"first.json", report:report()};
+  const copy = {name:"second.json", report:report({modelBreakdowns:[]})};
+  copy.report.daily.push({period:"2026-12-02",agents:[fee]});
+  assert.throws(()=>combine([one,copy]),/identical usage/);
+  copy.report.daily.pop();
+  copy.report.daily[0].agents.push(fee);
+  assert.throws(()=>combine([copy,one]),/identical usage/);
+  // An extra reasoning token has no named category, but changes the history.
+  copy.report.daily[0].agents[0].totalTokens++;
+  assert.equal(summarize(combine([copy,one])).tokens,171);
+});
+
+test("standalone fee histories distinguish different charges and reject copies", () => {
+  const charge = (name,amount) => ({name,report:{daily:[{period:"2026-12-01",agents:[
+    {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:amount},
+  ]}]}});
+  const first = charge("one.json",0.05);
+  assert.throws(()=>combine([first,charge("mirror.json",0.05)]),/identical usage/);
+  const summary = summarize(combine([first,charge("two.json",0.07)]));
+  assert.equal(summary.tokens,0);
+  assert.ok(Math.abs(summary.cost-0.12)<1e-9);
+});

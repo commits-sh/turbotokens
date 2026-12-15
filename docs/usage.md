@@ -63,15 +63,29 @@ before the command runs. The comparison reads the previous file and never
 updates it. Check the exit status before accepting the candidate. On a failed
 check the command exits with empty stdout before applying any jq filter.
 
-The comparison rejects lost months, agents or models, lower token totals,
-and cost decreases or changes on unchanged counts over half a cent. It also
-checks the four token categories combined for each model. The saved
-report's model totals must agree with its per-agent breakdowns. The new
-report must contain valid, nonnegative costs, including for newly observed
-months, agents and models. A legitimate rename
-or correction can trigger review. Compare both reports before accepting a
-new baseline. A missing event masked by new activity within the same bucket
-may still go undetected. This option covers unified monthly JSON commands only.
+The comparison rejects missing months, agents or models and lower token
+totals. It flags cost decreases of more than half a cent. When token
+counts stay the same, it flags increases over half a cent too. Every
+new month, agent and model must have a valid, nonnegative cost.
+
+Through v1.4.0 the check combines each model's four token categories.
+Version 1.4.1 checks input, output, cache creation and cache reads
+separately for each agent and model within a month. For example, adding
+2,000 input tokens cannot hide the loss of 900 cache reads. The check
+also tracks usage without a model name and tokens included only in an
+agent's total, such as Grok reasoning. The saved report's category counts
+must agree across its monthly, agent and model breakdowns. Codex retains
+the provider's reported total, which can differ from the category sum.
+
+Saved JSON omits per-model reasoning counts. If only reasoning grows,
+the check can confirm growth when a model's new reasoning count exceeds
+the entire agent's previous count. Otherwise, a price increase above
+the tolerance still requires review.
+
+Review both reports before accepting a new baseline. A legitimate rename
+or correction can trigger review. New usage in the same category, model,
+agent and month can still mask a missing event. This option covers unified
+monthly JSON commands only.
 
 ## Offline dashboard
 
@@ -90,6 +104,16 @@ turbotokens dashboard --demo --out sample.html
 ```
 
 The default output path is `turbotokens.html`. Existing files are protected. `--out -` writes to stdout. The command runs offline. `--demo` skips agent discovery. A personal HTML export can include device or model identifiers and usage dates. See the [data guide](../examples/README.md#interpret-the-numbers) for metric definitions and limitations.
+
+### Read a cost subtotal
+
+| Receipt | What the dashboard shows |
+| --- | --- |
+| Confirmed zero charge | $0 |
+| A charge is missing | Known subtotal, with affected comparisons left blank |
+| A paid request with zero tokens | The fee still contributes to the cost for that day |
+
+Use v1.4.1 for the fee-only day fix. A mixed fleet can still understate costs when an older reader omits a charge. [Compare separate histories](../examples/README.md#bring-your-own-history) with the same date range and pricing settings.
 
 ## Choose a local source
 
