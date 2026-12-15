@@ -501,6 +501,23 @@ function sampleRows(data) {
        tokens: input + write + read + output, cost: amount }));
 }
 
+// A reader can omit fee-only days or return different model detail and rates
+// for the same underlying logs. Compare the day and agent counts in both
+// import paths. With no tokens, use the recorded charges as the evidence.
+function historyKey(report) {
+  const usage = [], fees = [];
+  for (const {period, agents} of report.daily) {
+    const day = dayIndex(period);
+    for (const agent of agents) {
+      const name = label(agent.agent);
+      const counts = tokensOf(agent);
+      if (counts.tokens) usage.push(JSON.stringify([day, name, ...quantities.map(k => counts[k])]));
+      else fees.push(JSON.stringify([day, name, cost(agent.totalCost)]));
+    }
+  }
+  return (usage.length ? usage : fees).sort().join("\n");
+}
+
 function combine(files) {
   const names = new Set();
   const histories = new Set();
@@ -510,11 +527,7 @@ function combine(files) {
     if (names.has(device)) throw Error("Use a different file name for each device.");
     names.add(device);
     const parsed = parseReport(report, device);
-    // Compare counts independently of JSON key order, dates' sort order and
-    // price-table versions. Partial overlap cannot be detected from totals.
-    const signature = parsed.map(row =>
-      JSON.stringify([row.day, row.agent, row.model, ...quantities.map(k => row[k])])
-    ).sort().join("\n");
+    const signature = historyKey(report);
     if (signature && histories.has(signature))
       throw Error("Two files have identical usage. Choose each history only once.");
     histories.add(signature);

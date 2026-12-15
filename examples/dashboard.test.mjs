@@ -221,3 +221,28 @@ test("an unpriced fee can make a paid subtotal incomplete even with no extra tok
   const fallback = read({modelBreakdowns:[model,{...fee,inputTokens:100}]});
   assert.equal(summarize(fallback).partial,true);
 });
+
+test("mixed reader versions cannot count a mirrored history twice", () => {
+  const fee = {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:0.05};
+  const one = {name:"first.json", report:report()};
+  const copy = {name:"second.json", report:report({modelBreakdowns:[]})};
+  copy.report.daily.push({period:"2026-12-02",agents:[fee]});
+  assert.throws(()=>combine([one,copy]),/identical usage/);
+  copy.report.daily.pop();
+  copy.report.daily[0].agents.push(fee);
+  assert.throws(()=>combine([copy,one]),/identical usage/);
+  // An extra reasoning token has no named category, but changes the history.
+  copy.report.daily[0].agents[0].totalTokens++;
+  assert.equal(summarize(combine([copy,one])).tokens,171);
+});
+
+test("standalone fee histories distinguish different charges and reject copies", () => {
+  const charge = (name,amount) => ({name,report:{daily:[{period:"2026-12-01",agents:[
+    {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:amount},
+  ]}]}});
+  const first = charge("one.json",0.05);
+  assert.throws(()=>combine([first,charge("mirror.json",0.05)]),/identical usage/);
+  const summary = summarize(combine([first,charge("two.json",0.07)]));
+  assert.equal(summary.tokens,0);
+  assert.ok(Math.abs(summary.cost-0.12)<1e-9);
+});

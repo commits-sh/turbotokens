@@ -94,7 +94,7 @@ function checkHistory(chart, device, report, first, last, noCost) {
     if (Math.abs(amount - actual.totalCost) > 1e-7 + 1e-12 * amount)
       throw Error(`${device} cost does not match the ${level} total.`);
   }
-  const signature = [], total = totals();
+  const total = totals();
   for (const row of report.daily) {
     const day = chart.dayIndex(row?.period);
     if (day < first || day > last) throw Error(`${device} returned days outside the requested UTC range.`);
@@ -110,14 +110,11 @@ function checkHistory(chart, device, report, first, last, noCost) {
         total[key] = chart.count(total[key] + counts[i]);
       }
       if (!noCost) daily.totalCost += chart.cost(agent.totalCost) ?? 0;
-      signature.push(JSON.stringify([day,chart.label(agent.agent),...counts]));
     }
     check(row,daily,"daily");
     total.totalCost += daily.totalCost;
   }
   check(report.totals,total,"report");
-  // Two copies can have different price tables, row orders or model detail.
-  return signature.sort().join("\n");
 }
 
 export async function render(files, {since, until, noCost}) {
@@ -132,13 +129,9 @@ export async function render(files, {since, until, noCost}) {
   const chart = vm.createContext({}, {codeGeneration:{strings:false,wasm:false}});
   vm.runInContext(analytics, chart, {filename:"dashboard.html"});
   const first = chart.dayIndex(since), last = chart.dayIndex(until);
-  const histories = new Set();
   for (const {name,report} of files) {
     const device = name.replace(/\.json$/i,"");
-    const signature = checkHistory(chart,device,report,first,last,noCost);
-    if (histories.has(signature))
-      throw Error("Two readers returned identical usage. Choose each history only once.");
-    histories.add(signature);
+    checkHistory(chart,device,report,first,last,noCost);
   }
   let rows = chart.combine(files);
   if (noCost) {

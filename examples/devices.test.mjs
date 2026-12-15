@@ -198,3 +198,25 @@ test("token-only reports omit fee labels and cannot reveal the cost ranking", as
   for (const day of first.report.daily) for (const item of day.agents) item.modelBreakdowns.reverse();
   assert.deepEqual(await counts(),before);
 });
+
+test("a missing fee-only day or agent cannot disguise the same token history", async () => {
+  const fee = {agent:"openrouter",inputTokens:0,outputTokens:0,totalTokens:0,totalCost:0.05};
+  const older = device("older");
+  for (const separate of [true,false]) {
+    const next = device("next");
+    if (separate) {
+      next.report.daily.push({period:"2026-12-09",totalTokens:0,totalCost:fee.totalCost,agents:[fee]});
+    } else {
+      next.report.daily[0].agents.push(fee);
+      next.report.daily[0].totalCost += fee.totalCost;
+    }
+    next.report.totals.totalCost += fee.totalCost;
+    const options = {...range,since:"2026-12-09"};
+    for (const files of [[older,next],[next,older]]) {
+      for (const noCost of [false,true])
+        await assert.rejects(render(files,{...options,noCost}),/identical usage/);
+    }
+    const rows = read(await render([next],options)).rows;
+    assert.equal(rows.find(row=>row.agent==="openrouter").cost,0.05);
+  }
+});

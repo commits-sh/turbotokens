@@ -45,7 +45,16 @@ Open `turbotokens.html` locally. Choose **Device** to compare machines. Filter b
 - Only daily aggregates travel over SSH. The HTML includes device aliases, dates, agents, models, token counts and estimated costs. Use `--last 14 --no-cost --out counts.html` to omit costs and change the window and filename. New files are owner-only on Unix. Keep them private.
 - **Known cost** is a subtotal. A missing receipt flags that agent across the device’s selected dates. A missing rate without an agent name flags the whole device. The report drops the warning text and leaves affected comparisons blank. Older readers can miss these warnings.
 - An unreachable reader, empty history, inconsistent total or response outside the requested dates stops the export. No existing file is overwritten. Each reader has a 60-second timeout. The combined JSON limit is 32 MiB.
-- Count each history once. The script rejects histories with identical daily counts by agent and token category, even when model details or prices differ. Partial overlap from synced logs can still inflate totals. Use the same pricing configuration across machines. [Watch the live chart](#open-the-live-chart) for current rates.
+- Count each history once. Partial overlap from synced logs can still inflate totals. Use the same pricing configuration across machines. [Watch the live chart](#open-the-live-chart) for current rates.
+
+**Why did two devices match?** The script and the offline dashboard share these checks.
+
+| Reports contain | What triggers a duplicate warning |
+| --- | --- |
+| Tokens | Same daily counts by agent and token category, even if prices, model details or fee-only days differ |
+| Only fees | Same dates, agents and charges, even if model names differ |
+
+A reader upgrade can reveal a fee that another reader missed. Keep the more complete copy. If two separate machines happen to match on every field above, inspect their reports separately. The daily totals alone cannot prove where a session came from.
 
 ### Bring your own history
 
