@@ -9,15 +9,25 @@
 
 # Turbo Tokens by [Commits](https://www.npmjs.com/org/commits-sh)
 
-Track Claude Code, Codex, Antigravity and other coding agents from local logs. See which models drove spending, how much input came from cache and what changed in the last minute.
+**Stream AI token usage as your agents work.** Watch the live terminal dashboard for Claude Code or replace `claude` with `codex`.
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest --last 7
+npx --allow-scripts=turbotokens turbotokens@latest live --agent claude --offline
 ```
 
-With npm 11 or earlier, use `npx turbotokens@latest --last 7`. The npm 12 option above lets only Turbo Tokens run its installer. It downloads and checks the native binary. If you prefer to skip install scripts, use the [native downloads](https://github.com/commits-sh/turbotokens/releases/latest).
+With npm 11 or earlier, omit `--allow-scripts=turbotokens`. [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) are also available.
 
-[Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon, macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
+[Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon and macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
+
+## Stream to another app
+
+After installation, run one persistent reader. The first line reports today's totals. Replace the previous total for that device, agent and date on every subsequent line. Repeated values can be idle heartbeats.
+
+```sh
+turbotokens stream --agent codex --totals --timezone UTC --offline --no-cost
+```
+
+[JSON fields and examples](https://github.com/commits-sh/turbotokens/tree/main/examples#read-the-live-feed) · [Verify an opt-in Mac feed](https://github.com/commits-sh/turbotokens/tree/main/examples/signed-feed)
 
 ## Open an offline dashboard
 
