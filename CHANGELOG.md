@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2 · 2026-12-15
+
+- Count separate Codex updates even when their timestamps and token increases match. Turbo Tokens checks how far the session counter advanced and still skips repeated snapshots and matching copies. The live stream and reports use the same rule.
+
 ## 1.4.1 · 2026-12-15
 
 - Find a model across agents with [`turbotokens models`](docs/usage.md#find-a-model). Search by name without losing its overall rank, or sort the full list by tokens, output or known cost.

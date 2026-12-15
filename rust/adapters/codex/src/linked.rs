@@ -94,15 +94,15 @@ pub fn selected_entries(
             .map(|g| (g.dir.as_path(), g.files.as_slice())),
         shared.single_thread,
     );
-    let mut events = Vec::<(CodexTokenUsageEvent, bool)>::new();
-    let mut indexes = HashMap::<_, usize>::new();
+    let mut events = Vec::<(CodexTokenUsageEvent, u64, bool)>::new();
+    let mut indexes = crate::positions::Positions::<_, usize>::default();
     for group in &files.groups {
         for path in group.files.iter().filter(|p| files.linked.contains_key(*p)) {
             visit_timed_file(
                 &group.dir,
                 path,
                 replay.replay_prefix(path),
-                |mut event, timed| {
+                |mut event, position, timed| {
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());
                     };
@@ -111,25 +111,27 @@ pub fn selected_entries(
                     };
                     let model = model_aliases::resolve_model_name(raw).into_owned();
                     let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
-                    if let Some(index) = indexes.get(&key) {
-                        let (retained, known_time) = &mut events[*index];
+                    let (index, added) = indexes.record(key, position, || events.len());
+                    if !added {
+                        let (retained, _, known_time) = &mut events[*index];
                         retained.service_tier =
                             merge_codex_service_tiers(retained.service_tier, event.service_tier);
                         *known_time |= timed;
                     } else {
-                        indexes.insert(key, events.len());
                         event.model = Some(model);
-                        events.push((event, timed));
+                        events.push((event, position, timed));
                     }
                     Ok(())
                 },
             )?;
         }
     }
+    drop(indexes);
     let mut entries = Vec::with_capacity(events.len());
     let tz = parse_tz(shared.timezone.as_deref());
     let speed = resolve_codex_speed(CodexSpeed::Auto);
-    for (event, timed) in events {
+    let mut emitted = HashSet::new();
+    for (event, position, timed) in events {
         let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
             continue;
         };
@@ -139,6 +141,10 @@ pub fn selected_entries(
         let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
+        // Preserve existing IDs. Only previously collapsed turns need a suffix.
+        if !emitted.insert(hasher.finish()) {
+            position.hash(&mut hasher);
+        }
         let clock = if !timed { Clock::FileDay } else { Clock::Turn };
         let mut request = CodexModelUsage::default();
         add_model_usage(&mut request, &event, &model, true);
@@ -168,4 +174,62 @@ pub fn selected_entries(
         entries.push(Sample { entry, clock });
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turbotokens_test_support::fs_fixture;
+
+    #[test]
+    fn linked_turn_ids_distinguish_advancing_counters_with_equal_last_usage() {
+        let row = |n: u64| {
+            serde_json::json!({
+                "timestamp": "2026-07-27T18:00:00.123Z", "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "model": "gpt-5",
+                    "last_token_usage": {"input_tokens": 120, "output_tokens": 10},
+                    "total_token_usage": {"input_tokens": 120 * n, "output_tokens": 10 * n}
+                }}
+            })
+            .to_string()
+        };
+        let history = [row(1), row(2), row(2)].join("\n");
+        // The copy with no cumulative evidence arrives first. It cannot
+        // erase the distinction between two proven advances in the full log.
+        let mut copy: serde_json::Value = serde_json::from_str(&row(1)).unwrap();
+        copy["payload"]["info"]
+            .as_object_mut()
+            .unwrap()
+            .remove("total_token_usage");
+        let fixture = fs_fixture!({
+            "sessions/last.jsonl": copy.to_string(),
+            "sessions/a.jsonl": &history,
+            "sessions/copy.jsonl": &history,
+        });
+        let paths = vec![
+            fixture.path("sessions/last.jsonl"),
+            fixture.path("sessions/a.jsonl"),
+            fixture.path("sessions/copy.jsonl"),
+        ];
+        let files = SelectedFiles {
+            linked: paths
+                .iter()
+                .map(|path| {
+                    (
+                        path.clone(),
+                        (SourceFile::file(path.clone()).unwrap(), None),
+                    )
+                })
+                .collect(),
+            groups: vec![crate::paths::CodexUsageFileGroup {
+                dir: fixture.path("sessions"),
+                files: paths,
+            }],
+        };
+        let rows =
+            selected_entries(&files, &SharedArgs::default(), &PricingMap::default()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].entry.data.message.id, rows[1].entry.data.message.id);
+    }
 }

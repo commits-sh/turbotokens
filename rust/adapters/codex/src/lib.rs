@@ -8,6 +8,7 @@ pub use linked::{SelectedFiles, selected_entries};
 mod loader;
 mod parser;
 mod paths;
+mod positions;
 mod replay;
 mod report;
 mod speed;

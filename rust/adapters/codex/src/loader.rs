@@ -6,8 +6,8 @@ use std::{
 use compact_str::CompactString;
 
 use crate::{
-    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size, cli::SharedArgs, fast::FxHashMap,
-    merge_codex_service_tiers, progress,
+    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size, cli::SharedArgs,
+    merge_codex_service_tiers, positions::Positions, progress,
 };
 
 use super::{
@@ -25,7 +25,7 @@ pub fn load_codex_events_from_directory(
 ) -> Result<Vec<CodexTokenUsageEvent>> {
     let files = collect_codex_usage_files(sessions_dir);
     let replay_plan = CodexReplayPlan::new([(sessions_dir, files.as_slice())], single_thread);
-    let mut events = if single_thread {
+    let events = if single_thread {
         files
             .iter()
             .flat_map(|file| read_codex_session_file(sessions_dir, file, &replay_plan))
@@ -33,8 +33,7 @@ pub fn load_codex_events_from_directory(
     } else {
         read_codex_session_files_parallel(sessions_dir, &files, &replay_plan)
     };
-    dedupe_codex_events(&mut events);
-    Ok(events)
+    Ok(dedupe_codex_events(events))
 }
 
 pub fn load_codex_events(shared: &SharedArgs) -> Result<Vec<CodexTokenUsageEvent>> {
@@ -75,15 +74,17 @@ fn load_codex_events_from_sources(
         };
         events.append(&mut source_events);
     }
-    dedupe_codex_events(&mut events);
-    Ok(events)
+    Ok(dedupe_codex_events(events))
 }
+
+// The position is private deduplication metadata, outside the public event.
+type PositionedEvent = (CodexTokenUsageEvent, u64);
 
 fn read_codex_session_files_parallel(
     sessions_dir: &Path,
     files: &[PathBuf],
     replay_plan: &CodexReplayPlan,
-) -> Vec<CodexTokenUsageEvent> {
+) -> Vec<PositionedEvent> {
     let worker_count = thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1)
@@ -132,24 +133,24 @@ fn read_codex_session_file(
     sessions_dir: &Path,
     path: &Path,
     replay_plan: &CodexReplayPlan,
-) -> Vec<CodexTokenUsageEvent> {
+) -> Vec<PositionedEvent> {
     let mut events = Vec::new();
     let _ = visit_codex_session_file(
         sessions_dir,
         path,
         replay_plan.replay_prefix(path),
-        |event| {
-            events.push(event);
+        |event, position| {
+            events.push((event, position));
             Ok(())
         },
     );
     events
 }
 
-fn dedupe_codex_events(events: &mut Vec<CodexTokenUsageEvent>) {
-    let mut indexes = FxHashMap::<_, usize>::default();
+fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent> {
+    let mut indexes = Positions::<_, usize>::default();
     let mut deduped = Vec::<CodexTokenUsageEvent>::with_capacity(events.len());
-    for event in events.drain(..) {
+    for (event, position) in events {
         let key = (
             CompactString::new(&event.timestamp),
             event.model.as_deref().map(CompactString::new),
@@ -159,16 +160,16 @@ fn dedupe_codex_events(events: &mut Vec<CodexTokenUsageEvent>) {
             event.reasoning_output_tokens,
             event.total_tokens,
         );
-        if let Some(index) = indexes.get(&key).copied() {
-            let retained = &mut deduped[index];
+        let (index, added) = indexes.record(key, position, || deduped.len());
+        if !added {
+            let retained = &mut deduped[*index];
             retained.service_tier =
                 merge_codex_service_tiers(retained.service_tier, event.service_tier);
         } else {
-            indexes.insert(key, deduped.len());
             deduped.push(event);
         }
     }
-    *events = deduped;
+    deduped
 }
 
 #[cfg(test)]
@@ -396,9 +397,9 @@ mod tests {
 
     #[test]
     fn dedupes_matching_codex_usage_events_from_distinct_sessions() {
-        let mut events = vec![codex_event("session-a"), codex_event("session-b")];
+        let events = vec![codex_event("session-a"), codex_event("session-b")];
 
-        dedupe_codex_events(&mut events);
+        let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].session_id, "session-a");
@@ -410,11 +411,11 @@ mod tests {
         let mut fast = codex_event("session-b");
         fast.service_tier = Some(crate::CodexServiceTier::Fast);
 
-        for mut events in [
+        for events in [
             vec![unclassified.clone(), fast.clone()],
             vec![fast.clone(), unclassified.clone()],
         ] {
-            dedupe_codex_events(&mut events);
+            let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
 
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].service_tier, Some(crate::CodexServiceTier::Fast));
@@ -428,11 +429,11 @@ mod tests {
         let mut fast = codex_event("session-b");
         fast.service_tier = Some(crate::CodexServiceTier::Fast);
 
-        for mut events in [
+        for events in [
             vec![standard.clone(), fast.clone()],
             vec![fast.clone(), standard.clone()],
         ] {
-            dedupe_codex_events(&mut events);
+            let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
 
             assert_eq!(events.len(), 1);
             assert_eq!(
