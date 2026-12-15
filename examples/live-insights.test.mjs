@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {accept, demoReport, invocation, parseSources, snapshot} from "./live.mjs";
+import {accept, demoReport, invocation, nextPublishAt, parseSources, snapshot} from "./live.mjs";
 
 const cli = fileURLToPath(new URL("./live.mjs", import.meta.url));
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/live-insights.json",import.meta.url),"utf8"));
@@ -98,6 +98,44 @@ test("device names group case-insensitively and stale agents retain only today's
   assert.ok(midnight.devices.every(d=>d.totalTokens===null && !d.insights.last60s));
 });
 
+test("a quiet reader stops counting as active before its observation expires", ()=>{
+  const all = sources();
+  const sample = structuredClone(fixture[1].sample);
+  sample.insights.lastActivityInWindowAt = new Date(now-89_100).toISOString();
+  accept(all[1],sample,options);
+  const next = time=>nextPublishAt(all,snapshot(all,time,options),time);
+  assert.equal(next(now),now+901);
+  assert.equal(next(now+900),now+901);
+  const before = snapshot(all,now+900,options);
+  const after = snapshot(all,now+901,options);
+  assert.equal(before.insights.activeSources,4);
+  assert.equal(after.insights.activeSources,3);
+  assert.equal(after.insights.reportingSources,4);
+  assert.deepEqual(after.devices.map(d=>d.insights.activeSources),[1,2]);
+  assert.equal(after.totalTokens,before.totalTokens);
+  assert.equal(next(now+901),now+65_001);
+});
+
+test("only live observations with activity schedule a change, including a clock slightly ahead", ()=>{
+  const [reader,idle] = sources();
+  const all = [reader,idle];
+  const next = time=>nextPublishAt(all,snapshot(all,time,options),time);
+  const future = structuredClone(fixture[0].sample);
+  future.insights.lastActivityInWindowAt = new Date(now-500).toISOString();
+  accept(reader,future,options);
+  const empty = structuredClone(fixture[1].sample);
+  empty.insights.lastActivityInWindowAt = null;
+  empty.insights.tokensByMinute.fill(0);
+  empty.insights.last300s = empty.insights.last60s;
+  accept(idle,empty,options);
+  assert.equal(snapshot(all,now-1000,options).insights.activeSources,0);
+  assert.equal(next(now-1000),now-500);
+  assert.equal(snapshot(all,now-500,options).insights.activeSources,1);
+  assert.equal(next(now-500),now+89_501);
+  reader.closed = true;
+  assert.equal(next(now),now+90_000);
+});
+
 test("recent windows can span UTC midnight and expose the actual endpoints of each reader", ()=>{
   const [a,b] = sources();
   const at = Date.parse("2026-12-13T00:00:01Z");
@@ -174,6 +212,22 @@ test("inconsistent nested counts and prices cannot replace a good reading", ()=>
   }
   const row = {...fixture[0].sample,insights:undefined};
   assert.throws(()=>accept(source,row,options),/stream --insights/);
+});
+
+test("zero estimates must cover every token, unless billing was redacted", ()=>{
+  const [source] = sources();
+  const before = structuredClone(source.last);
+  for (const part of [r=>r.insights.modelsToday[0],r=>r.insights.last60s,r=>r.insights.last300s]) {
+    const sample = structuredClone(fixture[0].sample);
+    part(sample).cost = 0;
+    assert.throws(()=>accept(source,sample,options),/Invalid totals/);
+    assert.deepEqual(source.last,before);
+  }
+  const sample = {...fixture[0].sample,cost:0};
+  sample.insights = structuredClone(sample.insights);
+  sample.insights.last60s.cost = 0;
+  assert.ok(accept(source,sample,{...options,noCost:true}));
+  assert.doesNotMatch(JSON.stringify(snapshot([source],now,options)),/cost|charge|unpriced/i);
 });
 
 test("unmatched spend remains visible even when every token has a model", ()=>{

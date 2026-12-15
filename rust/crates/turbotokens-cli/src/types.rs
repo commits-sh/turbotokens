@@ -9,6 +9,7 @@ pub enum Command {
     Monthly(SharedArgs),
     Weekly(WeeklyArgs),
     Session(SessionArgs),
+    Models(ModelsArgs),
     Blocks(BlocksArgs),
     Statusline(StatuslineArgs),
     Live(LiveArgs),
@@ -104,6 +105,21 @@ pub struct WeeklyArgs {
 pub struct SessionArgs {
     pub shared: SharedArgs,
     pub id: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ModelsArgs {
+    pub shared: SharedArgs,
+    pub filter: Option<String>,
+    pub sort: ModelSort,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ModelSort {
+    #[default]
+    Tokens,
+    Output,
+    Cost,
 }
 
 #[derive(Clone)]

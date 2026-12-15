@@ -6,10 +6,10 @@ use turbotokens_cli::{
     ANTIGRAVITY_AGENT_REPORTS, AgentCommandArgs, AgentReportKind, BlocksArgs, CliConfig,
     CodexSpeed, Command, CompletionShell, CompletionsArgs, CostMode, CostSource, DaemonAction,
     DaemonArgs, DailyArgs, DashboardArgs, GEMINI_AGENT_REPORTS, HERMES_AGENT_REPORTS, HeatmapArgs,
-    ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS,
-    OPENCODE_AGENT_REPORTS, OPENROUTER_AGENT_REPORTS, PERIOD_AGENT_REPORTS, STANDARD_AGENT_REPORTS,
-    SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
-    WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
+    ImportArgs, LimitsArgs, LimitsScope, LiveAgent, LiveArgs, MUSE_AGENT_REPORTS, ModelSort,
+    ModelsArgs, OPENCODE_AGENT_REPORTS, OPENROUTER_AGENT_REPORTS, PERIOD_AGENT_REPORTS,
+    STANDARD_AGENT_REPORTS, SessionArgs, SharedArgs, SortOrder, StatuslineArgs, VisualBurnRate,
+    WeekDay, WeeklyArgs, WrappedArgs, ZCODE_AGENT_REPORTS, normalize_date_bound,
 };
 
 use crate::Cli;
@@ -88,16 +88,21 @@ impl Cli {
         if let Some(message) = report_flag_alias_error(&parser.args) {
             return Err(message);
         }
-        if let Some(message) = agent_filter_option_error(&parser.args) {
+        let tokens = command_tokens(&parser.args);
+        if let Some(message) = agent_filter_option_error(&parser.args, &tokens) {
             return Err(message);
         }
-        if let Some(message) = unsupported_agent_report_error(&parser.args) {
+        if let Some(message) = unsupported_agent_report_error(&tokens) {
             return Err(message);
         }
         if let Some(message) = config.config_error() {
             return Err(message.to_string());
         }
         let mut shared = SharedArgs::with_defaults();
+        // Rank the largest model first unless the config or CLI overrides it.
+        if matches!(tokens.first(), Some(command) if command == "models") {
+            shared.order = SortOrder::Desc;
+        }
         config.apply_shared(&mut shared);
         let mut root_all_options = RootAllOptions::default();
         while let Some(arg) = parser.peek() {
@@ -190,6 +195,7 @@ fn parse_command(
             root_all_options,
         ),
         "session" => parse_top_level_session_command(parser, shared, config, root_all_options),
+        "models" => parse_models_command(parser, shared),
         "blocks" => {
             let mut args = BlocksArgs {
                 shared,
@@ -596,6 +602,55 @@ fn parse_unified_report_arg(
         return Ok(Some("--by-agent"));
     }
     Ok(None)
+}
+
+fn parse_models_command(parser: &mut ArgParser, mut shared: SharedArgs) -> Result<Command, String> {
+    let mut filter = None;
+    let mut sort = ModelSort::default();
+    while parser.peek().is_some() {
+        if parse_shared_arg_for_command(parser, &mut shared)? {
+            continue;
+        }
+        match parser.next_flag()?.as_str() {
+            "--match" => {
+                let text = parser.value_for("--match")?;
+                if text.trim().is_empty() || text.chars().any(char::is_control) {
+                    return Err(
+                        "Expected nonblank text without control characters for --match.".into(),
+                    );
+                }
+                filter = Some(text.trim().to_owned());
+            }
+            "--sort" => {
+                sort = match parser.value_for("--sort")?.as_str() {
+                    "tokens" => ModelSort::Tokens,
+                    "output" => ModelSort::Output,
+                    "cost" => ModelSort::Cost,
+                    _ => return Err("Expected tokens, output, or cost for --sort.".into()),
+                };
+            }
+            flag => return Err(format!("Unknown models option '{flag}'")),
+        }
+    }
+    if shared.no_cost && sort == ModelSort::Cost {
+        return Err("The --sort cost option cannot be combined with --no-cost.".into());
+    }
+    // A default set for other reports should not prevent running models.
+    if shared.breakdown
+        && parser
+            .args
+            .iter()
+            .any(|arg| matches!(arg.split('=').next(), Some("-b" | "--breakdown")))
+    {
+        return Err(
+            "The models report already includes a breakdown by agent. Omit --breakdown.".into(),
+        );
+    }
+    Ok(Command::Models(ModelsArgs {
+        shared,
+        filter,
+        sort,
+    }))
 }
 
 fn parse_all_command(
@@ -1099,6 +1154,7 @@ fn is_command(arg: &str) -> bool {
             | "monthly"
             | "weekly"
             | "session"
+            | "models"
             | "blocks"
             | "statusline"
             | "live"
@@ -1166,14 +1222,13 @@ fn report_flag_alias_error(args: &[String]) -> Option<String> {
     ))
 }
 
-fn agent_filter_option_error(args: &[String]) -> Option<String> {
+fn agent_filter_option_error(args: &[String], tokens: &[String]) -> Option<String> {
     // `live --agent claude|codex|grok` selects the agent the tail watches, so the
     // flag is a live option rather than an unsupported report filter.
-    if matches!(command_tokens(args).as_slice(), [command, ..] if command == "live" || command == "stream")
-    {
+    if matches!(tokens, [command, ..] if command == "live" || command == "stream") {
         return None;
     }
-    let allows_short_active = blocks_command_tokens(args);
+    let allows_short_active = blocks_command_tokens(tokens);
     let flag = args.iter().find_map(|arg| {
         if arg == "--agent" || arg.starts_with("--agent=") {
             return Some("--agent");
@@ -1188,20 +1243,18 @@ fn agent_filter_option_error(args: &[String]) -> Option<String> {
     ))
 }
 
-fn blocks_command_tokens(args: &[String]) -> bool {
-    let tokens = command_tokens(args);
+fn blocks_command_tokens(tokens: &[String]) -> bool {
     matches!(
-        tokens.as_slice(),
+        tokens,
         [command, ..] if command == "blocks"
     ) || matches!(
-        tokens.as_slice(),
+        tokens,
         [agent, command, ..] if agent == "claude" && command == "blocks"
     )
 }
 
-fn unsupported_agent_report_error(args: &[String]) -> Option<String> {
-    let tokens = command_tokens(args);
-    let [agent, report, ..] = tokens.as_slice() else {
+fn unsupported_agent_report_error(tokens: &[String]) -> Option<String> {
+    let [agent, report, ..] = tokens else {
         return None;
     };
     if !is_agent_command(agent) || agent_report_supported(agent, report) {
@@ -1287,6 +1340,8 @@ fn option_takes_value(arg: &str) -> bool {
             | "--pi-path"
             | "--open-claw-path"
             | "--sections"
+            | "--match"
+            | "--sort"
             | "--out"
             | "--svg"
             | "--year"
@@ -1416,8 +1471,8 @@ fn parse_last_periods(value: &str) -> Result<u32, String> {
     }
 }
 
-/// `--last` counts the report's own calendar periods, so it only makes sense on
-/// the reports that group rows by day, week, or month.
+/// `--last` counts the report's own calendar periods. The dashboard and models
+/// reports use calendar days.
 fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Option<String> {
     let (shared, supported) = match command {
         None => (root_shared, true),
@@ -1426,6 +1481,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
         Some(Command::Monthly(shared)) => (shared, true),
         Some(Command::Weekly(args)) => (&args.shared, true),
         Some(Command::Session(args)) => (&args.shared, false),
+        Some(Command::Models(args)) => (&args.shared, true),
         Some(Command::Blocks(args)) => (&args.shared, false),
         Some(Command::Statusline(_)) => (root_shared, false),
         Some(Command::Live(args)) => (&args.shared, false),
@@ -1463,10 +1519,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
     };
     shared.last?;
     if !supported {
-        return Some(
-            "The --last option is only available for the daily, weekly, and monthly reports."
-                .to_string(),
-        );
+        return Some("Use --last with daily, weekly, monthly, dashboard, or models.".to_string());
     }
     if shared.since.is_some() || shared.until.is_some() {
         return Some("The --last option cannot be combined with --since or --until.".to_string());

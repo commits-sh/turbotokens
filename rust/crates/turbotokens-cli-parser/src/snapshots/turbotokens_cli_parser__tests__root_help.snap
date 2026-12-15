@@ -11,6 +11,7 @@ COMMANDS:
   monthly                    Show all detected coding (agent) CLI usage grouped by month
   weekly                     Show all detected coding (agent) CLI usage grouped by week
   session                    Show all detected coding (agent) CLI usage grouped by session
+  models                     Rank models by token usage or estimated cost
   blocks                     Show usage report grouped by session billing blocks
   statusline                 Display compact status line for Claude Code and Antigravity hooks with hybrid time+file caching (Beta)
   live                       Watch token usage and cost in a live dashboard (see live --help for sources)
@@ -51,6 +52,7 @@ For more info, run any command with the `--help` flag:
   turbotokens monthly --help
   turbotokens weekly --help
   turbotokens session --help
+  turbotokens models --help
   turbotokens blocks --help
   turbotokens statusline --help
   turbotokens live --help

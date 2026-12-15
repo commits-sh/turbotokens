@@ -135,6 +135,32 @@
 			"description": "Display this version"
 		}
 	],
+	"models_options": [
+		{
+			"flags": "--match <text>",
+			"description": "Match part of a model name, ignoring case"
+		},
+		{
+			"flags": "--sort <field>",
+			"description": "Ranking metric",
+			"default": "tokens",
+			"choices": ["tokens", "output", "cost"]
+		},
+		{
+			"flags": "-o, --order <order>",
+			"description": "Display order",
+			"default": "desc",
+			"choices": ["asc", "desc"]
+		},
+		{
+			"flags": "--last <days>",
+			"description": "Include the last N days, counting today"
+		},
+		{
+			"flags": "-q, --jq <jq>",
+			"description": "Apply a jq filter to JSON output"
+		}
+	],
 	"last_options": [
 		{
 			"flags": "--last <last>",

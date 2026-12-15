@@ -101,7 +101,7 @@ impl ConfigContext {
         self.command.agent.is_none()
             && matches!(
                 self.command.report.as_str(),
-                "daily" | "weekly" | "monthly" | "session"
+                "daily" | "weekly" | "monthly" | "session" | "models"
             )
     }
 }
@@ -337,6 +337,9 @@ fn option_takes_value(arg: &str) -> bool {
         "-s" | "--since"
             | "-u"
             | "--until"
+            | "--last"
+            | "--match"
+            | "--sort"
             | "-m"
             | "--mode"
             | "--debug-samples"
@@ -1238,6 +1241,17 @@ mod tests {
             );
         }
         assert!(config_context_from_json("{}").config_error().is_none());
+    }
+
+    #[test]
+    fn models_validate_named_pi_stores() {
+        let fixture = fs_fixture!({ "config.json": r#"{"pi":{"stores":false}}"# });
+        let context = ConfigContext::from_args(&[
+            "models".into(),
+            "--config".into(),
+            fixture.path("config.json").to_string_lossy().into_owned(),
+        ]);
+        assert!(context.config_error().unwrap().contains("pi.stores"));
     }
 
     #[test]

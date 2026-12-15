@@ -1,0 +1,28 @@
+---
+source: crates/turbotokens-cli-parser/src/tests.rs
+expression: "help_text_for_args(&[\"models\", \"--match\", \"claude\", \"--sort\", \"tokens\",\n\"--help\"].map(String::from))"
+---
+Rank models across agents by total tokens, output tokens, or estimated cost.
+
+USAGE:
+  turbotokens models <OPTIONS>
+
+OPTIONS:
+  --match <text>                       Match part of a model name, ignoring case
+  --sort <field>                       Ranking metric (default: tokens, choices: tokens | output | cost)
+  -o, --order <order>                  Display order (default: desc, choices: asc | desc)
+  --last <days>                        Include the last N days, counting today
+  -q, --jq <jq>                        Apply a jq filter to JSON output
+  -j, --json                           Output in JSON format (default: false)
+  -s, --since <since>                  Filter from date (YYYY-MM-DD or YYYYMMDD)
+  -u, --until <until>                  Filter until date (inclusive)
+  -z, --timezone <timezone>            Timezone for date grouping (IANA)
+  -O, --offline                        Use cached pricing data instead of fetching from LiteLLM (default: false)
+  --no-offline                         Negatable of -O, --offline
+  --compact                            Force compact table layout for narrow terminals (default: false)
+  --no-cost                            Hide cost information in table and JSON output (default: false)
+  --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
+  --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
+  --config <config>                    Path to configuration file (default: auto-discovery)
+  -h, --help                           Display this help message
+  -v, --version                        Display this version

@@ -332,7 +332,7 @@ fn render_blocks_once(args: &BlocksArgs) -> Result<()> {
 
 /// The dashboard and totals feed include the selected day in their data.
 /// Refuse a bad window before reading logs or writing a mislabeled export.
-fn validate_report_window(shared: &SharedArgs) -> Result<()> {
+pub(crate) fn validate_report_window(shared: &SharedArgs) -> Result<()> {
     let tz = crate::parse_tz(shared.timezone.as_deref());
     if let Some(name) = &shared.timezone
         && tz.is_none()

@@ -34,6 +34,9 @@ fn window_target(cli: &mut Cli) -> Option<(&mut SharedArgs, PeriodUnit, WeekDay)
         // A bare `turbotokens` is the unified daily report.
         None => Some((&mut cli.shared, PeriodUnit::Day, UNIFIED_WEEK_START)),
         Some(Command::Daily(args)) => Some((&mut args.shared, PeriodUnit::Day, UNIFIED_WEEK_START)),
+        Some(Command::Models(args)) => {
+            Some((&mut args.shared, PeriodUnit::Day, UNIFIED_WEEK_START))
+        }
         Some(Command::Dashboard(args)) => {
             Some((&mut args.shared, PeriodUnit::Day, UNIFIED_WEEK_START))
         }
@@ -102,7 +105,9 @@ fn agent_window_target(
 
 #[cfg(test)]
 mod tests {
-    use turbotokens_cli::{CodexSpeed, DashboardArgs, SortOrder, WeeklyArgs};
+    use turbotokens_cli::{
+        CodexSpeed, DashboardArgs, ModelSort, ModelsArgs, SortOrder, WeeklyArgs,
+    };
     use turbotokens_core::{date_within_range, parse_ts_timestamp};
 
     use super::*;
@@ -141,6 +146,29 @@ mod tests {
             Some(Command::Monthly(shared)) => shared.since,
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn models_count_calendar_days_in_the_report_timezone() {
+        let mut cli = Cli {
+            command: Some(Command::Models(ModelsArgs {
+                shared: SharedArgs {
+                    timezone: Some("America/Los_Angeles".into()),
+                    ..shared_with_last(2)
+                },
+                filter: None,
+                sort: ModelSort::Tokens,
+            })),
+            shared: SharedArgs::with_defaults(),
+        };
+        resolve_at(
+            &mut cli,
+            parse_ts_timestamp("2024-03-01T00:00:02Z").unwrap(),
+        )
+        .unwrap();
+        let (shared, _, _) = window_target(&mut cli).unwrap();
+        assert_eq!(shared.since.as_deref(), Some("20240228"));
+        assert_eq!(shared.until.as_deref(), Some("20240229"));
     }
 
     #[test]
