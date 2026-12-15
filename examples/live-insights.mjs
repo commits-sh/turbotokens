@@ -1,5 +1,6 @@
 // Each source sends a replacement snapshot. Aggregate counts before taking
 // ratios. Arrival rates and timestamped activity measure different things.
+export const FRESH_MS = 90_000;
 export const fields = ["inputTokens","outputTokens","cacheCreationTokens","cacheReadTokens"];
 const costCounts = ["zeroCostTokens","zeroChargeTokens","unpricedRows"];
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -37,6 +38,7 @@ export function readTotals(row, noCost = false) {
     || (!noCost && ((row.cost != null && !amount(row.cost))
       || costCounts.some(k=>row[k] != null && (row.cost == null || !count(row[k])))
       || (row.zeroCostTokens ?? 0) > row.totalTokens
+      || (row.cost === 0 && (row.zeroCostTokens ?? 0) !== row.totalTokens)
       || (row.zeroChargeTokens ?? 0) > (row.zeroCostTokens ?? 0)))) throw Error("Invalid totals.");
   const out = {};
   for (const k of [...fields,"totalTokens"]) out[k] = row[k];
@@ -143,7 +145,7 @@ export function sourceInsights(row,details,now) {
   const {last60s,last300s,tokensByMinute,lastActivityInWindowAt} = details;
   const last = Date.parse(lastActivityInWindowAt);
   return {...daily,...recentDetails(last60s,last300s,tokensByMinute),lastActivityInWindowAt,
-    activeWithin90s:last <= now && last >= now-90000};
+    activeWithin90s:last <= now && last >= now-FRESH_MS};
 }
 
 function combinedInsights(today,known,live) {

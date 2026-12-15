@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { combine, devices, readInsights, readTotals, sourceInsights, uncertainTokens } from "./live-insights.mjs";
+import { FRESH_MS, combine, devices, readInsights, readTotals, sourceInsights, uncertainTokens } from "./live-insights.mjs";
 
 const USAGE = `Usage: node examples/live.mjs [--json | --web] [--once] [--no-cost] [--insights] AGENT [HOST:AGENT ...]
 
@@ -23,7 +23,6 @@ support stream --insights. Omit the flag for the v1.3.0 totals feed.
 Agents: claude, codex, gemini, grok, grokbot, openrouter, muse, hermes, t3code, antigravity
 Hosts must be SSH aliases with known host keys and non-interactive authentication.
 All clocks must agree. Use a single name per machine and separate histories.`;
-const FRESH_MS = 90_000;
 const STARTUP_MS = 30_000;
 const dateAt = ms => new Date(ms).toISOString().slice(0, 10);
 
@@ -93,6 +92,26 @@ export function snapshot(sources, now = Date.now(), {insights = false,byDevice =
   const report = {date,complete,sources:rows,...summary};
   if (byDevice) report.devices = devices(rows,insights);
   return report;
+}
+
+export function nextPublishAt(sources, report, now) {
+  let next = Date.parse(report.date + "T00:00:00Z") + 86400000;
+  for (const [i,source] of sources.entries()) {
+    if (source.closed) continue;
+    const expiry = source.waitingSince != null ? source.waitingSince + STARTUP_MS : source.at + FRESH_MS;
+    if (expiry > now) next = Math.min(next,expiry);
+    // Keep the same strict boundary as snapshot when a remote clock runs ahead.
+    const freshFrom = source.at - FRESH_MS + 1;
+    if (source.waitingSince == null && freshFrom > now) next = Math.min(next,freshFrom);
+    const activity = report.sources[i].insights?.lastActivityInWindowAt;
+    if (activity == null) continue;
+    // Only live readers expose activity. Allow for clock skew and the
+    // inclusive 90-second activity window, which can end before the next heartbeat.
+    const last = Date.parse(activity);
+    const change = last > now ? last : last + FRESH_MS + 1;
+    if (change > now) next = Math.min(next,change);
+  }
+  return next;
 }
 
 // Keep a retry tied to the original command. A tab never supplies a source,
@@ -199,11 +218,7 @@ async function run(argv) {
     if (once || (!monitor && sources.every(source=>source.closed))) return stop(report.complete ? 0 : 1);
     // Only wake at a state boundary. Reading and retrying never use a polling loop.
     clearTimeout(timer);
-    const midnight = Date.parse(report.date + "T00:00:00Z") + 86400000;
-    const expiry = sources.filter(item=>!item.closed).map(item=>
-      item.waitingSince != null ? item.waitingSince + STARTUP_MS : item.at + FRESH_MS
-    ).filter(time=>time>now);
-    timer = setTimeout(publish, Math.min(midnight, ...expiry) - now + 1);
+    timer = setTimeout(publish, nextPublishAt(sources,report,now) - now);
   }
   const startup = setTimeout(() => {
     for (const item of sources) {

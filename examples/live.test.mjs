@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { accept, invocation, parseSources, retryable, snapshot } from "./live.mjs";
+import { accept, invocation, nextPublishAt, parseSources, retryable, snapshot } from "./live.mjs";
 
 const now = Date.parse("2026-12-01T21:00:00.000Z");
 function sample(agent, output, ms = now) {
@@ -46,10 +46,36 @@ test("zero cost warnings follow corrections and never exceed the source total", 
   accept(sources[1],{...sample("codex",2),zeroCostTokens:117,cost:0});
   assert.equal(snapshot(sources,now).zeroCostTokens,162);
   assert.throws(()=>accept(sources[1],{...sample("codex",2),zeroCostTokens:118}),/Invalid totals/);
+  for (const zeroCostTokens of [undefined,116]) {
+    const invalid = {...sample("codex",2),cost:0,zeroCostTokens};
+    assert.throws(()=>accept(sources[1],invalid),/Invalid totals/);
+    assert.equal(snapshot(sources,now).zeroCostTokens,162);
+  }
   accept(sources[1],sample("codex",2,now+1));
   assert.equal(snapshot(sources,now+1).zeroCostTokens,45);
   accept(sources[0],sample("claude",1,now+2));
   assert.equal(snapshot(sources,now+2).zeroCostTokens,undefined);
+});
+
+test("totals wake for startup, reader expiry and UTC midnight without repeated timeouts", () => {
+  const sources = parseSources(["claude","codex"]);
+  const next = time=>nextPublishAt(sources,snapshot(sources,time),time);
+  sources[0].waitingSince = now;
+  accept(sources[1],sample("codex",2));
+  assert.equal(next(now),now+30_000);
+  assert.equal(next(now+30_000),now+90_000);
+  assert.equal(next(now+90_000),Date.parse("2026-12-02T00:00:00Z"));
+});
+
+test("a reader ahead of this clock enters and leaves the freshness window once", () => {
+  const sources = parseSources(["codex"]);
+  accept(sources[0],sample("codex",2,now+90_800));
+  const next = time=>nextPublishAt(sources,snapshot(sources,time),time);
+  assert.equal(snapshot(sources,now+800).sources[0].status,"stale");
+  assert.equal(next(now),now+801);
+  assert.equal(snapshot(sources,now+801).sources[0].status,"live");
+  assert.equal(next(now+801),now+180_800);
+  assert.equal(next(now+180_800),Date.parse("2026-12-02T00:00:00Z"));
 });
 
 test("disconnects, stale observations, idle heartbeats and midnight do not invent fresh usage", () => {
