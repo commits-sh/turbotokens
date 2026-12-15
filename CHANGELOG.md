@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 · Unreleased
+
+- Keep OpenRouter fees on days with zero tokens. A recorded $0, a missing charge and a paid request stay distinct in offline reports.
+- Reject duplicate device histories even when only one reader includes a fee-only day. Keep the fees in the subtotal when the histories are different.
+- Apply the selected dates and time zone to OpenRouter live streams, including late receipts. Reject inconsistent zero-charge counts.
+- Check monthly input, output, cache writes and cache reads separately. More new tokens can no longer hide a drop in a different category.
+
 ## 1.4.0 · 2026-12-14
 
 - Warn when usage has no known price. Set `TURBOTOKENS_REQUIRE_PRICING=1` to stop JSON exports with missing rates. Keep known cache prices when a pricing update omits them.

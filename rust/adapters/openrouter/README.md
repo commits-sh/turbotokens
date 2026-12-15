@@ -31,7 +31,7 @@ The reader selects the first configured location in this order.
 
 Each `YYYY-MM-DD.jsonl` file holds one JSON object per line. Use the UTC completion date for the filename. Reports group by the receipt timestamp in your chosen time zone. Here a session means a single generation. A copied receipt counts once. Two different records for the same generation stop the report. A truncated final line waits for the next write.
 
-In source builds, `stream --agent openrouter` and `live --json --agent openrouter` apply `--since` and `--until` to both existing receipts and later imports. Both dates are inclusive in the chosen time zone. The opening snapshot covers only today's receipts in that range. For current totals, omit the date filters and use `--totals` or `--insights`.
+Starting in v1.4.1, `stream --agent openrouter` and `live --json --agent openrouter` apply `--since` and `--until` to both existing receipts and later imports. Both dates are inclusive in the chosen time zone. The opening snapshot covers only today's receipts in that range. For current totals, omit the date filters and use `--totals` or `--insights`.
 
 ## Write compatible receipts
 

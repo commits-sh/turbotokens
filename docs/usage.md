@@ -69,7 +69,7 @@ counts stay the same, it flags increases over half a cent too. Every
 new month, agent and model must have a valid, nonnegative cost.
 
 Through v1.4.0 the check combines each model's four token categories.
-The next version checks input, output, cache creation and cache reads
+Version 1.4.1 checks input, output, cache creation and cache reads
 separately for each agent and model within a month. For example, adding
 2,000 input tokens cannot hide the loss of 900 cache reads. The check
 also tracks usage without a model name and tokens included only in an
@@ -104,6 +104,16 @@ turbotokens dashboard --demo --out sample.html
 ```
 
 The default output path is `turbotokens.html`. Existing files are protected. `--out -` writes to stdout. The command runs offline. `--demo` skips agent discovery. A personal HTML export can include device or model identifiers and usage dates. See the [data guide](../examples/README.md#interpret-the-numbers) for metric definitions and limitations.
+
+### Read a cost subtotal
+
+| Receipt | What the dashboard shows |
+| --- | --- |
+| Confirmed zero charge | $0 |
+| A charge is missing | Known subtotal, with affected comparisons left blank |
+| A paid request with zero tokens | The fee still contributes to the cost for that day |
+
+Use v1.4.1 for the fee-only day fix. A mixed fleet can still understate costs when an older reader omits a charge. [Compare separate histories](../examples/README.md#bring-your-own-history) with the same date range and pricing settings.
 
 ## Choose a local source
 
