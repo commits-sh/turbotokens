@@ -12,6 +12,7 @@
 		"claude_session_options": ["shared_claude_options", "session_options"],
 		"claude_weekly_options": ["shared_claude_options", "weekly_options", "last_options"],
 		"codex_period_options": ["codex_options", "last_options"],
+		"models_combined_options": ["models_options", "agent_options"],
 		"openclaw_combined_options": ["agent_options", "openclaw_options"],
 		"openclaw_period_options": ["agent_options", "openclaw_options", "last_options"],
 		"pi_combined_options": ["agent_options", "pi_options"],
@@ -35,6 +36,10 @@
 			{
 				"name": "session",
 				"description": "Show all detected coding (agent) CLI usage grouped by session"
+			},
+			{
+				"name": "models",
+				"description": "Rank models by token usage or estimated cost"
 			},
 			{
 				"name": "blocks",
@@ -198,6 +203,12 @@
 			"description": "Show all detected coding (agent) CLI usage grouped by session",
 			"usage": "turbotokens session <OPTIONS>",
 			"options": "all_agent_session_options"
+		},
+		{
+			"path": ["models"],
+			"description": "Rank models across agents by total tokens, output tokens, or estimated cost.",
+			"usage": "turbotokens models <OPTIONS>",
+			"options": "models_combined_options"
 		},
 		{
 			"path": ["blocks"],

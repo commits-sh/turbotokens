@@ -97,7 +97,12 @@ impl SimpleTable {
         lines
     }
 
-    fn column_widths(&self) -> Vec<usize> {
+    /// Whether every cell can be displayed without shrinking any column.
+    pub fn fits_without_compaction(&self) -> bool {
+        cli_table_required_width(&self.preferred_widths()) <= self.terminal_width
+    }
+
+    fn preferred_widths(&self) -> Vec<usize> {
         let content_widths = self
             .headers
             .iter()
@@ -112,7 +117,7 @@ impl SimpleTable {
                 }
             }
         }
-        let widths = content_widths
+        content_widths
             .iter()
             .enumerate()
             .map(|(index, width)| {
@@ -124,7 +129,11 @@ impl SimpleTable {
                     (width + 2).max(10)
                 }
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    fn column_widths(&self) -> Vec<usize> {
+        let widths = self.preferred_widths();
         let total_required = cli_table_required_width(&widths);
         let first_column_min = if self.compact_dates && total_required <= self.terminal_width {
             12

@@ -89,6 +89,7 @@ brew install commits-sh/tap/turbotokens
 | Question | Command |
 | --- | --- |
 | What did all my agents use in the last seven days? | `turbotokens daily --last 7 --offline` |
+| Where does a model rank across agents? | [Source build](docs/usage.md#find-a-model) · `turbotokens models --match astra --last 30 --offline` |
 | Which Claude model or project drove the cost? | `turbotokens claude daily --breakdown` or `--instances` |
 | Which Codex session used the most? | `turbotokens codex session` |
 | How did usage change by month? | `turbotokens monthly` |

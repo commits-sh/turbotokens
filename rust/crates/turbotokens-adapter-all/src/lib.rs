@@ -1,4 +1,5 @@
 mod loader;
+pub mod models;
 mod monthly_guard;
 mod report;
 mod types;

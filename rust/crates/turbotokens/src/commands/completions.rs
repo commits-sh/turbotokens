@@ -638,6 +638,9 @@ mod tests {
         for needle in [
             "complete -F _turbotokens turbotokens",
             "daily",
+            "models",
+            "--match",
+            "tokens output cost",
             "statusline",
             "openclaw",
             "--visual-burn-rate",
@@ -660,6 +663,7 @@ mod tests {
             "#compdef turbotokens",
             "compdef _turbotokens turbotokens",
             "compadd -- auto calculate display",
+            "compadd -- tokens output cost",
             "compadd -- claude codex grok antigravity grokbot openrouter muse hermes t3code gemini",
             "subs=(daily monthly weekly session blocks statusline limits)",
             "--start-of-week",
@@ -675,6 +679,7 @@ mod tests {
         for needle in [
             "complete -c turbotokens",
             "__fish_turbotokens_at claude daily",
+            "__fish_turbotokens_at models' -l sort -a 'tokens output cost' -r",
             "-l mode -a 'auto calculate display'",
             "-l agent -a 'claude codex grok antigravity grokbot openrouter muse hermes t3code gemini'",
             "-a 'run start stop status'",

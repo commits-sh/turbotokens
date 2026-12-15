@@ -9,6 +9,7 @@ Moving an existing app or script? See [migrating from ccusage](migrating-from-cc
 | Command | Grouping or purpose |
 | --- | --- |
 | `daily` | Calendar day |
+| [`models`](#find-a-model) | Local model ranking and per-agent usage in a source build |
 | `weekly` | Calendar week |
 | `monthly` | Calendar month |
 | `session` | Agent session |
@@ -86,6 +87,47 @@ Review both reports before accepting a new baseline. A legitimate rename
 or correction can trigger review. New usage in the same category, model,
 agent and month can still mask a missing event. This option covers unified
 monthly JSON commands only.
+
+## Find a model
+
+**Source build only.** The published v1.4.0 CLI does not have this command. [Build this checkout](../CONTRIBUTING.md#get-a-working-build) and run the binary from the `rust` directory.
+
+```sh
+./target/release/turbotokens models --match astra --last 30 --timezone UTC --offline
+```
+
+Search ignores case and keeps each model’s **rank across the whole period**. If two matches rank 129 and 130, you’ll see both. The local report has no 128-row cutoff. A Commits upload can include up to 128 model rows per device, and its dates, filters and ranking can differ. A local rank alone cannot tell you what reached your profile.
+
+| Question | Options |
+| --- | --- |
+| Which models handled the most tokens? | Omit `--match` for the full list, ordered by tokens |
+| Which model generated the most output? | `--sort output` |
+| Which had the highest known cost? | `--sort cost` |
+| Where did this model run? | `--match NAME` shows dates and contributing agents |
+| Which IDs did the reader find without showing costs? | `--no-cost` omits prices and fee-only rows |
+
+**If a model is missing**, remove the date filter and try a shorter substring. The reader uses the reported model ID after configured aliases. For OpenRouter, search for the model that served the request. Check `turbotokens doctor` if the whole agent is missing.
+
+### Read the JSON
+
+```sh
+./target/release/turbotokens models --sort output --last 7 --offline --json
+```
+
+| Field | Meaning |
+| --- | --- |
+| `modelCount` and `totals` | Named models and all usage in the date range, before search |
+| `matchedTotals` | Sum of the returned model rows |
+| `unattributed` | Usage with no reliable model allocation. Already included in `totals` |
+| `models[].agents` | Each agent’s contribution to this model. Already included in the model total |
+| `firstSeen`, `lastSeen`, `activeDays` | First date, last date and distinct report days for a model, including days with only fees |
+| `cacheReadShare` | Cache reads divided by input, cache writes and cache reads combined. Null when there was no input |
+| `totalCost`, `costIsPartial` | Known charges and estimates in USD. True means at least one charge or rate is missing |
+| `costPer1KOutput` | Known cost per 1,000 output tokens. Null for missing prices or no output |
+
+Ranks start at 1. Ties use the model ID. Cost ranking compares known amounts to 12 decimal places. `--order asc` reverses the display and keeps ranks fixed. A partial cost can understate spend. [Require complete pricing](#checking-estimates-before-publication) to reject incomplete JSON before writing it.
+
+Keep exports private. Model names and usage dates can identify local work, even with `--no-cost`.
 
 ## Offline dashboard
 

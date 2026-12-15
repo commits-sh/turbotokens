@@ -144,7 +144,7 @@ fn load_base_rows(
         json: true,
         ..shared.clone()
     };
-    // Only the dashboard needs this flag on each model. Ordinary reports
+    // The dashboard and model report need this flag per model. Ordinary reports
     // use check_charges, since a missing receipt cannot be priced from a rate.
     let recorded_entries = |load: fn(&SharedArgs, &PricingMap) -> Result<Vec<LoadedEntry>>| {
         let mut entries = load(&loader_shared, pricing)?;
@@ -871,7 +871,7 @@ fn summary_rows(
             // A receipt can carry a charge even when no tokens were returned.
             // Keep token-only reports independent of the recorded price.
             if total_tokens == 0 {
-                // Only the dashboard marks recorded charge gaps. Retain its
+                // The dashboard and model report mark charge gaps. Retain the
                 // warning even if no model returned tokens that day.
                 let unknown_charge = super::uses_recorded_charges(agent)
                     && summary.model_breakdowns.iter().any(|m| m.missing_pricing);

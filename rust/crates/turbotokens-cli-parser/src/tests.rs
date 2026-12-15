@@ -169,6 +169,12 @@ fn command_snapshot(command: Option<Command>) -> Value {
             "shared": shared_snapshot(&args.shared),
             "id": args.id,
         }),
+        Some(Command::Models(args)) => json!({
+            "type": "models",
+            "shared": shared_snapshot(&args.shared),
+            "filter": args.filter,
+            "sort": format!("{:?}", args.sort),
+        }),
         Some(Command::Blocks(args)) => json!({
             "type": "blocks",
             "shared": shared_snapshot(&args.shared),
@@ -282,6 +288,101 @@ fn agent_command_snapshot(agent: &str, args: AgentCommandArgs) -> Value {
         "openClawPath": args.open_claw_path,
         "codexSpeed": format!("{:?}", args.codex_speed),
     })
+}
+
+#[test]
+fn models_default_to_descending_token_counts() {
+    let Some(Command::Models(args)) = parse(&["turbotokens", "models"]).command else {
+        panic!("expected models command");
+    };
+    assert_eq!(args.sort, ModelSort::Tokens);
+    assert_eq!(args.shared.order, SortOrder::Desc);
+    assert!(args.filter.is_none());
+}
+
+#[test]
+fn models_preserve_shared_flags_and_trim_the_filter() {
+    let Some(Command::Models(args)) = parse(&[
+        "turbotokens",
+        "--offline",
+        "--order=asc",
+        "models",
+        "--match",
+        "  OpUs  ",
+        "--sort=output",
+        "--since=2026-01-01",
+        "-u",
+        "2026-01-31",
+        "-z",
+        "UTC",
+        "--no-cost",
+        "--json",
+        "--jq",
+        ".models",
+    ])
+    .command
+    else {
+        panic!("expected models command");
+    };
+    assert_eq!(args.filter.as_deref(), Some("OpUs"));
+    assert_eq!(args.sort, ModelSort::Output);
+    assert_eq!(args.shared.order, SortOrder::Asc);
+    assert_eq!(args.shared.since.as_deref(), Some("20260101"));
+    assert_eq!(args.shared.until.as_deref(), Some("20260131"));
+    assert_eq!(args.shared.timezone.as_deref(), Some("UTC"));
+    assert_eq!(args.shared.jq.as_deref(), Some(".models"));
+    assert!(args.shared.offline && args.shared.no_cost && args.shared.json);
+}
+
+#[test]
+fn models_use_command_config_after_a_leading_window() {
+    let fixture = fs_fixture!({
+        "config.json": r#"{"commands":{"models":{"order":"asc"}}}"#,
+    });
+    let path = fixture.path("config.json");
+    let argv = [
+        "turbotokens",
+        "--last",
+        "7",
+        "models",
+        "--sort",
+        "cost",
+        "--match=gpt",
+        "--config",
+        path.to_str().unwrap(),
+    ];
+    let config = turbotokens_config::ConfigContext::from_args(
+        &argv[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    );
+    let Some(Command::Models(args)) = parse_with_config(&argv, &config).command else {
+        panic!("expected models command");
+    };
+    assert_eq!(args.shared.order, SortOrder::Asc);
+    assert_eq!(args.shared.last, Some(7));
+    assert_eq!(args.sort, ModelSort::Cost);
+    assert_eq!(args.filter.as_deref(), Some("gpt"));
+}
+
+#[test]
+fn models_reject_invalid_filters_sorts_and_conflicting_options() {
+    for text in ["", "  ", "\tmodel", "gpt\n5", "opus\u{1b}"] {
+        assert!(parse_error(&["turbotokens", "models", "--match", text]).contains("--match"));
+    }
+    for args in [
+        ["turbotokens", "--no-cost", "models", "--sort=cost"],
+        ["turbotokens", "models", "--sort=cost", "--no-cost"],
+    ] {
+        let error = parse_error(&args);
+        assert!(error.contains("--sort cost") && error.contains("--no-cost"));
+    }
+    assert!(parse_error(&["turbotokens", "models", "--sort", "price"]).contains("--sort"));
+    assert!(parse_error(&["turbotokens", "models", "--match"]).contains("--match"));
+    assert!(parse_error(&["turbotokens", "models", "--by-agent"]).contains("--by-agent"));
+    assert!(parse_error(&["turbotokens", "models", "--breakdown"]).contains("--breakdown"));
+    assert!(parse_error(&["turbotokens", "-b", "models"]).contains("--breakdown"));
+    assert!(
+        parse_error(&["turbotokens", "models", "--last=2", "--until=20260101"]).contains("--last")
+    );
 }
 
 #[test]
@@ -527,7 +628,7 @@ fn rejects_last_periods_on_reports_without_a_period() {
     ] {
         assert_eq!(
             parse_error(&args),
-            "The --last option is only available for the daily, weekly, and monthly reports."
+            "Use --last with daily, weekly, monthly, dashboard, or models."
         );
     }
 }
@@ -971,6 +1072,12 @@ fn contextual_statusline_help_lists_choice_options() {
 #[test]
 fn snapshots_root_and_contextual_help_text() {
     insta::assert_snapshot!("root_help", help_text());
+    insta::assert_snapshot!(
+        "models_help",
+        help_text_for_args(
+            &["models", "--match", "claude", "--sort", "tokens", "--help"].map(String::from)
+        )
+    );
     insta::assert_snapshot!(
         "claude_agent_help",
         help_text_for_args(&["turbotokens".to_string(), "claude".to_string()])
@@ -1720,7 +1827,7 @@ fn rejects_limits_command_for_agents_without_plan_limits() {
 fn rejects_last_periods_on_limits() {
     assert_eq!(
         parse_error(&["turbotokens", "limits", "--last", "1"]),
-        "The --last option is only available for the daily, weekly, and monthly reports."
+        "Use --last with daily, weekly, monthly, dashboard, or models."
     );
 }
 
@@ -1766,7 +1873,7 @@ fn import_command_requires_a_file() {
 fn rejects_last_periods_on_import() {
     assert_eq!(
         parse_error(&["turbotokens", "import", "export.json", "--last", "1"]),
-        "The --last option is only available for the daily, weekly, and monthly reports."
+        "Use --last with daily, weekly, monthly, dashboard, or models."
     );
 }
 
@@ -1825,7 +1932,7 @@ fn rejects_last_periods_on_visual_commands() {
     for command in ["heatmap", "wrapped"] {
         assert_eq!(
             parse_error(&["turbotokens", command, "--last", "2"]),
-            "The --last option is only available for the daily, weekly, and monthly reports."
+            "Use --last with daily, weekly, monthly, dashboard, or models."
         );
     }
 }
