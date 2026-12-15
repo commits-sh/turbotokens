@@ -1,6 +1,6 @@
 {
   "name": "turbotokens",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Track live token usage, model costs and cache reuse for Claude Code, Codex, Antigravity and other AI coding agents with a native Rust CLI.",
   "keywords": [
     "claude-code",

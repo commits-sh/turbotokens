@@ -1,8 +1,8 @@
 {
-  "turbotokens-linux-arm64.tar.gz": "ed9f89293ec12e66a31a36c1447be69aa7f3feccc9f49be7b683f2497408ca64",
-  "turbotokens-linux-x64.tar.gz": "f977194e8adae2d362c1d1a35bc777334cb399e53368f0642e12126261facabc",
-  "turbotokens-macos-arm64.tar.gz": "50e02c340460a7274ffdbcc5a0ee6cc4157610c5279eac1435e4eb444fd3d3db",
-  "turbotokens-macos-x64.tar.gz": "40ea2f6dbaf76c06280420b6404f007a8c52d6ed6364a47125ce7784cd9fb94a",
-  "turbotokens-windows-arm64.zip": "360f3e05c9327f430f441d22cfdf37fd66a65037cea0b5baed2d714358609500",
-  "turbotokens-windows-x64.zip": "caeb666fcc616a5204e5a7d6491a357e74ba32d8444194a84221403c044f1083"
+  "turbotokens-linux-arm64.tar.gz": "71a3ecb80c679665861d26cc378fb309b9ad04165c2d60acd131cf76354f0cdb",
+  "turbotokens-linux-x64.tar.gz": "aa328520750f74240aa2a961cdc783dc88b91d4233e8c603efdbd5ac01ce7c99",
+  "turbotokens-macos-arm64.tar.gz": "56c8199d48a12e68063ebbd65bd9edbdecad1eb6bcc0e79f632ef67831947d4a",
+  "turbotokens-macos-x64.tar.gz": "b2c23dd81480265f0b40fe59c38cb0412794cdbf65e5bf21a7e069aa21af2bb5",
+  "turbotokens-windows-arm64.zip": "f3a68512fc85000785d9977bbd507975a8d32e2dd08cb26dcc9865b0679ad770",
+  "turbotokens-windows-x64.zip": "dd76c28812a58823261da91296e8c4b2f350a22c0540e30f73da582d48f1b4fd"
 }
