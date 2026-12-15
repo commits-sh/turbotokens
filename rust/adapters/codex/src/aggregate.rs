@@ -40,7 +40,7 @@ struct CodexDedupeRecord {
     session_id: Option<CompactString>,
 }
 
-type CodexDedupeMap = FxHashMap<CodexEventKey, CodexDedupeRecord>;
+type CodexDedupeMap = FxHashMap<(CodexEventKey, u64), CodexDedupeRecord>;
 type CodexDedupeShards = [Mutex<CodexDedupeMap>];
 
 struct CodexAggregation {
@@ -199,7 +199,11 @@ fn aggregate_file(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event| add_event_to_groups(&event, run.kind, timezone, run.shared, seen, groups),
+        |event, position| {
+            add_event_to_groups(
+                &event, position, run.kind, timezone, run.shared, seen, groups,
+            )
+        },
     )
 }
 
@@ -232,12 +236,22 @@ fn aggregate_file_local(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event| add_event_to_groups_local(&event, run.kind, timezone, run.shared, aggregation),
+        |event, position| {
+            add_event_to_groups_local(
+                &event,
+                position,
+                run.kind,
+                timezone,
+                run.shared,
+                aggregation,
+            )
+        },
     )
 }
 
 fn add_event_to_groups(
     event: &CodexTokenUsageEvent,
+    position: u64,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -250,7 +264,7 @@ fn add_event_to_groups(
     let model = crate::model_aliases::resolve_model_name(model);
     let timestamp = parse_ts_timestamp(&event.timestamp)
         .ok_or_else(|| crate::cli_error(format!("Invalid Codex timestamp: {}", event.timestamp)))?;
-    if !insert_event_key(event, timestamp, model.as_ref(), kind, seen) {
+    if !insert_event_key(event, position, timestamp, model.as_ref(), kind, seen) {
         return Ok(());
     }
     add_deduped_event_to_groups(
@@ -266,6 +280,7 @@ fn add_event_to_groups(
 
 fn add_event_to_groups_local(
     event: &CodexTokenUsageEvent,
+    position: u64,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -277,7 +292,10 @@ fn add_event_to_groups_local(
     let model = crate::model_aliases::resolve_model_name(model);
     let timestamp = parse_ts_timestamp(&event.timestamp)
         .ok_or_else(|| crate::cli_error(format!("Invalid Codex timestamp: {}", event.timestamp)))?;
-    let key = codex_event_key(event, timestamp, model.as_ref(), kind);
+    let key = (
+        codex_event_key(event, timestamp, model.as_ref(), kind),
+        position,
+    );
     if !insert_dedupe_record(&mut aggregation.seen, key, event, model.as_ref(), kind) {
         return Ok(());
     }
@@ -437,12 +455,12 @@ fn apply_recorded_usage_from_shards(
 
 fn apply_recorded_usage_entries<'a>(
     groups: &mut BTreeMap<String, CodexGroup>,
-    records: impl IntoIterator<Item = (&'a CodexEventKey, &'a CodexDedupeRecord)>,
+    records: impl IntoIterator<Item = (&'a (CodexEventKey, u64), &'a CodexDedupeRecord)>,
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) {
     let timezone = parse_tz(shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
-    for (key, record) in records {
+    for ((key, _), record) in records {
         let Some(service_tier) = record.service_tier else {
             continue;
         };
@@ -498,12 +516,13 @@ fn create_dedupe_shards() -> Vec<Mutex<CodexDedupeMap>> {
 
 fn insert_event_key(
     event: &CodexTokenUsageEvent,
+    position: u64,
     timestamp: crate::TimestampMs,
     model: &str,
     kind: AgentReportKind,
     seen: &CodexDedupeShards,
 ) -> bool {
-    let key = codex_event_key(event, timestamp, model, kind);
+    let key = (codex_event_key(event, timestamp, model, kind), position);
     let mut hasher = FxHasher::default();
     key.hash(&mut hasher);
     let shard_index = hasher.finish() as usize % seen.len();
@@ -518,7 +537,7 @@ fn insert_event_key(
 
 fn insert_dedupe_record(
     seen: &mut CodexDedupeMap,
-    key: CodexEventKey,
+    key: (CodexEventKey, u64),
     event: &CodexTokenUsageEvent,
     model: &str,
     kind: AgentReportKind,

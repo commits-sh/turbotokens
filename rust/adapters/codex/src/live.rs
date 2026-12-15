@@ -369,7 +369,7 @@ struct LiveContribution {
 struct CodexLiveState {
     tz: Option<JiffTimeZone>,
     totals_only: bool,
-    sources_by_event: crate::fast::FxHashMap<CodexEventKey, LiveContribution>,
+    sources_by_event: crate::fast::FxHashMap<(CodexEventKey, u64), LiveContribution>,
     speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
@@ -454,8 +454,8 @@ impl CodexLiveState {
             feed_file(file, path, scan, bytes, &mut parsed);
             (Arc::clone(&file.project), file.file_id)
         };
-        for (event, timed) in parsed {
-            self.accept_event(event, timed, &project, file_id, events);
+        for (event, position, timed) in parsed {
+            self.accept_event(event, position, timed, &project, file_id, events);
         }
     }
 
@@ -535,6 +535,7 @@ impl CodexLiveState {
     fn accept_event(
         &mut self,
         mut event: CodexTokenUsageEvent,
+        position: u64,
         timed: bool,
         project: &Arc<str>,
         file_id: usize,
@@ -556,7 +557,7 @@ impl CodexLiveState {
         );
         let source = self
             .sources_by_event
-            .entry(key)
+            .entry((key, position))
             .or_insert(LiveContribution {
                 file_id,
                 index: self.accepted.len(),
@@ -736,7 +737,7 @@ fn feed_file(
     path: &Path,
     scan: &LiveScan<'_>,
     bytes: &[u8],
-    parsed: &mut Vec<(CodexTokenUsageEvent, bool)>,
+    parsed: &mut Vec<(CodexTokenUsageEvent, u64, bool)>,
 ) {
     let CodexFileState {
         cursor,
@@ -798,7 +799,7 @@ fn feed_file(
                             current_model,
                             current_model_is_fallback,
                             current_service_tier,
-                            &mut |_| Ok(()),
+                            &mut |_, _| Ok(()),
                         );
                         return;
                     }
@@ -809,9 +810,9 @@ fn feed_file(
                         current_model,
                         current_model_is_fallback,
                         current_service_tier,
-                        &mut |event| {
+                        &mut |event, position| {
                             if !fork.skip(path, &event) {
-                                parsed.push((event, true));
+                                parsed.push((event, position, true));
                             }
                             Ok(())
                         },
@@ -840,7 +841,7 @@ fn feed_file(
                     }
                     *seen += 1;
                     if !fork.skip(path, &event) {
-                        parsed.push((event, timed));
+                        parsed.push((event, 0, timed));
                     }
                     Ok(())
                 };
@@ -1085,6 +1086,57 @@ mod tests {
             json!({"type": "event_msg", "timestamp": "2026-07-27T18:00:00.000Z",
             "payload": {"type": "token_count", "info": info}})
         )
+    }
+
+    #[test]
+    fn same_timestamp_advances_survive_duplicates_and_a_longer_copy() {
+        let first = cumulative(120, 20, 10, false);
+        let next = cumulative(240, 40, 20, false);
+        let fast = r#"{"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#;
+        // A shorter original overlaps a copy that continues in a new file.
+        // Both increments have identical times, models and token deltas.
+        let extended = format!("{fast}\n{first}{next}{next}");
+        let fixture = fs_fixture!({
+            "sessions/partial.jsonl": &first,
+            "sessions/complete.jsonl": &extended,
+        });
+        let dir = fixture.path("sessions");
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(events.len(), 2);
+            assert!(
+                events.iter().all(
+                    |e| e.output_tokens == 10 && e.service_tier == Some(CodexServiceTier::Fast)
+                )
+            );
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let usage = &groups["2026-07-27"].models["gpt-5"];
+            assert_eq!(usage.output_tokens, 20);
+            assert_eq!(usage.recorded_fast_usage.output_tokens, 20);
+            assert_eq!(usage.total_tokens, 260);
+        }
+
+        for short_first in [true, false] {
+            let mut state = live_state();
+            let mut events = Vec::new();
+            let mut logs = [("partial.jsonl", &first), ("complete.jsonl", &extended)];
+            if !short_first {
+                logs.reverse();
+            }
+            for (name, bytes) in logs {
+                state.feed_bytes(&dir, &dir.join(name), bytes.as_bytes(), &mut events);
+            }
+            assert_eq!(events.len(), 2);
+            assert_eq!(state.book.today_totals.output_tokens, 20);
+            assert_eq!(state.book.today_totals.total(), 260);
+        }
     }
 
     #[test]

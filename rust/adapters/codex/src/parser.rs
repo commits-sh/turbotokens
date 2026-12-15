@@ -206,16 +206,18 @@ pub(super) fn visit_codex_session_file(
     sessions_dir: &Path,
     path: &Path,
     replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent) -> Result<()>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, u64) -> Result<()>,
 ) -> Result<()> {
-    visit_timed_file(sessions_dir, path, replayed_prefix, |event, _| visit(event))
+    visit_timed_file(sessions_dir, path, replayed_prefix, |event, position, _| {
+        visit(event, position)
+    })
 }
 
 pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
     replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent, bool) -> Result<()>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, u64, bool) -> Result<()>,
 ) -> Result<()> {
     let Ok(file) = fs::File::open(path) else {
         return Ok(());
@@ -229,11 +231,11 @@ pub(super) fn visit_timed_file(
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
     let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
-    let mut visit_filtered = |event: CodexTokenUsageEvent, timed: bool| {
+    let mut visit_filtered = |event: CodexTokenUsageEvent, position: u64, timed: bool| {
         if replay.skip(path, &event) {
             return Ok(());
         }
-        visit(event, timed)
+        visit(event, position, timed)
     };
 
     loop {
@@ -259,7 +261,7 @@ pub(super) fn visit_timed_file(
                     &mut current_model,
                     &mut current_model_is_fallback,
                     &mut current_service_tier,
-                    &mut |event| visit_filtered(event, true),
+                    &mut |event, position| visit_filtered(event, position, true),
                 )?;
             }
             CodexLineKind::Headless => {
@@ -270,7 +272,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut visit_filtered,
+                        &mut |event, timed| visit_filtered(event, 0, timed),
                     )?;
                 } else {
                     add_codex_exec_event_from_value(
@@ -279,7 +281,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut visit_filtered,
+                        &mut |event, timed| visit_filtered(event, 0, timed),
                     )?;
                 };
             }
@@ -296,7 +298,7 @@ pub(super) fn visit_codex_session_entry(
     current_model: &mut Option<String>,
     current_model_is_fallback: &mut bool,
     current_service_tier: &mut Option<CodexServiceTier>,
-    visit: &mut impl FnMut(CodexTokenUsageEvent) -> Result<()>,
+    visit: &mut impl FnMut(CodexTokenUsageEvent, u64) -> Result<()>,
 ) -> Result<()> {
     let entry_type = value.entry_type.as_deref();
     if entry_type == Some("turn_context") {
@@ -369,18 +371,27 @@ pub(super) fn visit_codex_session_entry(
         current_model_is_fallback,
     );
 
-    visit(CodexTokenUsageEvent {
-        session_id: session_id.to_string(),
-        timestamp,
-        model,
-        input_tokens: raw_usage.input_tokens,
-        cached_input_tokens: raw_usage.cached_input_tokens.min(raw_usage.input_tokens),
-        output_tokens: raw_usage.output_tokens,
-        reasoning_output_tokens: raw_usage.reasoning_output_tokens,
-        total_tokens: raw_usage.total_tokens,
-        is_fallback_model,
-        service_tier: *current_service_tier,
-    })
+    // Equal deltas at one timestamp may be separate requests. Use the
+    // position in the cumulative counter to distinguish them across copies.
+    // Keep zero for a first request or a record with no cumulative counter.
+    let position = total_usage.map_or(0, |usage| {
+        usage.total_tokens.saturating_sub(raw_usage.total_tokens)
+    });
+    visit(
+        CodexTokenUsageEvent {
+            session_id: session_id.to_string(),
+            timestamp,
+            model,
+            input_tokens: raw_usage.input_tokens,
+            cached_input_tokens: raw_usage.cached_input_tokens.min(raw_usage.input_tokens),
+            output_tokens: raw_usage.output_tokens,
+            reasoning_output_tokens: raw_usage.reasoning_output_tokens,
+            total_tokens: raw_usage.total_tokens,
+            is_fallback_model,
+            service_tier: *current_service_tier,
+        },
+        position,
+    )
 }
 
 pub(super) fn add_codex_exec_event(
