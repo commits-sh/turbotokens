@@ -373,10 +373,8 @@ pub(super) fn visit_codex_session_entry(
 
     // Equal deltas at one timestamp may be separate requests. Use the
     // position in the cumulative counter to distinguish them across copies.
-    // Keep zero for a first request or a record with no cumulative counter.
-    let position = total_usage.map_or(0, |usage| {
-        usage.total_tokens.saturating_sub(raw_usage.total_tokens)
-    });
+    // Use the ending position so zero is reserved for an unknown position.
+    let position = total_usage.map_or(0, |usage| usage.total_tokens);
     visit(
         CodexTokenUsageEvent {
             session_id: session_id.to_string(),

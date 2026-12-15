@@ -95,7 +95,7 @@ pub fn selected_entries(
         shared.single_thread,
     );
     let mut events = Vec::<(CodexTokenUsageEvent, u64, bool)>::new();
-    let mut indexes = HashMap::<_, usize>::new();
+    let mut indexes = crate::positions::Positions::<_, usize>::default();
     for group in &files.groups {
         for path in group.files.iter().filter(|p| files.linked.contains_key(*p)) {
             visit_timed_file(
@@ -110,17 +110,14 @@ pub fn selected_entries(
                         return Ok(());
                     };
                     let model = model_aliases::resolve_model_name(raw).into_owned();
-                    let key = (
-                        codex_event_key(&event, timestamp, &model, AgentReportKind::Daily),
-                        position,
-                    );
-                    if let Some(index) = indexes.get(&key) {
+                    let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
+                    let (index, added) = indexes.record(key, position, || events.len());
+                    if !added {
                         let (retained, _, known_time) = &mut events[*index];
                         retained.service_tier =
                             merge_codex_service_tiers(retained.service_tier, event.service_tier);
                         *known_time |= timed;
                     } else {
-                        indexes.insert(key, events.len());
                         event.model = Some(model);
                         events.push((event, position, timed));
                     }
@@ -198,11 +195,20 @@ mod tests {
             .to_string()
         };
         let history = [row(1), row(2), row(2)].join("\n");
+        // The copy with no cumulative evidence arrives first. It cannot
+        // erase the distinction between two proven advances in the full log.
+        let mut copy: serde_json::Value = serde_json::from_str(&row(1)).unwrap();
+        copy["payload"]["info"]
+            .as_object_mut()
+            .unwrap()
+            .remove("total_token_usage");
         let fixture = fs_fixture!({
+            "sessions/last.jsonl": copy.to_string(),
             "sessions/a.jsonl": &history,
             "sessions/copy.jsonl": &history,
         });
         let paths = vec![
+            fixture.path("sessions/last.jsonl"),
             fixture.path("sessions/a.jsonl"),
             fixture.path("sessions/copy.jsonl"),
         ];

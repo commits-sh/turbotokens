@@ -6,8 +6,8 @@ use std::{
 use compact_str::CompactString;
 
 use crate::{
-    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size, cli::SharedArgs, fast::FxHashMap,
-    merge_codex_service_tiers, progress,
+    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size, cli::SharedArgs,
+    merge_codex_service_tiers, positions::Positions, progress,
 };
 
 use super::{
@@ -148,7 +148,7 @@ fn read_codex_session_file(
 }
 
 fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent> {
-    let mut indexes = FxHashMap::<_, usize>::default();
+    let mut indexes = Positions::<_, usize>::default();
     let mut deduped = Vec::<CodexTokenUsageEvent>::with_capacity(events.len());
     for (event, position) in events {
         let key = (
@@ -159,14 +159,13 @@ fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent
             event.output_tokens,
             event.reasoning_output_tokens,
             event.total_tokens,
-            position,
         );
-        if let Some(index) = indexes.get(&key).copied() {
-            let retained = &mut deduped[index];
+        let (index, added) = indexes.record(key, position, || deduped.len());
+        if !added {
+            let retained = &mut deduped[*index];
             retained.service_tier =
                 merge_codex_service_tiers(retained.service_tier, event.service_tier);
         } else {
-            indexes.insert(key, deduped.len());
             deduped.push(event);
         }
     }

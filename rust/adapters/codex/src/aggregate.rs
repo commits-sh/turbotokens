@@ -13,7 +13,6 @@ use rustc_hash::FxHasher;
 use crate::{
     CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
-    fast::FxHashMap,
     format_date_tz, merge_codex_service_tiers, parse_ts_timestamp, parse_tz, wants_json,
     week_start,
 };
@@ -40,7 +39,7 @@ struct CodexDedupeRecord {
     session_id: Option<CompactString>,
 }
 
-type CodexDedupeMap = FxHashMap<(CodexEventKey, u64), CodexDedupeRecord>;
+type CodexDedupeMap = crate::positions::Positions<CodexEventKey, CodexDedupeRecord>;
 type CodexDedupeShards = [Mutex<CodexDedupeMap>];
 
 struct CodexAggregation {
@@ -216,7 +215,7 @@ fn aggregate_files_local(run: &CodexAggregateRun<'_>) -> Result<BTreeMap<String,
 fn aggregate_files_local_with_seen(run: &CodexAggregateRun<'_>) -> Result<CodexAggregation> {
     let mut aggregation = CodexAggregation {
         groups: BTreeMap::new(),
-        seen: FxHashMap::default(),
+        seen: CodexDedupeMap::default(),
     };
     let timezone =
         parse_tz(run.shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
@@ -455,12 +454,12 @@ fn apply_recorded_usage_from_shards(
 
 fn apply_recorded_usage_entries<'a>(
     groups: &mut BTreeMap<String, CodexGroup>,
-    records: impl IntoIterator<Item = (&'a (CodexEventKey, u64), &'a CodexDedupeRecord)>,
+    records: impl IntoIterator<Item = (&'a CodexEventKey, &'a CodexDedupeRecord)>,
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) {
     let timezone = parse_tz(shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
-    for ((key, _), record) in records {
+    for (key, record) in records {
         let Some(service_tier) = record.service_tier else {
             continue;
         };
@@ -510,7 +509,7 @@ fn create_dedupe_shards() -> Vec<Mutex<CodexDedupeMap>> {
         .map(usize::from)
         .unwrap_or(1);
     (0..shard_count.max(1))
-        .map(|_| Mutex::new(FxHashMap::default()))
+        .map(|_| Mutex::new(CodexDedupeMap::default()))
         .collect()
 }
 
@@ -524,7 +523,7 @@ fn insert_event_key(
 ) -> bool {
     let key = (codex_event_key(event, timestamp, model, kind), position);
     let mut hasher = FxHasher::default();
-    key.hash(&mut hasher);
+    key.0.hash(&mut hasher);
     let shard_index = hasher.finish() as usize % seen.len();
     insert_dedupe_record(
         &mut seen[shard_index].lock().unwrap(),
@@ -542,20 +541,16 @@ fn insert_dedupe_record(
     model: &str,
     kind: AgentReportKind,
 ) -> bool {
-    if let Some(record) = seen.get_mut(&key) {
+    let (record, added) = seen.record(key.0, key.1, || CodexDedupeRecord {
+        service_tier: event.service_tier,
+        model: CompactString::new(model),
+        session_id: (kind == AgentReportKind::Session)
+            .then(|| CompactString::new(&event.session_id)),
+    });
+    if !added {
         record.service_tier = merge_codex_service_tiers(record.service_tier, event.service_tier);
-        return false;
     }
-    seen.insert(
-        key,
-        CodexDedupeRecord {
-            service_tier: event.service_tier,
-            model: CompactString::new(model),
-            session_id: (kind == AgentReportKind::Session)
-                .then(|| CompactString::new(&event.session_id)),
-        },
-    );
-    true
+    added
 }
 
 pub(super) fn codex_event_key(

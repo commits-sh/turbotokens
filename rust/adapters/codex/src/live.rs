@@ -361,6 +361,7 @@ impl CounterCheckpoint {
 }
 
 struct LiveContribution {
+    cumulative: bool,
     file_id: usize,
     index: usize,
     tier: Option<CodexServiceTier>,
@@ -369,7 +370,7 @@ struct LiveContribution {
 struct CodexLiveState {
     tz: Option<JiffTimeZone>,
     totals_only: bool,
-    sources_by_event: crate::fast::FxHashMap<(CodexEventKey, u64), LiveContribution>,
+    sources_by_event: crate::positions::Positions<CodexEventKey, LiveContribution>,
     speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
@@ -402,7 +403,7 @@ impl CodexLiveState {
         Self {
             tz,
             totals_only: false,
-            sources_by_event: crate::fast::FxHashMap::default(),
+            sources_by_event: crate::positions::Positions::default(),
             speed: resolve_codex_speed(CodexSpeed::Auto),
             pricing,
             cursors: crate::fast::FxHashMap::default(),
@@ -555,17 +556,18 @@ impl CodexLiveState {
             event.model.as_deref().unwrap_or_default(),
             AgentReportKind::Daily,
         );
-        let source = self
+        let (source, added) = self
             .sources_by_event
-            .entry((key, position))
-            .or_insert(LiveContribution {
+            .record(key, position, || LiveContribution {
+                cumulative: position != 0,
                 file_id,
                 index: self.accepted.len(),
                 tier: event.service_tier,
             });
         // A copied or archived log has a new cursor but represents the same
         // spend. The per-file checkpoints still own same-file multiplicity.
-        let correction = if source.file_id != file_id {
+        source.cumulative |= position != 0;
+        let correction = if !added && (source.file_id != file_id || source.cumulative) {
             let tier = merge_codex_service_tiers(source.tier, event.service_tier);
             if tier == source.tier {
                 return;
@@ -1136,6 +1138,66 @@ mod tests {
             assert_eq!(events.len(), 2);
             assert_eq!(state.book.today_totals.output_tokens, 20);
             assert_eq!(state.book.today_totals.total(), 260);
+        }
+    }
+
+    #[test]
+    fn last_only_copies_enrich_matching_cumulative_rows_in_either_order() {
+        let mut full = String::new();
+        let mut copy = String::from(
+            r#"{"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#,
+        );
+        copy.push('\n');
+        for n in 1..=3 {
+            let mut row = json!({"timestamp": format!("2026-07-27T18:00:0{n}.000Z"),
+                "type":"event_msg","payload":{"type":"token_count","info":{
+                "model":"gpt-5", "last_token_usage":{"input_tokens":120, "output_tokens":10}
+            }}});
+            copy.push_str(&format!("{row}\n"));
+            row["payload"]["info"]["total_token_usage"] =
+                json!({"input_tokens": 120*n, "output_tokens": 10*n});
+            full.push_str(&format!("{row}\n"));
+        }
+        for (a, b) in [(&full, &copy), (&copy, &full)] {
+            let fixture = fs_fixture!({"sessions/a.jsonl": a, "sessions/b.jsonl": b});
+            let dir = fixture.path("sessions");
+            for single_thread in [true, false] {
+                let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+                assert_eq!(events.len(), 3);
+                assert!(
+                    events
+                        .iter()
+                        .all(|e| e.service_tier == Some(CodexServiceTier::Fast))
+                );
+                let shared = SharedArgs {
+                    single_thread,
+                    timezone: Some("UTC".to_string()),
+                    ..SharedArgs::default()
+                };
+                let groups = crate::aggregate::load_groups_from_directory(
+                    &dir,
+                    &shared,
+                    AgentReportKind::Daily,
+                )
+                .unwrap();
+                let usage = &groups["2026-07-27"].models["gpt-5"];
+                assert_eq!(usage.output_tokens, 30);
+                assert_eq!(usage.recorded_fast_usage.output_tokens, 30);
+            }
+
+            for same_file in [false, true] {
+                let mut state = live_state();
+                let mut events = Vec::new();
+                state.feed_bytes(&dir, &dir.join("a.jsonl"), a.as_bytes(), &mut events);
+                state.feed_bytes(
+                    &dir,
+                    &dir.join(if same_file { "a.jsonl" } else { "b.jsonl" }),
+                    b.as_bytes(),
+                    &mut events,
+                );
+                assert_eq!(events.len(), 3);
+                assert_eq!(state.book.today_totals.output_tokens, 30);
+            }
         }
     }
 
