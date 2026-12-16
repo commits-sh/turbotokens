@@ -101,7 +101,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.1](CHANGELOG.md), released on December 15, 2026 (UTC), adds the [`models` report](docs/usage.md#find-a-model) for ranking models across agents.
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.2](CHANGELOG.md) distinguishes Codex counter advances that share a timestamp and token increase. Use [`models`](docs/usage.md#find-a-model) to rank models across agents.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
@@ -231,7 +231,7 @@ Use an explicit agent for a single-source integration. The combined report has a
 
 ## Benchmarks
 
-**How quickly does a running stream respond?** On macOS, v1.4.1 emitted all 50 synthetic Claude Code updates with a **56.7 ms median** and **96.4 ms p95**. This measures the start of a log write to the matching CLI usage event with a 100 ms file check interval. It excludes provider buffering, app refresh and network delivery. All 174 replay checks passed, including Codex rotation and duplicate events. [Raw measurements](rust/bench/results/2026-12-15/stream-1.4.1.json) · [Run the replay](rust/bench/live-replay.md)
+**How quickly does a running stream respond?** On macOS, v1.4.1 emitted all 50 synthetic Claude Code updates with a **56.7 ms p50** and **96.4 ms p95**. This measures the start of a log write to the matching CLI usage event with a 100 ms file check interval. It excludes provider buffering, app refresh and network delivery. All 174 replay checks passed, including Codex rotation and duplicate events. [Raw measurements](rust/bench/results/2026-12-15/stream-1.4.1.json) · [Run the replay](rust/bench/live-replay.md)
 
 **How long until the first live number?** We compared [the build behind v1.3.0](https://github.com/commits-sh/turbotokens/commit/e3ec84351cfcb12fc6633b5f3a1ce387d34b04f9) with v1.2.1. On 317,010 synthetic Claude records, `stream --totals` returned the first number in **309 ms**, down from **752 ms** for the v1.2.1 stream. On one large Codex session with 100,000 turns, the first number arrived in **216 ms**, down from **390 ms**. Median peak memory for that Codex run fell from **541 MiB to 81 MiB**.
 

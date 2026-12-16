@@ -1,28 +1,28 @@
 class Turbotokens < Formula
   desc "Real-time token and cost telemetry for AI coding agents"
   homepage "https://github.com/commits-sh/turbotokens"
-  version "1.4.1"
+  version "1.4.2"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/commits-sh/turbotokens/releases/download/v#{version}/turbotokens-macos-arm64.tar.gz"
-      sha256 "56c8199d48a12e68063ebbd65bd9edbdecad1eb6bcc0e79f632ef67831947d4a"
+      sha256 "81c9d89164a915820bf05fb837ac9e74b8da5bb0856b12879e1f8b87b8a10aa9"
     end
     on_intel do
       url "https://github.com/commits-sh/turbotokens/releases/download/v#{version}/turbotokens-macos-x64.tar.gz"
-      sha256 "b2c23dd81480265f0b40fe59c38cb0412794cdbf65e5bf21a7e069aa21af2bb5"
+      sha256 "dec53573638e862deed22df6cc5670bd8cbc1f3a0a726b3d8ff26746d1712448"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/commits-sh/turbotokens/releases/download/v#{version}/turbotokens-linux-arm64.tar.gz"
-      sha256 "71a3ecb80c679665861d26cc378fb309b9ad04165c2d60acd131cf76354f0cdb"
+      sha256 "a54874b7d210dda48789f6ecee01e0206b4c715aa252eeb8dd301c26e54cca2a"
     end
     on_intel do
       url "https://github.com/commits-sh/turbotokens/releases/download/v#{version}/turbotokens-linux-x64.tar.gz"
-      sha256 "aa328520750f74240aa2a961cdc783dc88b91d4233e8c603efdbd5ac01ce7c99"
+      sha256 "22967f28cce61ddf45a1d5e96c9fd1c5e2510e8d75626af0fc9d4405309daacb"
     end
   end
 
