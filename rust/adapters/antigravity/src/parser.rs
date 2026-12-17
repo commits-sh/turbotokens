@@ -190,13 +190,15 @@ fn parse_snapshot(
     path: &Path,
     connection: sqlite::Connection,
 ) -> Result<Vec<AntigravityUsageEvent>> {
-    let fallback_timestamp = file_modified_timestamp(path);
     let session_id = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown")
         .to_string();
     let trajectory_timestamp = read_trajectory_timestamp(&connection, path)?;
+    // The first read above may have waited for a save. Use the file time
+    // after that wait so newly committed rows do not inherit the old date.
+    let fallback_timestamp = file_modified_timestamp(path);
     let generation_rows = read_generation_rows(&connection, path)?;
     let step_rows = read_step_rows(&connection, path)?;
     drop(connection);

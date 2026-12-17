@@ -379,26 +379,46 @@ mod tests {
             None,
             &[],
         );
-        create_database(&path, &[(1, row)], &[], &[]);
+        create_database(&path, &[], &[], &[]);
+        // This row has no timestamp. It must inherit the saved file's time,
+        // even when the reader starts before the writer commits.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_514_764_800))
+            .unwrap();
         let _guard = EnvVarsGuard::set_many([(
             super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
             Some(OsString::from(fixture.root())),
         )]);
         let pricing = snapshot_pricing();
         let (locked, ready) = std::sync::mpsc::sync_channel(0);
-        std::thread::scope(|scope| {
+        let writer_path = &path;
+        let entries = std::thread::scope(|scope| {
             scope.spawn(move || {
-                let writer = sqlite::open(path).unwrap();
+                let writer = sqlite::open(writer_path).unwrap();
                 writer.execute("BEGIN EXCLUSIVE").unwrap();
+                {
+                    let mut insert = writer
+                        .prepare("INSERT INTO gen_metadata VALUES (1, ?1)")
+                        .unwrap();
+                    insert.bind((1, row.as_slice())).unwrap();
+                    assert_eq!(insert.next().unwrap(), sqlite::State::Done);
+                }
                 locked.send(()).unwrap();
                 std::thread::sleep(Duration::from_millis(75));
                 writer.execute("COMMIT").unwrap();
             });
             ready.recv().unwrap();
-            let entries = load_entries(&shared(true), &pricing).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].data.message.usage.input_tokens, 100);
+            load_entries(&shared(true), &pricing).unwrap()
         });
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].data.message.usage.input_tokens, 100);
+        assert_eq!(
+            entries[0].timestamp,
+            crate::parser::file_modified_timestamp(&path)
+        );
     }
 
     #[test]
