@@ -8,7 +8,6 @@ use compact_str::CompactString;
 use crate::{
     CodexTokenUsageEvent, Result, chunk_file_indexes_by_size,
     cli::SharedArgs,
-    merge_codex_service_tiers,
     positions::{Position, Positions},
     progress,
 };
@@ -138,13 +137,12 @@ fn read_codex_session_file(
     replay_plan: &CodexReplayPlan,
 ) -> Vec<PositionedEvent> {
     let mut events = Vec::new();
-    let origin = replay_plan.origin(path);
     let _ = visit_codex_session_file(
         sessions_dir,
         path,
         replay_plan.replay_prefix(path),
-        |event, counter| {
-            events.push((event, Position { counter, origin }));
+        |event, position| {
+            events.push((event, position));
             Ok(())
         },
     );
@@ -154,7 +152,7 @@ fn read_codex_session_file(
 fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent> {
     let mut indexes = Positions::<_, usize>::default();
     let mut deduped = Vec::<CodexTokenUsageEvent>::with_capacity(events.len());
-    for (event, position) in events {
+    for (mut event, position) in events {
         let key = (
             CompactString::new(&event.timestamp),
             event.model.as_deref().map(CompactString::new),
@@ -164,12 +162,20 @@ fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent
             event.reasoning_output_tokens,
             event.total_tokens,
         );
-        let (index, added) = indexes.record(key, position, || deduped.len());
-        if !added {
-            let retained = &mut deduped[*index];
-            retained.service_tier =
-                merge_codex_service_tiers(retained.service_tier, event.service_tier);
-        } else {
+        let next = deduped.len();
+        let (_, added, tier) = indexes.record(
+            key,
+            position,
+            event.service_tier,
+            || next,
+            |index, tier| {
+                if let Some(previous) = deduped.get_mut(*index) {
+                    previous.service_tier = tier;
+                }
+            },
+        );
+        if added {
+            event.service_tier = tier;
             deduped.push(event);
         }
     }

@@ -33,12 +33,12 @@ use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
 };
 use super::positions::{Origin, Position};
-use super::replay::{CodexReplayPlan, parent_session_id};
+use super::replay::{CodexReplayPlan, session_header};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
     CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
     aggregate::{CodexEventKey, add_model_usage, codex_event_key},
-    calculate_codex_model_cost, merge_codex_service_tiers, resolve_codex_speed,
+    calculate_codex_model_cost, resolve_codex_speed,
 };
 
 const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
@@ -366,7 +366,6 @@ struct LiveContribution {
     cumulative: bool,
     file_id: usize,
     index: usize,
-    tier: Option<CodexServiceTier>,
 }
 
 struct CodexLiveState {
@@ -558,45 +557,44 @@ impl CodexLiveState {
             event.model.as_deref().unwrap_or_default(),
             AgentReportKind::Daily,
         );
-        let (source, added) = self
-            .sources_by_event
-            .record(key, position, || LiveContribution {
+        let next = self.accepted.len();
+        let mut corrections = Vec::new();
+        let (source, added, selected_tier) = self.sources_by_event.record(
+            key,
+            position,
+            event.service_tier,
+            || LiveContribution {
                 cumulative: position.counter != 0,
                 file_id,
-                index: self.accepted.len(),
-                tier: event.service_tier,
-            });
+                index: next,
+            },
+            |record, tier| {
+                if record.index < next {
+                    corrections.push((record.index, tier));
+                }
+            },
+        );
         // A copied or archived log has a new cursor but represents the same
         // spend. The per-file checkpoints still own same-file multiplicity.
         source.cumulative |= position.counter != 0;
-        let correction = if !added && (source.file_id != file_id || source.cumulative) {
-            let tier = merge_codex_service_tiers(source.tier, event.service_tier);
-            if tier == source.tier {
-                return;
-            }
-            source.tier = tier;
-            event.service_tier = tier;
-            Some(source.index)
+        let duplicate = !added && (source.file_id != file_id || source.cumulative);
+        let tier = if added {
+            selected_tier
         } else {
-            None
+            event.service_tier
         };
-        let usage = TokenUsageRaw {
-            input_tokens: non_cached_input_tokens(event.input_tokens, event.cached_input_tokens),
-            output_tokens: event.output_tokens,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: event.cached_input_tokens,
-            speed: None,
-            cache_creation: None,
-        };
-        let cost = match (event.model.as_deref(), self.pricing.as_ref()) {
-            (Some(model), Some(pricing)) => {
-                let mut request = CodexModelUsage::default();
-                add_model_usage(&mut request, &event, model, true);
-                calculate_codex_model_cost(model, &request, pricing, self.speed)
-            }
-            _ => 0.0,
-        };
-        if let Some(index) = correction {
+        let cost_for =
+            |event: &CodexTokenUsageEvent| match (event.model.as_deref(), self.pricing.as_ref()) {
+                (Some(model), Some(pricing)) => {
+                    let mut request = CodexModelUsage::default();
+                    add_model_usage(&mut request, event, model, true);
+                    calculate_codex_model_cost(model, &request, pricing, self.speed)
+                }
+                _ => 0.0,
+            };
+        for (index, correction) in corrections {
+            event.service_tier = correction;
+            let cost = cost_for(&event);
             // A copy can supply missing tier metadata. Correct the stored
             // contribution without emitting another record or rate spike.
             let previous = &mut self.accepted[index];
@@ -610,8 +608,20 @@ impl CodexLiveState {
             if let Some(recent) = self.book.recent.iter_mut().rev().nth(offset - 1) {
                 recent.cost = cost;
             }
+        }
+        if duplicate {
             return;
         }
+        event.service_tier = tier;
+        let cost = cost_for(&event);
+        let usage = TokenUsageRaw {
+            input_tokens: non_cached_input_tokens(event.input_tokens, event.cached_input_tokens),
+            output_tokens: event.output_tokens,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: event.cached_input_tokens,
+            speed: None,
+            cache_creation: None,
+        };
         let live_event = LiveEvent {
             timestamp_ms: timestamp.as_millis(),
             date: format_date_tz(timestamp, self.tz.as_ref()),
@@ -761,11 +771,13 @@ fn feed_file(
         ..
     } = file;
     cursor.feed(bytes, |line| {
-        if memchr::memmem::find(line, br#""session_meta""#).is_some()
-            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
-            && value["type"] == "session_meta"
-            && let Some(id) = value["payload"]["id"].as_str()
+        if let Some(header) = session_header(line)
+            && let Some(id) = header.session_id
         {
+            // An inherited header must not cancel a pending fork replay.
+            if logical_session_id.is_some() && !matches!(fork, CodexReplayState::Done) {
+                return;
+            }
             if logical_session_id
                 .as_deref()
                 .is_some_and(|previous| previous != id)
@@ -778,15 +790,16 @@ fn feed_file(
                 seen_headless.clear();
                 replay_headless.clear();
             }
-            if logical_session_id.as_deref() != Some(id) {
-                *fork = if parent_session_id(&value["payload"]).is_some() {
+            if logical_session_id.as_ref() != Some(&id) {
+                *fork = if header.parent_id.is_some() {
                     scan.fork(path)
                 } else {
                     CodexReplayState::default()
                 };
             }
-            *origin = Origin::from_payload(&value["payload"]);
-            *logical_session_id = Some(id.to_string());
+            *origin = header.origin;
+            *logical_session_id = Some(id);
+            return;
         }
         match codex_line_usage_kind(line) {
             Some(CodexLineKind::Session) => {
@@ -1153,19 +1166,122 @@ mod tests {
         }
     }
 
+    fn session_meta(id: &str, start: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","timestamp":"2026-07-27T17:58:00Z",
+                "payload":{"id":id,"timestamp":start,"cwd":"/same-worktree"}})
+        )
+    }
+
+    fn check_rollouts(files: [&str; 3], expected: usize, fast: usize) {
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": files[0],
+            "sessions/b.jsonl": files[1],
+            "sessions/c.jsonl": files[2],
+        });
+        let dir = fixture.path("sessions");
+        let output = (expected as u64) * 10;
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(events.len(), expected);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.service_tier == Some(CodexServiceTier::Fast))
+                    .count(),
+                fast
+            );
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let usage = &groups["2026-07-27"].models["gpt-5"];
+            assert_eq!(usage.output_tokens, output);
+            assert_eq!(usage.recorded_fast_usage.output_tokens, fast as u64 * 10);
+        }
+        let mut state = live_state();
+        let mut pricing = PricingMap::default();
+        pricing.load_json(
+            r#"{"gpt-5":{"input_cost_per_token":0.000001,
+            "output_cost_per_token":0.000002, "cache_read_input_token_cost":0.0000005,
+            "provider_specific_entry":{"fast":2}}}"#,
+        );
+        state.pricing = Some(pricing);
+        state.speed = CodexSpeed::Auto.into();
+        let mut events = Vec::new();
+        for (name, contents) in ["a.jsonl", "b.jsonl", "c.jsonl"].into_iter().zip(files) {
+            for chunk in contents.as_bytes().chunks(31) {
+                state.feed_bytes(&dir, &dir.join(name), chunk, &mut events);
+            }
+        }
+        assert_eq!(events.len(), expected);
+        assert_eq!(state.book.today_totals.output_tokens, output);
+        // 100 uncached + 20 cached + 10 output at the synthetic rates above.
+        let cost = 0.00013 * (expected + fast) as f64;
+        assert!((state.book.today_totals.cost - cost).abs() < 1e-12);
+        assert!((events.iter().map(|event| event.cost).sum::<f64>() - cost).abs() < 1e-12);
+    }
+
     #[test]
-    fn independent_session_counters_survive_matching_clocks_and_copies() {
-        let header = |id: &str, start: &str| {
+    fn the_active_session_header_applies_to_each_counter() {
+        let a = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("b", "2026-07-27T17:58:00.002Z");
+        let row = cumulative(120, 20, 10, false);
+        let first = format!("{a}{row}");
+        let fast = r#"{"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#;
+        for prefix in ["\n", "{}\n", &a] {
+            check_rollouts([&first, &format!("{prefix}{b}{row}"), ""], 2, 0);
+        }
+        check_rollouts([&first, &format!("{b}{a}{row}"), ""], 1, 0);
+        check_rollouts([&format!("{a}{fast}\n{row}{b}{row}"), "", ""], 2, 1);
+    }
+
+    #[test]
+    fn copies_cannot_reprice_a_different_session() {
+        let a = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("b", "2026-07-27T17:58:00.002Z");
+        let alias = session_meta("b", "2026-07-27T17:58:00.001Z");
+        let row = cumulative(120, 20, 10, false);
+        let last = token_count_line(120, 20, 10, 0);
+        let tier = |name| {
             format!(
                 "{}\n",
-                json!({"type":"session_meta","timestamp":"2026-07-27T17:58:00Z",
-                    "payload":{"id":id,"timestamp":start,"cwd":"/same-worktree"}})
+                json!({"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":name}}})
             )
         };
-        let a = header("session-a", "2026-07-27T17:58:00.001Z");
-        let b = header("session-b", "2026-07-27T17:58:00.002Z");
-        let renamed = header("renamed", "2026-07-27T10:58:00.001-07:00");
-        let resumed = header("session-b", "2026-07-27T17:58:01.000Z");
+        let standard = tier("default");
+        let first = format!("{a}{}{row}", tier("priority"));
+        let second = format!("{b}{standard}{row}");
+        for copy in [
+            second.clone(),
+            format!("{alias}{standard}{row}"),
+            format!("{b}{standard}{last}\n"),
+            format!("{standard}{row}"),
+        ] {
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                check_rollouts(order.map(|i| [&*first, &*second, &*copy][i]), 2, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn independent_session_counters_survive_matching_clocks_and_copies() {
+        let a = session_meta("session-a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("session-b", "2026-07-27T17:58:00.002Z");
+        let renamed = session_meta("renamed", "2026-07-27T10:58:00.001-07:00");
+        let resumed = session_meta("session-b", "2026-07-27T17:58:01.000Z");
         let first = cumulative(120, 20, 10, false);
         let second = cumulative(240, 40, 20, false);
         let rows = format!("{first}{second}");

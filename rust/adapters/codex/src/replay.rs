@@ -14,7 +14,6 @@ use super::parser::{codex_value_timestamp, visit_codex_session_file};
 use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
-    origins: HashMap<PathBuf, Origin>,
     parent_by_child: HashMap<PathBuf, ParentReplay>,
     usage_by_parent: HashMap<PathBuf, ParentUsage>,
 }
@@ -80,20 +79,10 @@ impl CodexReplayPlan {
             .cloned()
             .collect::<Vec<_>>();
 
-        let origins = files
-            .iter()
-            .zip(&metadata)
-            .filter_map(|((path, _), meta)| Some((path.clone(), meta.origin?)))
-            .collect();
         Self {
-            origins,
             parent_by_child,
             usage_by_parent: read_parent_usage(&parents, single_thread),
         }
-    }
-
-    pub(super) fn origin(&self, path: &Path) -> Option<Origin> {
-        self.origins.get(path).copied()
     }
 
     /// Usage history that `child` replayed from the session it forked from.
@@ -144,7 +133,7 @@ fn read_session_metadata(
             .map(|(path, _)| read_codex_session_metadata(path))
             .collect();
     }
-    // Every file costs one open plus one line, so split by count instead of by
+    // Most files cost one open plus one line. Split by count instead of by
     // size, and keep chunks in order so duplicate session ids resolve the same
     // way as the single-threaded pass.
     let chunk_size = files.len().div_ceil(worker_count);
@@ -227,10 +216,10 @@ fn read_usage_events(sessions_dir: &Path, path: &Path) -> Vec<(String, CodexRawU
 }
 
 #[derive(Default)]
-struct CodexSessionMetadata {
-    origin: Option<Origin>,
-    session_id: Option<String>,
-    parent_id: Option<String>,
+pub(super) struct CodexSessionMetadata {
+    pub(super) origin: Option<Origin>,
+    pub(super) session_id: Option<String>,
+    pub(super) parent_id: Option<String>,
     timestamp: Option<TimestampMs>,
 }
 
@@ -243,31 +232,41 @@ fn read_codex_session_metadata(path: &Path) -> CodexSessionMetadata {
         return CodexSessionMetadata::default();
     };
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let Ok(bytes_read) = reader.read_line(&mut line) else {
-        return CodexSessionMetadata::default();
-    };
-    if bytes_read == 0 {
-        return CodexSessionMetadata::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if !matches!(reader.read_until(b'\n', &mut line), Ok(n) if n != 0) {
+            break;
+        }
+        if let Some(metadata) = session_header(&line) {
+            return metadata;
+        }
+        // Skip unrelated prologue lines, without rescanning headerless usage logs.
+        if super::parser::codex_line_usage_kind(&line).is_some() {
+            break;
+        }
     }
-    let Ok(value) = serde_json::from_str::<Value>(&line) else {
-        return CodexSessionMetadata::default();
-    };
-    let payload = (value.get("type").and_then(Value::as_str) == Some("session_meta"))
-        .then_some(value.get("payload"))
-        .flatten();
-    CodexSessionMetadata {
-        origin: payload.and_then(Origin::from_payload),
-        timestamp: codex_value_timestamp(value.get("timestamp")),
-        session_id: payload
-            .and_then(|payload| payload.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        parent_id: payload.and_then(parent_session_id).map(str::to_owned),
-    }
+    CodexSessionMetadata::default()
 }
 
-pub(super) fn parent_session_id(payload: &Value) -> Option<&str> {
+pub(super) fn session_header(line: &[u8]) -> Option<CodexSessionMetadata> {
+    static MARKER: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
+        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(br#""session_meta""#));
+    MARKER.find(line)?;
+    let value = serde_json::from_slice::<Value>(line).ok()?;
+    if value["type"] != "session_meta" {
+        return None;
+    }
+    let payload = &value["payload"];
+    Some(CodexSessionMetadata {
+        origin: Origin::from_payload(payload),
+        timestamp: codex_value_timestamp(value.get("timestamp")),
+        session_id: payload["id"].as_str().map(str::to_owned),
+        parent_id: parent_session_id(payload).map(str::to_owned),
+    })
+}
+
+fn parent_session_id(payload: &Value) -> Option<&str> {
     payload
         .get("forked_from_id")
         .and_then(Value::as_str)

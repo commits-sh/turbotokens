@@ -3,8 +3,7 @@
 use crate::{
     CodexModelUsage, CodexTokenUsageEvent,
     aggregate::{add_model_usage, codex_event_key},
-    calculate_codex_model_cost, codex_model_missing_pricing, merge_codex_service_tiers,
-    non_cached_input_tokens,
+    calculate_codex_model_cost, codex_model_missing_pricing, non_cached_input_tokens,
     parser::{codex_session_id, visit_timed_file},
     paths::{codex_usage_sources, collect_deduped_codex_usage_files},
     positions::Position,
@@ -99,13 +98,11 @@ pub fn selected_entries(
     let mut indexes = crate::positions::Positions::<_, usize>::default();
     for group in &files.groups {
         for path in group.files.iter().filter(|p| files.linked.contains_key(*p)) {
-            let origin = replay.origin(path);
             visit_timed_file(
                 &group.dir,
                 path,
                 replay.replay_prefix(path),
-                |mut event, counter, timed| {
-                    let position = Position { counter, origin };
+                |mut event, position, timed| {
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());
                     };
@@ -114,13 +111,22 @@ pub fn selected_entries(
                     };
                     let model = model_aliases::resolve_model_name(raw).into_owned();
                     let key = codex_event_key(&event, timestamp, &model, AgentReportKind::Daily);
-                    let (index, added) = indexes.record(key, position, || events.len());
+                    let next = events.len();
+                    let (index, added, tier) = indexes.record(
+                        key,
+                        position,
+                        event.service_tier,
+                        || next,
+                        |index, tier| {
+                            if let Some((previous, _, _)) = events.get_mut(*index) {
+                                previous.service_tier = tier;
+                            }
+                        },
+                    );
                     if !added {
-                        let (retained, _, known_time) = &mut events[*index];
-                        retained.service_tier =
-                            merge_codex_service_tiers(retained.service_tier, event.service_tier);
-                        *known_time |= timed;
+                        events[*index].2 |= timed;
                     } else {
+                        event.service_tier = tier;
                         event.model = Some(model);
                         events.push((event, position, timed));
                     }

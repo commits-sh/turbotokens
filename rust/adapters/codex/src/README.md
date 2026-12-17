@@ -40,6 +40,13 @@ existing observation. This can undercount simultaneous requests if the logs
 lack enough evidence to tell them apart. The live reader and reports keep
 the same conservative rule. Forks still skip replayed parent usage.
 
+A new session header switches the active counter, model and tier, even
+when several sessions share a file. A copied parent header inside a fork
+stays part of its replay. When a partial copy supplies pricing metadata,
+the reader prefers the corresponding native ID and opening time. A copy
+with no header cannot override an identified session's tier. Conflicting
+tiers among interchangeable copies use the standard rate.
+
 Relevant speed-setting event in Codex CLI 0.144.0 and later:
 
 - `type === "event_msg"`

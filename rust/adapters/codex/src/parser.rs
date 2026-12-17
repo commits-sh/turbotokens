@@ -14,6 +14,7 @@ use crate::{
     CodexRawUsage, CodexServiceTier, CodexTokenUsageEvent, Result, TimestampMs, parse_ts_timestamp,
 };
 
+use super::positions::Position;
 use super::types::{
     CodexInfo, CodexLogEntry, CodexModelMetadata, CodexPayload, CodexResultFields,
     CodexSessionLogEntry, CodexTimestamp,
@@ -206,7 +207,7 @@ pub(super) fn visit_codex_session_file(
     sessions_dir: &Path,
     path: &Path,
     replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent, u64) -> Result<()>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, Position) -> Result<()>,
 ) -> Result<()> {
     visit_timed_file(sessions_dir, path, replayed_prefix, |event, position, _| {
         visit(event, position)
@@ -217,7 +218,7 @@ pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
     replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent, u64, bool) -> Result<()>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
     let Ok(file) = fs::File::open(path) else {
         return Ok(());
@@ -231,12 +232,8 @@ pub(super) fn visit_timed_file(
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
     let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
-    let mut visit_filtered = |event: CodexTokenUsageEvent, position: u64, timed: bool| {
-        if replay.skip(path, &event) {
-            return Ok(());
-        }
-        visit(event, position, timed)
-    };
+    let mut active_session = None;
+    let mut origin = None;
 
     loop {
         line.clear();
@@ -246,8 +243,37 @@ pub(super) fn visit_timed_file(
         if bytes_read == 0 {
             break;
         }
+        if let Some(header) = super::replay::session_header(&line)
+            && let Some(id) = header.session_id
+        {
+            // A fork can replay its parent's header along with the inherited turns.
+            if active_session.is_some() && !matches!(replay, CodexReplayState::Done) {
+                continue;
+            }
+            // A physical log can contain more than one logical rollout.
+            // Reset the same per-session state as the incremental reader.
+            if active_session
+                .as_ref()
+                .is_some_and(|previous| previous != &id)
+            {
+                previous_totals = None;
+                current_model = None;
+                current_model_is_fallback = false;
+                current_service_tier = None;
+                replay = CodexReplayState::default();
+            }
+            active_session = Some(id);
+            origin = header.origin;
+            continue;
+        }
         let Some(line_kind) = codex_line_usage_kind(&line) else {
             continue;
+        };
+        let mut visit_filtered = |event: CodexTokenUsageEvent, position: Position, timed: bool| {
+            if replay.skip(path, &event) {
+                return Ok(());
+            }
+            visit(event, position, timed)
         };
         match line_kind {
             CodexLineKind::Session => {
@@ -261,7 +287,16 @@ pub(super) fn visit_timed_file(
                     &mut current_model,
                     &mut current_model_is_fallback,
                     &mut current_service_tier,
-                    &mut |event, position| visit_filtered(event, position, true),
+                    &mut |event, position| {
+                        visit_filtered(
+                            event,
+                            Position {
+                                counter: position,
+                                origin,
+                            },
+                            true,
+                        )
+                    },
                 )?;
             }
             CodexLineKind::Headless => {
@@ -272,7 +307,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, timed| visit_filtered(event, 0, timed),
+                        &mut |event, timed| visit_filtered(event, Position::default(), timed),
                     )?;
                 } else {
                     add_codex_exec_event_from_value(
@@ -281,7 +316,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, timed| visit_filtered(event, 0, timed),
+                        &mut |event, timed| visit_filtered(event, Position::default(), timed),
                     )?;
                 };
             }

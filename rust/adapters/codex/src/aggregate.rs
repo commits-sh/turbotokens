@@ -13,8 +13,7 @@ use rustc_hash::FxHasher;
 use crate::{
     CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
-    format_date_tz, merge_codex_service_tiers, parse_ts_timestamp, parse_tz, wants_json,
-    week_start,
+    format_date_tz, parse_ts_timestamp, parse_tz, wants_json, week_start,
 };
 
 use super::{parser, paths, positions::Position, replay::CodexReplayPlan};
@@ -194,13 +193,11 @@ fn aggregate_file(
     seen: &CodexDedupeShards,
     groups: &mut BTreeMap<String, CodexGroup>,
 ) -> Result<()> {
-    let origin = run.replay_plan.origin(file);
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event, counter| {
-            let position = Position { counter, origin };
+        |event, position| {
             add_event_to_groups(
                 &event, position, run.kind, timezone, run.shared, seen, groups,
             )
@@ -233,13 +230,11 @@ fn aggregate_file_local(
     timezone: Option<&JiffTimeZone>,
     aggregation: &mut CodexAggregation,
 ) -> Result<()> {
-    let origin = run.replay_plan.origin(file);
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event, counter| {
-            let position = Position { counter, origin };
+        |event, position| {
             add_event_to_groups_local(
                 &event,
                 position,
@@ -545,15 +540,18 @@ fn insert_dedupe_record(
     model: &str,
     kind: AgentReportKind,
 ) -> bool {
-    let (record, added) = seen.record(key.0, key.1, || CodexDedupeRecord {
-        service_tier: event.service_tier,
-        model: CompactString::new(model),
-        session_id: (kind == AgentReportKind::Session)
-            .then(|| CompactString::new(&event.session_id)),
-    });
-    if !added {
-        record.service_tier = merge_codex_service_tiers(record.service_tier, event.service_tier);
-    }
+    let (_, added, _) = seen.record(
+        key.0,
+        key.1,
+        event.service_tier,
+        || CodexDedupeRecord {
+            service_tier: event.service_tier,
+            model: CompactString::new(model),
+            session_id: (kind == AgentReportKind::Session)
+                .then(|| CompactString::new(&event.session_id)),
+        },
+        |record, tier| record.service_tier = tier,
+    );
     added
 }
 
