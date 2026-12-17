@@ -2,6 +2,7 @@
 import "./signed-feed/verify.test.mjs";
 import "./signed-feed/solana.test.mjs";
 import "./signed-feed/candles.test.mjs";
+import "./signed-feed/follow.test.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

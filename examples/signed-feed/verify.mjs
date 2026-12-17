@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
+import { followFile } from "./follow.mjs";
 import { pathToFileURL } from "node:url";
 
 const hex = (s, n) => typeof s === "string" && s.length === n * 2 && /^[0-9a-f]+$/.test(s);
@@ -65,20 +65,39 @@ export class OutputRound {
   }
 }
 
-export async function* observations(file, key) {
+// Mac writes newline-terminated UTF-8 JSON. No partial line can be a live
+// observation. The seven fields fit comfortably in 4 KiB even at maximum count.
+async function* lines(input, live) {
+  let pending = "";
+  for await (const chunk of input) {
+    const pieces = chunk.toString("utf8").split("\n");
+    pieces[0] = pending + pieces[0];
+    pending = pieces.pop();
+    if (pending.length > 4096 || pieces.some(line => line.length > 4096)) throw Error("Oversized frame.");
+    yield* pieces;
+  }
+  if (pending && !live) yield pending;
+}
+
+export async function* observations(file, key, { follow = false } = {}) {
   if (!file || !hex(key, 32)) throw Error("Expected a file or - and a pinned public key.");
-  const live = file === "-";
-  const input = live ? process.stdin : createReadStream(file);
+  if (follow && file === "-") throw Error("Follow requires a recording file.");
+  const live = follow || file === "-";
+  const controller = new AbortController();
+  const input = follow ? followFile(file, controller.signal) : live ? process.stdin : createReadStream(file);
   const round = new OutputRound(key);
   let terminal, deadline;
-  const lines = createInterface({ input, crlfDelay: Infinity });
   function armDeadline(delay) {
     clearTimeout(deadline);
-    deadline = setTimeout(() => input.destroy(Error("Feed stopped responding.")), delay);
+    deadline = setTimeout(() => {
+      const error = Error("Feed stopped responding.");
+      if (follow) controller.abort(error);
+      else input.destroy(error);
+    }, delay);
   }
   if (live) armDeadline(maxGap);
   try {
-    for await (const line of lines) {
+    for await (const line of lines(input, live)) {
       let frame;
       try { frame = JSON.parse(line); }
       catch { throw Error("Invalid frame JSON."); }
@@ -97,14 +116,15 @@ export async function* observations(file, key) {
     yield terminal;
   } finally {
     clearTimeout(deadline);
-    lines.close();
-    if (live) input.pause();
+    if (file === "-") input.pause();
   }
 }
 
-async function main([file, key, ...extra]) {
-  if (!file || !hex(key, 32) || extra.length) throw Error("Usage: node verify.mjs FILE_OR_- PINNED_KEY_HEX");
-  for await (const update of observations(file, key)) console.log(JSON.stringify(update));
+async function main(args) {
+  const follow = args[0] === "--follow";
+  const [file, key, ...extra] = follow ? args.slice(1) : args;
+  if (!file || !hex(key, 32) || extra.length) throw Error("Usage: node verify.mjs [--follow] FILE_OR_- PINNED_KEY_HEX");
+  for await (const update of observations(file, key, { follow })) console.log(JSON.stringify(update));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

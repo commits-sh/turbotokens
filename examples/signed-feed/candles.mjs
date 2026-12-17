@@ -66,14 +66,16 @@ class Series {
   }
 }
 
-export async function* candles(file, key) {
+export async function* candles(file, key, options) {
   const series = new Series();
-  for await (const observation of observations(file, key)) yield* series.advance(observation);
+  for await (const observation of observations(file, key, options)) yield* series.advance(observation);
 }
 
-async function main([file, key, ...extra]) {
-  if (!file || !key || extra.length) throw Error("Usage: node candles.mjs FILE_OR_- PINNED_KEY_HEX");
-  for await (const row of candles(file, key)) {
+async function main(args) {
+  const follow = args[0] === "--follow";
+  const [file, key, ...extra] = follow ? args.slice(1) : args;
+  if (!file || !key || extra.length) throw Error("Usage: node candles.mjs [--follow] FILE_OR_- PINNED_KEY_HEX");
+  for await (const row of candles(file, key, { follow })) {
     if (!process.stdout.write(JSON.stringify(row) + "\n")) await once(process.stdout, "drain");
   }
 }

@@ -44,10 +44,14 @@ Requires Commits for Mac 0.5.37 or later. If your menu lacks this action, use th
 3. Keep the Mac awake. The recording stays on your Mac. To end early, choose **Stop signed feed**.
 
 ```sh
-tail -n +1 -f "/path/to/feed.ndjson" | node verify.mjs - EXPECTED_PUBLIC_KEY
+node candles.mjs --follow "/path/to/feed.ndjson" EXPECTED_PUBLIC_KEY
 ```
 
-For a completed recording, run `node verify.mjs FILE EXPECTED_PUBLIC_KEY`. Get the public key separately from the person who started the feed. A key copied from an untrusted recording lets anyone substitute a different feed.
+Use `verify.mjs` in place of `candles.mjs` for the cumulative counter. Both commands read the opening and then wake on local file changes. For an existing pipe use `-` as the file and omit `--follow`. For a completed recording, omit `--follow` and supply its path. Get the public key separately from the person who started the feed. A key copied from an untrusted recording lets anyone substitute a different feed.
+
+### Measure local latency
+
+Run `node latency.mjs` to time 200 synthetic writes in a temporary directory. Each sample starts after a signed append returns and ends when the matching verified candle update arrives in the same Node process. The test checks every sequence and total. It excludes generation, agent logging, Mac collection and signing, rendering and network delays.
 
 ## What counts
 
