@@ -16,7 +16,9 @@ export async function* followFile(file, signal) {
   try {
     const first = await handle.stat();
     if (!first.isFile()) throw Error("Expected a regular recording.");
-    watcher = watch(file, event => notify(event === "rename" ? Error("Feed moved.") : undefined));
+    // macOS can deliver the original creation as a delayed rename after a
+    // quick attach. Use the open descriptor's identity to detect replacement.
+    watcher = watch(file, () => notify());
     watcher.on("error", notify);
     signal.addEventListener("abort", abort, { once: true });
     const buffer = Buffer.alloc(16 * 1024);

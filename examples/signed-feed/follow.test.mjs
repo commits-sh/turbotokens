@@ -74,3 +74,18 @@ test("replacement and truncation cannot silently restart a recording", { timeout
     await assert.rejects(reader.next(), /moved|replaced|truncated|ENOENT/);
   }
 });
+
+test("a rename notification that leaves the same open file in place still drains writes", async t => {
+  const { file, key, line } = fixture(t);
+  const reader = observations(file, key, { follow: true });
+  const opening = await reader.next();
+  assert.equal(opening.value.seq, 0);
+  // The watcher may see delayed or coalesced notifications. At read time the
+  // path again identifies the original descriptor and its contents grew.
+  renameSync(file, file + ".paused");
+  renameSync(file + ".paused", file);
+  appendFileSync(file, line("tick", 39) + line("cancel", 39));
+  const rows = await Array.fromAsync(reader);
+  assert.deepEqual(rows.map(row => row.output), [39, 39]);
+  assert.equal(rows.at(-1).status, "void");
+});
