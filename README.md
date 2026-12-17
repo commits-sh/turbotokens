@@ -49,7 +49,7 @@ Start one process and read one JSON object per line. The first line gives you to
 turbotokens stream --agent codex --totals --offline --timezone UTC --no-cost
 ```
 
-**Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Verify a signed Mac stream](examples/signed-feed/README.md)
+**Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Chart a signed Mac stream](examples/signed-feed/README.md#chart-the-output-rate)
 
 **How live is it?** Turbo Tokens reads usage as agents write to disk. In a [50-update replay](#benchmarks), the median delay from a synthetic Claude log write to a CLI event was **57 ms**. Agents can buffer usage before writing it. A single update can include many tokens.
 

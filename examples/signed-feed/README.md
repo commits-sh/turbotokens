@@ -16,6 +16,25 @@ node --test *.test.mjs
 
 Expect **10,052** new output tokens and a local **yes**. Change one value or drop a line and verification fails. Early stops void the round. An incomplete recording has no result.
 
+## Chart the output rate
+
+```sh
+node candles.mjs demo.ndjson "$key" > candles.ndjson
+```
+
+The sample produces **240 fifteen-second bars** with **10,052** output tokens in total. The first bar opens at 0, reaches 28 and closes at 0. Its volume is 28.
+
+| Field | Meaning |
+| --- | --- |
+| `open`, `high`, `low`, `close` | New output observed in the trailing second, in tokens/s. Each increase enters at its signed timestamp and expires exactly one second later. |
+| `volume` | Sum of increases inside this bar. A jump can affect the next bar's rate while contributing volume only once. |
+| `start`, `from`, `end` | UTC milliseconds. Bars align to multiples of 15 seconds. Coverage runs from `from` inclusive to `end` exclusive. `partial` marks clipped edges of the hour. |
+| `seq` | Signed observation that advanced the chart. Several bars can share one observation. |
+
+Replace the current bar on each `update`. Store a `bar` when the next verified reading crosses its boundary. Keep the whole chart provisional until `complete`. Discard it on `void`, an error or an interrupted stream. No new reading means no update. A signed heartbeat can confirm an idle period.
+
+The rate measures **when the Mac observed output**. Bursty log writes can produce tall wicks. The chart cannot recover individual generation times or quote a market price. The source readings carry signatures. Anyone can recompute the bars from the same recording.
+
 ## Follow your Mac
 
 Requires Commits for Mac 0.5.37 or later. If your menu lacks this action, use the sample above. Ordinary `turbotokens stream` output is unsigned.
