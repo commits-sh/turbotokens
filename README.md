@@ -53,6 +53,23 @@ turbotokens stream --agent codex --totals --offline --timezone UTC --no-cost
 
 **How live is it?** Turbo Tokens reads usage as agents write to disk. In a [50-update replay](#benchmarks), the median delay from a synthetic Claude log write to a CLI event was **57 ms**. Agents can buffer usage before writing it. A single update can include many tokens.
 
+### See each burst of output
+
+Run this from a checkout with Node.js 22+. Open the local URL and point at a candle to see the range in tokens per second. The volume below counts each new token once.
+
+```sh
+node examples/signed-feed/chart.mjs --demo
+```
+
+<a href="examples/signed-feed/README.md#chart-the-output-rate">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/output-candles-mobile.png">
+    <img src="assets/output-candles.png" width="100%" alt="One synthetic hour with 133,475 output tokens. Output rate candles appear above the matching token volumes.">
+  </picture>
+</a>
+
+[Follow a signed Claude Code and Codex recording](examples/signed-feed/README.md#follow-your-mac) · [Read the candle fields](examples/signed-feed/README.md#use-the-data-in-your-app) · [Measure local latency](examples/signed-feed/README.md#measure-local-latency)
+
 ## Explore your usage
 
 In this sample from two synthetic machines, **Codex used 40.9% of the tokens and accounted for 65.8% of estimated cost**. To try the offline report, choose **Download raw file** on [dashboard.html](examples/dashboard.html) and open it locally. Switch to **Est. cost**, pick a day and group by **Model** to see why.
