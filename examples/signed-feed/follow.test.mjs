@@ -27,7 +27,8 @@ function fixture(t, ts = Date.now()) {
 }
 
 test("watch from opening, hold split lines and drain coalesced appends in order", { timeout: 12_000 }, async t => {
-  const { file, key, line } = fixture(t);
+  // Stay within one candle even when the test starts at a UTC boundary.
+  const { file, key, line } = fixture(t, Math.floor(Date.now() / 15_000) * 15_000);
   const reader = candles(file, key, { follow: true });
   t.after(() => reader.return());
   const first = await reader.next();
