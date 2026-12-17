@@ -259,7 +259,7 @@ struct LiveScan<'a> {
 }
 
 impl LiveScan<'_> {
-    fn fork(&self, header: &CodexSessionMetadata, id: &str) -> CodexReplayState<'static> {
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
         let plan = self.replay.get_or_init(|| {
             CodexReplayPlan::new(
                 self.groups
@@ -268,11 +268,7 @@ impl LiveScan<'_> {
                 self.single_thread,
             )
         });
-        CodexReplayState::new(
-            plan.replay_prefix(header)
-                .map(|slice| Cow::Owned(slice.to_vec())),
-            id,
-        )
+        CodexReplayState::for_session(plan, header, |prefix| Cow::Owned(prefix.to_vec()))
     }
 }
 
@@ -789,7 +785,7 @@ fn feed_file(
                 seen_headless.clear();
                 replay_headless.clear();
                 *fork = if header.parent_id.is_some() {
-                    scan.fork(&header, id)
+                    scan.fork(&header)
                 } else {
                     CodexReplayState::default()
                 };
@@ -1309,32 +1305,85 @@ mod tests {
                 60,
             ),
         ] {
-            let fixture = fs_fixture!({"sessions/a.jsonl": first, "sessions/b.jsonl": second});
-            let dir = fixture.path("sessions");
-            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
-            for single_thread in [true, false] {
-                let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
-                assert_eq!(
-                    events.iter().map(|e| e.output_tokens).sum::<u64>(),
-                    expected
-                );
-                let shared = SharedArgs {
-                    single_thread,
-                    timezone: Some("UTC".to_string()),
-                    ..SharedArgs::default()
-                };
-                let groups = crate::aggregate::load_groups_from_directory(
-                    &dir,
-                    &shared,
-                    AgentReportKind::Daily,
-                )
-                .unwrap();
-                assert_eq!(groups["2026-07-27"].models["gpt-5"].output_tokens, expected);
-                let mut state = live_state();
-                let mut events = Vec::new();
-                state.scan_sources(&sources, single_thread, &mut events);
-                assert_eq!(state.book.today_totals.output_tokens, expected);
-            }
+            check_fork_totals([&first, &second, ""], expected);
+        }
+    }
+
+    #[test]
+    fn forks_ignore_preamble_metadata_and_match_overlapping_parent_copies() {
+        let a = session_meta("a", "2026-07-27T17:59:15Z");
+        let fork = json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":"b","forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}});
+        let one = cumulative(120, 20, 10, false);
+        let two = cumulative(360, 60, 30, false);
+        let three = cumulative(720, 120, 60, false).replace("18:00:00", "18:00:05");
+        let short = format!("{a}{}", one.replace("18:00:00", "17:59:30"));
+        let full = format!("{short}{}", two.replace("18:00:00", "17:59:50"));
+        for before_header in [
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            r#"{"timestamp":"2026-07-27T18:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#,
+            r#"{"timestamp":"2026-07-27T18:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+            &cumulative(0, 0, 0, false),
+        ] {
+            let child = format!("{fork}\n{before_header}\n{a}{one}{two}");
+            check_fork_totals([&short, &child, ""], 30);
+        }
+        let child = format!("{fork}\n{one}{two}{three}");
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            check_fork_totals(order.map(|i| [&*short, &*full, &*child][i]), 60);
+        }
+
+        // The other parent copy starts with a different turn. Its second
+        // delta matches the child's own turn and cannot extend the replay.
+        let other = format!(
+            "{a}{}{}",
+            cumulative(480, 80, 40, false).replace("18:00:00", "17:59:30"),
+            cumulative(720, 120, 60, false).replace("18:00:00", "17:59:50"),
+        );
+        let own = format!("{fork}\n{one}{}", two.replace("18:00:00", "18:00:05"));
+        check_fork_totals([&other, &short, &own], 90);
+        check_fork_totals([&short, &other, &own], 90);
+
+        // Bound every version at the fork even when a later parent event
+        // matches the child's next turn.
+        let continued = format!("{short}{}", two.replace("18:00:00", "18:00:10"));
+        check_fork_totals([&short, &continued, &own], 50);
+    }
+
+    fn check_fork_totals(files: [&str; 3], expected: u64) {
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": files[0],
+            "sessions/b.jsonl": files[1],
+            "sessions/c.jsonl": files[2],
+        });
+        let dir = fixture.path("sessions");
+        let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(
+                events.iter().map(|e| e.output_tokens).sum::<u64>(),
+                expected
+            );
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            assert_eq!(groups["2026-07-27"].models["gpt-5"].output_tokens, expected);
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, single_thread, &mut events);
+            assert_eq!(state.book.today_totals.output_tokens, expected);
         }
     }
 

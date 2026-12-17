@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::positions::Position;
-use super::replay::{CodexReplayPlan, HeaderTracker};
+use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderTracker};
 use super::types::{
     CodexInfo, CodexLogEntry, CodexModelMetadata, CodexPayload, CodexResultFields,
     CodexSessionLogEntry, CodexTimestamp,
@@ -68,7 +68,7 @@ struct CodexExecTimestamps {
 pub(super) enum CodexReplayState<'a> {
     /// Comparing the child's leading usage against the parent's usage prefix.
     MatchingParent {
-        prefix: Cow<'a, [CodexRawUsage]>,
+        prefixes: Vec<Cow<'a, [CodexRawUsage]>>,
         child_id: String,
         index: usize,
     },
@@ -82,14 +82,18 @@ pub(super) enum CodexReplayState<'a> {
 }
 
 impl<'a> CodexReplayState<'a> {
-    pub(super) fn new(prefix: Option<Cow<'a, [CodexRawUsage]>>, child_id: &str) -> Self {
-        match prefix {
-            Some(prefix) => Self::MatchingParent {
-                prefix,
-                child_id: child_id.to_owned(),
-                index: 0,
-            },
-            None => Self::Done,
+    pub(super) fn for_session<'p>(
+        plan: &'p CodexReplayPlan,
+        header: &CodexSessionMetadata,
+        store: impl Fn(&'p [CodexRawUsage]) -> Cow<'a, [CodexRawUsage]>,
+    ) -> Self {
+        let Some(prefixes) = plan.replay_prefixes(header) else {
+            return Self::Done;
+        };
+        Self::MatchingParent {
+            prefixes: prefixes.into_iter().map(store).collect(),
+            child_id: header.session_id.clone().unwrap_or_default(),
+            index: 0,
         }
     }
 
@@ -100,7 +104,7 @@ impl<'a> CodexReplayState<'a> {
         loop {
             match self {
                 Self::MatchingParent {
-                    prefix,
+                    prefixes,
                     child_id,
                     index,
                 } => {
@@ -111,9 +115,12 @@ impl<'a> CodexReplayState<'a> {
                         reasoning_output_tokens: event.reasoning_output_tokens,
                         total_tokens: event.total_tokens,
                     };
-                    if prefix.get(*index) == Some(&usage) {
+                    // A partial copy can end first. Keep matching the other
+                    // copies, without splicing together divergent histories.
+                    prefixes.retain(|prefix| prefix.get(*index) == Some(&usage));
+                    if !prefixes.is_empty() {
                         *index += 1;
-                        if *index == prefix.len() {
+                        if prefixes.iter().all(|prefix| prefix.len() == *index) {
                             *self = Self::Done;
                         }
                         return true;
@@ -190,24 +197,7 @@ fn detect_rewritten_burst(path: &Path, child_id: &str) -> Option<TimestampMs> {
         let Some(CodexLineKind::Session) = codex_line_usage_kind(&line) else {
             continue;
         };
-        let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(&line) else {
-            continue;
-        };
-        let info = value.payload.as_ref().and_then(|payload| {
-            (value.entry_type.as_deref() == Some("event_msg")
-                && payload.payload_type.as_deref() == Some("token_count"))
-            .then_some(payload.info.as_ref())
-            .flatten()
-        });
-        if info
-            .is_none_or(|info| info.last_token_usage.is_none() && info.total_token_usage.is_none())
-        {
-            continue;
-        }
-        let Some(timestamp) = codex_session_timestamp(value.timestamp.as_ref())
-            .as_deref()
-            .and_then(parse_ts_timestamp)
-        else {
+        let Some(timestamp) = session_usage_timestamp(&line) else {
             continue;
         };
         match first {
@@ -218,6 +208,46 @@ fn detect_rewritten_burst(path: &Path, child_id: &str) -> Option<TimestampMs> {
                     .then_some(first);
             }
         }
+    }
+}
+
+// Context, tier and empty token_count rows configure the parser. They
+// cannot end a fork preamble or establish a replay burst on their own.
+fn session_usage_timestamp(line: &[u8]) -> Option<TimestampMs> {
+    let value = serde_json::from_slice::<CodexSessionLogEntry<'_>>(line).ok()?;
+    let payload = value.payload.as_ref()?;
+    if value.entry_type.as_deref() != Some("event_msg")
+        || payload.payload_type.as_deref() != Some("token_count")
+    {
+        return None;
+    }
+    let info = payload.info.as_ref()?;
+    let usage = info
+        .last_token_usage
+        .as_ref()
+        .or(info.total_token_usage.as_ref())?;
+    if !has_session_tokens(usage) {
+        return None;
+    }
+    parse_ts_timestamp(&codex_session_timestamp(value.timestamp.as_ref())?)
+}
+
+fn has_session_tokens(usage: &CodexRawUsage) -> bool {
+    usage.input_tokens != 0
+        || usage.cached_input_tokens != 0
+        || usage.output_tokens != 0
+        || usage.reasoning_output_tokens != 0
+}
+
+pub(super) fn has_logged_usage(line: &[u8]) -> bool {
+    match codex_line_usage_kind(line) {
+        Some(CodexLineKind::Session) => session_usage_timestamp(line).is_some(),
+        Some(CodexLineKind::Headless) => match serde_json::from_slice::<CodexLogEntry<'_>>(line) {
+            Ok(value) => normalize_headless_codex_usage(&value).is_some(),
+            Err(_) => serde_json::from_slice::<Value>(line)
+                .is_ok_and(|value| normalize_headless_codex_usage_value(&value).is_some()),
+        },
+        None => false,
     }
 }
 
@@ -289,8 +319,7 @@ pub(super) fn visit_timed_file(
                 current_model_is_fallback = false;
                 current_service_tier = None;
                 if let ReadMode::Report(plan) = mode {
-                    replay =
-                        CodexReplayState::new(plan.replay_prefix(&header).map(Cow::Borrowed), id);
+                    replay = CodexReplayState::for_session(plan, &header, Cow::Borrowed);
                 }
             }
             active_session = header.session_id;
@@ -423,11 +452,7 @@ pub(super) fn visit_codex_session_entry(
     let Some(raw_usage) = raw_usage else {
         return Ok(());
     };
-    if raw_usage.input_tokens == 0
-        && raw_usage.cached_input_tokens == 0
-        && raw_usage.output_tokens == 0
-        && raw_usage.reasoning_output_tokens == 0
-    {
+    if !has_session_tokens(&raw_usage) {
         return Ok(());
     }
 

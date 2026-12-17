@@ -17,8 +17,8 @@ use super::positions::Origin;
 pub(super) struct CodexReplayPlan {
     files: Vec<(PathBuf, PathBuf)>,
     single_thread: bool,
-    primary: OnceLock<HashMap<String, Parent>>,
-    additional: OnceLock<HashMap<String, Parent>>,
+    primary: OnceLock<HashMap<String, Vec<Parent>>>,
+    additional: OnceLock<HashMap<String, Vec<Parent>>>,
 }
 
 struct Parent {
@@ -53,36 +53,53 @@ impl CodexReplayPlan {
     // Resolve a fork by its own header, even when several sessions share a
     // file. A scan with no forks never needs a second metadata pass. Normally
     // the first header suffices; only look for embedded parents on a miss.
-    pub(super) fn replay_prefix(&self, child: &CodexSessionMetadata) -> Option<&[CodexRawUsage]> {
+    pub(super) fn replay_prefixes(
+        &self,
+        child: &CodexSessionMetadata,
+    ) -> Option<Vec<&[CodexRawUsage]>> {
         let id = child.parent_id.as_deref()?;
         if child.session_id.as_deref() == Some(id) {
             return None;
         }
         let primary = self.primary.get_or_init(|| self.index(false));
-        let Some(parent) = primary
+        let Some(parents) = primary
             .get(id)
             .or_else(|| self.additional.get_or_init(|| self.index(true)).get(id))
         else {
             // No parent log: try the rewritten-burst heuristic for this child.
-            return Some(&[]);
+            return Some(Vec::new());
         };
-        let stream = parent.usage.get_or_init(|| {
-            let (path, dir) = &self.files[parent.file];
-            read_parent_usage(dir, path, id)
-        });
-        // Usage the parent recorded after the fork was never replayed, so it must
-        // not mask the child's own events.
-        let replay_len = child.timestamp.map_or(stream.usage.len(), |forked_at| {
-            stream
-                .timestamps
-                .iter()
-                .position(|timestamp| timestamp.is_some_and(|timestamp| timestamp > forked_at))
-                .unwrap_or(stream.usage.len())
-        });
-        Some(&stream.usage[..replay_len])
+        let mut prefixes = Vec::with_capacity(parents.len());
+        for parent in parents {
+            let stream = parent.usage.get_or_init(|| {
+                let (path, dir) = &self.files[parent.file];
+                read_parent_usage(dir, path, id)
+            });
+            // Usage the parent recorded after the fork was never replayed, so it must
+            // not mask the child's own events.
+            let replay_len = child.timestamp.map_or(stream.usage.len(), |forked_at| {
+                stream
+                    .timestamps
+                    .iter()
+                    .position(|timestamp| timestamp.is_some_and(|timestamp| timestamp > forked_at))
+                    .unwrap_or(stream.usage.len())
+            });
+            prefixes.push(&stream.usage[..replay_len]);
+        }
+        // Do not copy a short history into every live cursor when a longer
+        // version already includes it. Keep divergent candidates for the
+        // child's actual rows to disambiguate.
+        if prefixes.len() > 1
+            && let Some(&longest) = prefixes.iter().max_by_key(|prefix| prefix.len())
+            && prefixes.iter().all(|prefix| longest.starts_with(prefix))
+        {
+            prefixes.clear();
+            prefixes.push(longest);
+        }
+        Some(prefixes)
     }
 
-    fn index(&self, all_headers: bool) -> HashMap<String, Parent> {
+    fn index(&self, all_headers: bool) -> HashMap<String, Vec<Parent>> {
         let read = |files: &[(PathBuf, PathBuf)]| {
             files
                 .iter()
@@ -123,10 +140,14 @@ impl CodexReplayPlan {
         let mut parents = HashMap::new();
         for (file, sessions) in ids.into_iter().enumerate() {
             for id in sessions {
-                parents.entry(id).or_insert_with(|| Parent {
-                    file,
-                    usage: OnceLock::new(),
-                });
+                let copies: &mut Vec<Parent> =
+                    parents.entry(id).or_insert_with(|| Vec::with_capacity(1));
+                if copies.last().is_none_or(|previous| previous.file != file) {
+                    copies.push(Parent {
+                        file,
+                        usage: OnceLock::new(),
+                    });
+                }
             }
         }
         parents
@@ -188,7 +209,7 @@ fn session_headers(path: &Path, all: bool) -> Vec<CodexSessionMetadata> {
             if !all {
                 break;
             }
-        } else if !all && super::parser::codex_line_usage_kind(&line).is_some() {
+        } else if !all && super::parser::has_logged_usage(&line) {
             break;
         }
     }
@@ -206,7 +227,7 @@ pub(super) struct HeaderTracker {
 impl HeaderTracker {
     pub(super) fn header(&mut self, line: &[u8]) -> Option<CodexSessionMetadata> {
         let Some(metadata) = session_header(line) else {
-            if self.inherited.is_some() && super::parser::codex_line_usage_kind(line).is_some() {
+            if self.inherited.is_some() && super::parser::has_logged_usage(line) {
                 self.inherited = None;
             }
             return None;
