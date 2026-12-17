@@ -30,6 +30,11 @@ records have different nonempty IDs and different opening timestamps. It uses
 the opening time inside the payload, which can survive a copied log with a
 new ID. File names and working directories do not establish separate usage.
 
+When several copies overlap, the reader finds the largest set of recorded
+pairs that reuse neither an ID nor an opening time. For example, if it sees
+`A at 09:00`, `B at 09:00` and `B at 09:01`, it counts two sessions in any
+file order. The first and last records supply independent evidence.
+
 When a copy lacks a header or a cumulative counter, it can still match an
 existing observation. This can undercount simultaneous requests if the logs
 lack enough evidence to tell them apart. The live reader and reports keep
