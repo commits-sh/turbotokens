@@ -15,23 +15,40 @@ pub struct CodexRawUsage {
 pub enum CodexServiceTier {
     Standard,
     Fast,
+    // These are estimates for untagged requests. Keep them separate until
+    // matching copies have had a chance to supply the actual tier.
+    HomeStandard,
+    HomeFast,
+}
+
+impl CodexServiceTier {
+    pub(super) fn is_fast(self) -> bool {
+        matches!(self, Self::Fast | Self::HomeFast)
+    }
+
+    pub(super) fn recorded(self) -> bool {
+        matches!(self, Self::Standard | Self::Fast)
+    }
+
+    pub(super) const fn merge(self, other: Self) -> Self {
+        // Recorded settings outrank home defaults. For conflicting evidence
+        // of equal strength use the lower estimate, independent of read order.
+        match (self, other) {
+            (Self::Standard, _) | (_, Self::Standard) => Self::Standard,
+            (Self::Fast, _) | (_, Self::Fast) => Self::Fast,
+            (Self::HomeStandard, _) | (_, Self::HomeStandard) => Self::HomeStandard,
+            (Self::HomeFast, Self::HomeFast) => Self::HomeFast,
+        }
+    }
 }
 
 pub const fn merge_codex_service_tiers(
     current: Option<CodexServiceTier>,
     incoming: Option<CodexServiceTier>,
 ) -> Option<CodexServiceTier> {
-    // Preserve explicit metadata over an unclassified copy. If two copied
-    // records conflict, Standard keeps the cost estimate conservative and
-    // makes the result independent of file order or worker scheduling.
     match (current, incoming) {
-        (Some(CodexServiceTier::Standard), _) | (_, Some(CodexServiceTier::Standard)) => {
-            Some(CodexServiceTier::Standard)
-        }
-        (Some(CodexServiceTier::Fast), _) | (_, Some(CodexServiceTier::Fast)) => {
-            Some(CodexServiceTier::Fast)
-        }
-        (None, None) => None,
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (known, None) | (None, known) => known,
     }
 }
 

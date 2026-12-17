@@ -287,9 +287,7 @@ impl<V> Overlap<V> {
                 .entry(position.origin)
                 .or_insert(tier)
         };
-        if tier == CodexServiceTier::Standard {
-            *current = tier;
-        }
+        *current = current.merge(tier);
     }
 
     // A last-only row can enrich one known position, never add another.
@@ -362,12 +360,15 @@ impl<V> Overlap<V> {
                     continue;
                 }
                 let owner = group.owner(origin);
-                let (known, current) = resolved.entry(owner).or_insert((false, None));
-                if exact && !*known {
-                    *known = true;
+                // A recorded tier on a matching copy outranks a default
+                // even if the copy carries less session metadata.
+                let rank = (tier.recorded(), exact);
+                let (known, current) = resolved.entry(owner).or_insert((rank, None));
+                if rank > *known {
+                    *known = rank;
                     *current = None;
                 }
-                if exact == *known {
+                if rank == *known {
                     *current = merge_codex_service_tiers(*current, Some(tier));
                 }
             }
@@ -383,7 +384,9 @@ impl<V> Overlap<V> {
                             && ids.contains(&origin.id)
                             && group.contains(origin)
                         {
-                            known.insert(origin.id);
+                            if recorded.recorded() {
+                                known.insert(origin.id);
+                            }
                             tier = merge_codex_service_tiers(tier, Some(recorded));
                         }
                     }
@@ -392,7 +395,7 @@ impl<V> Overlap<V> {
                     }
                     for id in ids {
                         let owner = (id != first.id).then_some(id);
-                        resolved.insert(owner, (true, tier));
+                        resolved.insert(owner, ((true, true), tier));
                     }
                 }
             }

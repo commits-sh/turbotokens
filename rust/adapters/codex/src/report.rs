@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::{
-    Align, CodexGroup, CodexModelUsage, CodexServiceTier, CodexUsageBucket, Color, PricingMap,
-    Result, SimpleTable, check_report_pricing,
+    Align, CodexGroup, CodexModelUsage, CodexUsageBucket, Color, PricingMap, Result, SimpleTable,
+    check_report_pricing,
     cli::{AgentReportKind, SharedArgs},
     color, format_currency, format_models_multiline, format_number, json_float,
     missing_pricing_model_for_token_total, print_box_title,
@@ -139,12 +139,12 @@ pub fn calculate_codex_model_cost(
     let total_usage = model_usage_bucket(usage);
     let standard_cost = calculate_codex_bucket_cost(&total_usage, &pricing);
     let fast_usage = match speed.into() {
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard) => return standard_cost,
-        CodexSpeedPolicy::Forced(CodexServiceTier::Fast) => total_usage,
-        CodexSpeedPolicy::Auto(CodexServiceTier::Standard) => usage.recorded_fast_usage,
-        CodexSpeedPolicy::Auto(CodexServiceTier::Fast) => {
+        CodexSpeedPolicy::Forced(tier) if tier.is_fast() => total_usage,
+        CodexSpeedPolicy::Forced(_) => return standard_cost,
+        CodexSpeedPolicy::Auto(tier) if tier.is_fast() => {
             subtract_codex_usage_bucket(total_usage, usage.recorded_standard_usage)
         }
+        CodexSpeedPolicy::Auto(_) => usage.recorded_fast_usage,
     };
     standard_cost
         + calculate_codex_bucket_cost(&fast_usage, &pricing) * (pricing.fast_multiplier - 1.0)

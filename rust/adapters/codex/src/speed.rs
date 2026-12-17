@@ -1,4 +1,7 @@
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{CodexServiceTier, cli::CodexSpeed};
 
@@ -35,15 +38,51 @@ pub fn resolve_codex_speed(requested: CodexSpeed) -> CodexSpeedPolicy {
 }
 
 fn detect_codex_fast_service_tier() -> bool {
-    codex_home_paths().iter().any(|path| {
-        fs::read_to_string(path.join("config.toml"))
-            .ok()
-            .is_some_and(|content| codex_config_requests_fast_service_tier(&content))
-    })
+    // A single home can still apply its default at report time. Multiple
+    // homes need to price their turns before the usage is combined.
+    matches!(paths::codex_home_paths().as_deref(), Ok([home]) if is_fast_home(home))
 }
 
-fn codex_home_paths() -> Vec<std::path::PathBuf> {
-    paths::codex_home_paths().unwrap_or_default()
+fn is_fast_home(home: &Path) -> bool {
+    fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .is_some_and(|content| codex_config_requests_fast_service_tier(&content))
+}
+
+#[derive(Default)]
+pub(super) struct HomeTiers(crate::fast::FxHashMap<PathBuf, CodexServiceTier>);
+
+impl HomeTiers {
+    pub(super) fn load() -> Self {
+        Self::from_homes(paths::codex_home_paths().unwrap_or_default())
+    }
+
+    pub(super) fn from_homes(homes: Vec<PathBuf>) -> Self {
+        if homes.len() < 2 {
+            return Self::default();
+        }
+        let mut tiers = Self::default();
+        for home in homes {
+            let tier = if is_fast_home(&home) {
+                CodexServiceTier::HomeFast
+            } else {
+                CodexServiceTier::HomeStandard
+            };
+            tiers.0.insert(home, tier);
+        }
+        tiers
+    }
+
+    pub(super) fn for_directory(&self, dir: &Path) -> Option<CodexServiceTier> {
+        if self.0.is_empty() {
+            return None;
+        }
+        // Discovery also supports a home containing rollouts directly.
+        self.0
+            .get(dir)
+            .or_else(|| self.0.get(dir.parent()?))
+            .copied()
+    }
 }
 
 fn codex_config_requests_fast_service_tier(content: &str) -> bool {

@@ -404,8 +404,8 @@ pub(super) fn add_model_usage(
     }
     if record_service_tier {
         let recorded_usage = match event.service_tier {
-            Some(CodexServiceTier::Standard) => Some(&mut model_usage.recorded_standard_usage),
-            Some(CodexServiceTier::Fast) => Some(&mut model_usage.recorded_fast_usage),
+            Some(tier) if tier.is_fast() => Some(&mut model_usage.recorded_fast_usage),
+            Some(_) => Some(&mut model_usage.recorded_standard_usage),
             None => None,
         };
         if let Some(recorded_usage) = recorded_usage {
@@ -495,9 +495,10 @@ fn apply_recorded_usage_entries<'a>(
                 0
             },
         };
-        let recorded_usage = match service_tier {
-            CodexServiceTier::Standard => &mut model_usage.recorded_standard_usage,
-            CodexServiceTier::Fast => &mut model_usage.recorded_fast_usage,
+        let recorded_usage = if service_tier.is_fast() {
+            &mut model_usage.recorded_fast_usage
+        } else {
+            &mut model_usage.recorded_standard_usage
         };
         merge_codex_usage_bucket(recorded_usage, usage);
     }

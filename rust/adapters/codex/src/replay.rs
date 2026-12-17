@@ -16,6 +16,7 @@ use super::parser::{ReadMode, codex_value_timestamp, visit_timed_file};
 use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
+    pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
     single_thread: bool,
     parents: OnceLock<HashMap<String, Vec<Parent>>>,
@@ -45,6 +46,7 @@ impl CodexReplayPlan {
         single_thread: bool,
     ) -> Self {
         Self {
+            home_tiers: super::speed::HomeTiers::load(),
             files: groups
                 .into_iter()
                 .flat_map(|(dir, files)| {

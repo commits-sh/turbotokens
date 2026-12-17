@@ -372,6 +372,7 @@ struct CodexLiveState {
     totals_only: bool,
     sources_by_event: crate::positions::Positions<CodexEventKey, LiveContribution>,
     speed: CodexSpeedPolicy,
+    home_tiers: super::speed::HomeTiers,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
     replay_headers: HeaderCache,
@@ -407,6 +408,7 @@ impl CodexLiveState {
             totals_only: false,
             sources_by_event: crate::positions::Positions::default(),
             speed: resolve_codex_speed(CodexSpeed::Auto),
+            home_tiers: super::speed::HomeTiers::load(),
             pricing,
             cursors: crate::fast::FxHashMap::default(),
             accepted: Vec::new(),
@@ -459,7 +461,9 @@ impl CodexLiveState {
             feed_file(file, path, scan, bytes, &mut parsed);
             (Arc::clone(&file.project), file.file_id)
         };
-        for (event, position, timed) in parsed {
+        let home_tier = self.home_tiers.for_directory(dir);
+        for (mut event, position, timed) in parsed {
+            event.service_tier = event.service_tier.or(home_tier);
             self.accept_event(event, position, timed, &project, file_id, events);
         }
     }
@@ -976,6 +980,51 @@ mod tests {
             r#"{{"timestamp":"2026-07-27T18:00:00.000Z","type":"event_msg","payload":{{"type":"token_count","info":{{"model":"gpt-5","last_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{output},"reasoning_output_tokens":{reasoning},"total_tokens":{}}}}}}}}}"#,
             input + output
         )
+    }
+
+    #[test]
+    fn live_defaults_follow_the_source_directory_and_yield_to_recorded_tiers() {
+        let fixture = fs_fixture!({
+            "fast/config.toml": "service_tier = 'priority'",
+            "standard/config.toml": "service_tier = 'standard'",
+        });
+        let fast = fixture.path("fast");
+        let standard = fixture.path("standard");
+        let mut state = live_state();
+        state.home_tiers =
+            crate::speed::HomeTiers::from_homes(vec![fast.clone(), standard.clone()]);
+        state.speed = CodexSpeed::Auto.into();
+        let mut pricing = PricingMap::default();
+        pricing.load_json(
+            r#"{"gpt-5":{"input_cost_per_token":0.000001,
+            "output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,
+            "provider_specific_entry":{"fast":2}}}"#,
+        );
+        state.pricing = Some(pricing);
+        let mut events = Vec::new();
+        let first = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let second = session_meta("b", "2026-07-27T17:58:00.002Z");
+        let usage = cumulative(120, 20, 10, false);
+        let dirs = [fast.join("archived_sessions"), standard.join("sessions")];
+        for (dir, header) in dirs.iter().zip([&first, &second]) {
+            state.feed_bytes(
+                dir,
+                &dir.join("rollout.jsonl"),
+                format!("{header}{usage}").as_bytes(),
+                &mut events,
+            );
+        }
+        assert_eq!(events.len(), 2);
+        assert!((state.book.today_totals.cost - 0.00039).abs() < 1e-12);
+        let recorded = r#"{"type":"event_msg","timestamp":"2026-07-27T17:59:00Z","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"standard"}}}"#;
+        state.feed_bytes(
+            &standard,
+            &standard.join("copy.jsonl"),
+            format!("{first}{recorded}\n{usage}").as_bytes(),
+            &mut events,
+        );
+        assert_eq!(events.len(), 2);
+        assert!((state.book.today_totals.cost - 0.00026).abs() < 1e-12);
     }
 
     #[test]

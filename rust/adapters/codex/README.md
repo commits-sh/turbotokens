@@ -19,6 +19,13 @@ Anything that is not specific to this source belongs in `turbotokens-core` or
 
 ## Data source
 
+With several comma-separated `CODEX_HOME` paths, auto pricing applies each
+home's default only to its own requests without a recorded tier. An empty
+home cannot reprice another home's turns. For matching copies, a recorded
+tier takes precedence over a default. When the only evidence is conflicting
+defaults, the estimate uses the standard rate. Explicit `--speed` choices
+still apply across the entire report.
+
 - `~/.codex/sessions/**/*.jsonl`
 
 Record shapes, token mapping, and cost rules are documented in [`src/README.md`](src/README.md).
