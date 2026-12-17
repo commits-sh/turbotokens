@@ -368,13 +368,13 @@ struct LiveContribution {
 }
 
 struct CodexLiveState {
-    replay_headers: HeaderCache,
     tz: Option<JiffTimeZone>,
     totals_only: bool,
     sources_by_event: crate::positions::Positions<CodexEventKey, LiveContribution>,
     speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
+    replay_headers: HeaderCache,
     /// Every accepted event, kept so the "today" bucket can be rebuilt at
     /// midnight in the configured timezone.
     accepted: Vec<LiveEvent>,
