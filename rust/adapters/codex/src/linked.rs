@@ -4,7 +4,7 @@ use crate::{
     CodexModelUsage, CodexTokenUsageEvent,
     aggregate::{add_model_usage, codex_event_key},
     calculate_codex_model_cost, codex_model_missing_pricing, non_cached_input_tokens,
-    parser::{codex_session_id, visit_timed_file},
+    parser::{ReadMode, codex_session_id, visit_timed_file},
     paths::{codex_usage_sources, collect_deduped_codex_usage_files},
     positions::Position,
     replay::CodexReplayPlan,
@@ -28,7 +28,7 @@ use turbotokens_core::{
 #[derive(Default)]
 pub struct SelectedFiles {
     groups: Vec<super::paths::CodexUsageFileGroup>,
-    linked: HashMap<PathBuf, (SourceFile, Option<String>)>,
+    linked: HashMap<PathBuf, (SourceFile, Vec<String>)>,
 }
 
 impl SelectedFiles {
@@ -54,15 +54,15 @@ impl SelectedFiles {
                     continue;
                 }
                 let source = SourceFile::file(path.clone())?;
-                let parent = match self.linked.get(path) {
-                    Some((old, parent)) if old == &source => parent.clone(),
-                    _ => super::replay::fork_parent(path),
+                let fork_parents = match self.linked.get(path) {
+                    Some((old, ids)) if old == &source => ids.clone(),
+                    _ => super::replay::fork_parents(path),
                 };
-                if let Some(id) = &parent {
+                for id in &fork_parents {
                     parents.insert(id.to_ascii_lowercase());
                 }
                 sources.push(source.clone());
-                linked.insert(path.clone(), (source, parent));
+                linked.insert(path.clone(), (source, fork_parents));
             }
         }
         for group in &mut groups {
@@ -101,7 +101,7 @@ pub fn selected_entries(
             visit_timed_file(
                 &group.dir,
                 path,
-                replay.replay_prefix(path),
+                ReadMode::Report(&replay),
                 |mut event, position, timed| {
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());
@@ -243,7 +243,7 @@ mod tests {
                 .map(|path| {
                     (
                         path.clone(),
-                        (SourceFile::file(path.clone()).unwrap(), None),
+                        (SourceFile::file(path.clone()).unwrap(), Vec::new()),
                     )
                 })
                 .collect(),

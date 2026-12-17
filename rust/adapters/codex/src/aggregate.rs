@@ -196,7 +196,7 @@ fn aggregate_file(
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
-        run.replay_plan.replay_prefix(file),
+        run.replay_plan,
         |event, position| {
             add_event_to_groups(
                 &event, position, run.kind, timezone, run.shared, seen, groups,
@@ -233,7 +233,7 @@ fn aggregate_file_local(
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
-        run.replay_plan.replay_prefix(file),
+        run.replay_plan,
         |event, position| {
             add_event_to_groups_local(
                 &event,

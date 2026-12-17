@@ -15,6 +15,7 @@ use crate::{
 };
 
 use super::positions::Position;
+use super::replay::{CodexReplayPlan, HeaderTracker};
 use super::types::{
     CodexInfo, CodexLogEntry, CodexModelMetadata, CodexPayload, CodexResultFields,
     CodexSessionLogEntry, CodexTimestamp,
@@ -68,6 +69,7 @@ pub(super) enum CodexReplayState<'a> {
     /// Comparing the child's leading usage against the parent's usage prefix.
     MatchingParent {
         prefix: Cow<'a, [CodexRawUsage]>,
+        child_id: String,
         index: usize,
     },
     /// The parent stream could not anchor the replay, so skip the leading burst
@@ -80,9 +82,13 @@ pub(super) enum CodexReplayState<'a> {
 }
 
 impl<'a> CodexReplayState<'a> {
-    pub(super) fn new(prefix: Option<Cow<'a, [CodexRawUsage]>>) -> Self {
+    pub(super) fn new(prefix: Option<Cow<'a, [CodexRawUsage]>>, child_id: &str) -> Self {
         match prefix {
-            Some(prefix) => Self::MatchingParent { prefix, index: 0 },
+            Some(prefix) => Self::MatchingParent {
+                prefix,
+                child_id: child_id.to_owned(),
+                index: 0,
+            },
             None => Self::Done,
         }
     }
@@ -93,7 +99,11 @@ impl<'a> CodexReplayState<'a> {
     pub(super) fn skip(&mut self, path: &Path, event: &CodexTokenUsageEvent) -> bool {
         loop {
             match self {
-                Self::MatchingParent { prefix, index } => {
+                Self::MatchingParent {
+                    prefix,
+                    child_id,
+                    index,
+                } => {
                     let usage = CodexRawUsage {
                         input_tokens: event.input_tokens,
                         cached_input_tokens: event.cached_input_tokens,
@@ -111,7 +121,7 @@ impl<'a> CodexReplayState<'a> {
                     // If the child did not copy even the first request, check
                     // for a rewritten burst at the instant the child forked.
                     *self = (*index == 0)
-                        .then(|| detect_rewritten_burst(path))
+                        .then(|| detect_rewritten_burst(path, child_id))
                         .flatten()
                         .map_or(Self::Done, Self::SkippingRewrittenBurst);
                 }
@@ -143,18 +153,20 @@ impl<'a> CodexReplayState<'a> {
 /// a second tick, leaving the remainder counted as the child's own usage.
 const CODEX_REWRITTEN_BURST_PAUSE_MS: i64 = 1_000;
 
-/// Start of the burst of replayed usage at the head of `path`, if it has one.
+/// Start of the replayed usage burst in the selected child session, if any.
 ///
 /// A session that opens with two usage events written back to back replayed a
 /// history it did not spend; one that pauses between them was recording its own
 /// turns from the start.
-fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
+fn detect_rewritten_burst(path: &Path, child_id: &str) -> Option<TimestampMs> {
     let Ok(file) = fs::File::open(path) else {
         return None;
     };
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut first: Option<TimestampMs> = None;
+    let mut in_child = false;
+    let mut headers = HeaderTracker::default();
 
     loop {
         line.clear();
@@ -163,6 +175,17 @@ fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
         };
         if bytes_read == 0 {
             return None;
+        }
+        if let Some(header) = headers.header(&line) {
+            if header.session_id.as_deref() == Some(child_id) {
+                in_child = true;
+            } else if in_child {
+                return None;
+            }
+            continue;
+        }
+        if !in_child {
+            continue;
         }
         let Some(CodexLineKind::Session) = codex_line_usage_kind(&line) else {
             continue;
@@ -198,26 +221,30 @@ fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
     }
 }
 
+pub(super) enum ReadMode<'a> {
+    Report(&'a CodexReplayPlan),
+    Parent(&'a str),
+}
+
 /// Visits every usage event in a Codex session log.
-///
-/// `replayed_prefix` carries the usage a forked session copied from its parent so
-/// it is not counted twice: `None` for sessions that are not forks, and an empty
-/// slice for forks whose parent log is unavailable.
 pub(super) fn visit_codex_session_file(
     sessions_dir: &Path,
     path: &Path,
-    replayed_prefix: Option<&[CodexRawUsage]>,
+    plan: &CodexReplayPlan,
     mut visit: impl FnMut(CodexTokenUsageEvent, Position) -> Result<()>,
 ) -> Result<()> {
-    visit_timed_file(sessions_dir, path, replayed_prefix, |event, position, _| {
-        visit(event, position)
-    })
+    visit_timed_file(
+        sessions_dir,
+        path,
+        ReadMode::Report(plan),
+        |event, position, _| visit(event, position),
+    )
 }
 
 pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
-    replayed_prefix: Option<&[CodexRawUsage]>,
+    mode: ReadMode<'_>,
     mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
     let Ok(file) = fs::File::open(path) else {
@@ -231,7 +258,8 @@ pub(super) fn visit_timed_file(
     let mut current_model_is_fallback = false;
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
-    let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
+    let mut replay = CodexReplayState::default();
+    let mut headers = HeaderTracker::default();
     let mut active_session = None;
     let mut origin = None;
 
@@ -243,27 +271,33 @@ pub(super) fn visit_timed_file(
         if bytes_read == 0 {
             break;
         }
-        if let Some(header) = super::replay::session_header(&line)
-            && let Some(id) = header.session_id
+        if let Some(header) = headers.header(&line)
+            && let Some(id) = header.session_id.as_deref()
         {
-            // A fork can replay its parent's header along with the inherited turns.
-            if active_session.is_some() && !matches!(replay, CodexReplayState::Done) {
+            if let ReadMode::Parent(requested) = mode
+                && id != requested
+            {
+                if active_session.is_some() {
+                    break;
+                }
                 continue;
             }
-            // A physical log can contain more than one logical rollout.
-            // Reset the same per-session state as the incremental reader.
-            if active_session
-                .as_ref()
-                .is_some_and(|previous| previous != &id)
-            {
+            // The first header also ends any anonymous segment preceding it.
+            if active_session.as_deref() != Some(id) {
                 previous_totals = None;
                 current_model = None;
                 current_model_is_fallback = false;
                 current_service_tier = None;
-                replay = CodexReplayState::default();
+                if let ReadMode::Report(plan) = mode {
+                    replay =
+                        CodexReplayState::new(plan.replay_prefix(&header).map(Cow::Borrowed), id);
+                }
             }
-            active_session = Some(id);
+            active_session = header.session_id;
             origin = header.origin;
+            continue;
+        }
+        if matches!(mode, ReadMode::Parent(_)) && active_session.is_none() {
             continue;
         }
         let Some(line_kind) = codex_line_usage_kind(&line) else {

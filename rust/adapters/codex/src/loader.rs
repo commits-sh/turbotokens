@@ -137,15 +137,10 @@ fn read_codex_session_file(
     replay_plan: &CodexReplayPlan,
 ) -> Vec<PositionedEvent> {
     let mut events = Vec::new();
-    let _ = visit_codex_session_file(
-        sessions_dir,
-        path,
-        replay_plan.replay_prefix(path),
-        |event, position| {
-            events.push((event, position));
-            Ok(())
-        },
-    );
+    let _ = visit_codex_session_file(sessions_dir, path, replay_plan, |event, position| {
+        events.push((event, position));
+        Ok(())
+    });
     events
 }
 
