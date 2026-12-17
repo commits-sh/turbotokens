@@ -35,8 +35,10 @@ The reader checks these default roots.
 
 `ANTIGRAVITY_DATA_DIR` accepts one or more comma-separated data roots. Each
 root may contain a `conversations/` child or be the conversation directory
-itself. Databases are opened read-only and must provide the `gen_metadata`
-table. When present, the `steps` table contributes step and retry usage, and
+itself. Each database read uses a read-only transaction so a concurrent save
+cannot mix old generation rows with new steps. Changes committed during the
+read appear on the next scan. Databases must provide the `gen_metadata` table.
+When present, the `steps` table contributes step and retry usage, and
 `trajectory_metadata_blob` supplies the timestamp fallback; otherwise the
 database file's mtime is used. SQLite, row-iteration, and protobuf failures
 are reported instead of becoming empty or partial reports.
