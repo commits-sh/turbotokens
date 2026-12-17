@@ -89,6 +89,21 @@ fn auto_prices_each_home_before_combining_the_month() {
     for homes in ["standard,fast", "fast,standard"] {
         assert_eq!(read(&fixture, homes, "auto"), standard);
     }
+    // The fast home's copy has a more complete session header. That adds
+    // identity information without providing any evidence about its tier.
+    let with_start = |tier| {
+        rollout("a", tier, 2).replace(
+            r#""id":"a""#,
+            r#""id":"a","timestamp":"2026-12-12T00:00:00Z""#,
+        )
+    };
+    fs::write(&fast_file, with_start(None)).unwrap();
+    for homes in ["standard,fast", "fast,standard"] {
+        assert_eq!(read(&fixture, homes, "auto"), standard);
+    }
+    fs::write(&standard_file, rollout("a", Some("priority"), 2)).unwrap();
+    assert_eq!(read(&fixture, "fast,standard", "auto"), fast);
+    fs::write(&standard_file, rollout("a", None, 2)).unwrap();
     fs::write(&fast_file, rollout("a", Some("priority"), 2)).unwrap();
     for homes in ["standard,fast", "fast,standard"] {
         assert_eq!(read(&fixture, homes, "auto"), fast);
