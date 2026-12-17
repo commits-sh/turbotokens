@@ -7,6 +7,7 @@ use crate::{
     non_cached_input_tokens,
     parser::{codex_session_id, visit_timed_file},
     paths::{codex_usage_sources, collect_deduped_codex_usage_files},
+    positions::Position,
     replay::CodexReplayPlan,
     resolve_codex_speed,
 };
@@ -94,15 +95,17 @@ pub fn selected_entries(
             .map(|g| (g.dir.as_path(), g.files.as_slice())),
         shared.single_thread,
     );
-    let mut events = Vec::<(CodexTokenUsageEvent, u64, bool)>::new();
+    let mut events = Vec::<(CodexTokenUsageEvent, Position, bool)>::new();
     let mut indexes = crate::positions::Positions::<_, usize>::default();
     for group in &files.groups {
         for path in group.files.iter().filter(|p| files.linked.contains_key(*p)) {
+            let origin = replay.origin(path);
             visit_timed_file(
                 &group.dir,
                 path,
                 replay.replay_prefix(path),
-                |mut event, position, timed| {
+                |mut event, counter, timed| {
+                    let position = Position { counter, origin };
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());
                     };
@@ -143,7 +146,10 @@ pub fn selected_entries(
         key.hash(&mut hasher);
         // Preserve existing IDs. Only previously collapsed turns need a suffix.
         if !emitted.insert(hasher.finish()) {
-            position.hash(&mut hasher);
+            position.counter.hash(&mut hasher);
+            if !emitted.insert(hasher.finish()) {
+                position.origin.hash(&mut hasher);
+            }
         }
         let clock = if !timed { Clock::FileDay } else { Clock::Turn };
         let mut request = CodexModelUsage::default();
@@ -202,15 +208,28 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("total_token_usage");
+        let rollout = |id: &str, opened: u64| {
+            let meta = serde_json::json!({"type":"session_meta","payload":{
+                "id":id,"timestamp":opened
+            }});
+            format!("{meta}\n{history}")
+        };
+        let a = rollout("session-a", 1_780_000_001);
+        let b = rollout("session-b", 1_780_000_002);
+        let c = rollout("session-c", 1_780_000_003);
         let fixture = fs_fixture!({
             "sessions/last.jsonl": copy.to_string(),
-            "sessions/a.jsonl": &history,
-            "sessions/copy.jsonl": &history,
+            "sessions/a.jsonl": &a,
+            "sessions/copy.jsonl": &a,
+            "sessions/b.jsonl": &b,
+            "sessions/c.jsonl": &c,
         });
         let paths = vec![
             fixture.path("sessions/last.jsonl"),
             fixture.path("sessions/a.jsonl"),
             fixture.path("sessions/copy.jsonl"),
+            fixture.path("sessions/b.jsonl"),
+            fixture.path("sessions/c.jsonl"),
         ];
         let files = SelectedFiles {
             linked: paths
@@ -229,7 +248,11 @@ mod tests {
         };
         let rows =
             selected_entries(&files, &SharedArgs::default(), &PricingMap::default()).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_ne!(rows[0].entry.data.message.id, rows[1].entry.data.message.id);
+        assert_eq!(rows.len(), 6);
+        let ids = rows
+            .iter()
+            .map(|row| &row.entry.data.message.id)
+            .collect::<HashSet<_>>();
+        assert_eq!(ids.len(), rows.len());
     }
 }

@@ -32,6 +32,7 @@ use super::parser::{
 use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
 };
+use super::positions::{Origin, Position};
 use super::replay::{CodexReplayPlan, parent_session_id};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
@@ -280,6 +281,7 @@ struct CodexFileState {
     cursor: ByteCursor,
     session_id: String,
     logical_session_id: Option<String>,
+    origin: Option<Origin>,
     fork: CodexReplayState<'static>,
     project: Arc<str>,
     previous_totals: Option<CodexRawUsage>,
@@ -536,7 +538,7 @@ impl CodexLiveState {
     fn accept_event(
         &mut self,
         mut event: CodexTokenUsageEvent,
-        position: u64,
+        position: Position,
         timed: bool,
         project: &Arc<str>,
         file_id: usize,
@@ -559,14 +561,14 @@ impl CodexLiveState {
         let (source, added) = self
             .sources_by_event
             .record(key, position, || LiveContribution {
-                cumulative: position != 0,
+                cumulative: position.counter != 0,
                 file_id,
                 index: self.accepted.len(),
                 tier: event.service_tier,
             });
         // A copied or archived log has a new cursor but represents the same
         // spend. The per-file checkpoints still own same-file multiplicity.
-        source.cumulative |= position != 0;
+        source.cumulative |= position.counter != 0;
         let correction = if !added && (source.file_id != file_id || source.cumulative) {
             let tier = merge_codex_service_tiers(source.tier, event.service_tier);
             if tier == source.tier {
@@ -739,12 +741,13 @@ fn feed_file(
     path: &Path,
     scan: &LiveScan<'_>,
     bytes: &[u8],
-    parsed: &mut Vec<(CodexTokenUsageEvent, u64, bool)>,
+    parsed: &mut Vec<(CodexTokenUsageEvent, Position, bool)>,
 ) {
     let CodexFileState {
         cursor,
         session_id,
         logical_session_id,
+        origin,
         fork,
         previous_totals,
         current_model,
@@ -782,6 +785,7 @@ fn feed_file(
                     CodexReplayState::default()
                 };
             }
+            *origin = Origin::from_payload(&value["payload"]);
             *logical_session_id = Some(id.to_string());
         }
         match codex_line_usage_kind(line) {
@@ -814,7 +818,14 @@ fn feed_file(
                         current_service_tier,
                         &mut |event, position| {
                             if !fork.skip(path, &event) {
-                                parsed.push((event, position, true));
+                                parsed.push((
+                                    event,
+                                    Position {
+                                        counter: position,
+                                        origin: *origin,
+                                    },
+                                    true,
+                                ));
                             }
                             Ok(())
                         },
@@ -843,7 +854,7 @@ fn feed_file(
                     }
                     *seen += 1;
                     if !fork.skip(path, &event) {
-                        parsed.push((event, 0, timed));
+                        parsed.push((event, Position::default(), timed));
                     }
                     Ok(())
                 };
@@ -883,6 +894,7 @@ fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
         cursor: ByteCursor::default(),
         session_id,
         logical_session_id: None,
+        origin: None,
         fork: CodexReplayState::default(),
         project: Arc::from(project),
         previous_totals: None,
@@ -1138,6 +1150,74 @@ mod tests {
             assert_eq!(events.len(), 2);
             assert_eq!(state.book.today_totals.output_tokens, 20);
             assert_eq!(state.book.today_totals.total(), 260);
+        }
+    }
+
+    #[test]
+    fn independent_session_counters_survive_matching_clocks_and_copies() {
+        let header = |id: &str, start: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"session_meta","timestamp":"2026-07-27T17:58:00Z",
+                    "payload":{"id":id,"timestamp":start,"cwd":"/same-worktree"}})
+            )
+        };
+        let a = header("session-a", "2026-07-27T17:58:00.001Z");
+        let b = header("session-b", "2026-07-27T17:58:00.002Z");
+        let renamed = header("renamed", "2026-07-27T10:58:00.001-07:00");
+        let resumed = header("session-b", "2026-07-27T17:58:01.000Z");
+        let first = cumulative(120, 20, 10, false);
+        let second = cumulative(240, 40, 20, false);
+        let rows = format!("{first}{second}");
+        let partial = format!("{}\n", token_count_line(120, 20, 10, 0));
+        let files = [
+            ("a.jsonl", format!("{a}{rows}")),
+            ("b.jsonl", format!("{b}{rows}")),
+            ("renamed.jsonl", format!("{renamed}{first}")),
+            ("resumed.jsonl", format!("{resumed}{rows}")),
+            ("legacy.jsonl", rows),
+            ("tail.jsonl", partial),
+        ];
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": &files[0].1,
+            "sessions/b.jsonl": &files[1].1,
+            "sessions/renamed.jsonl": &files[2].1,
+            "sessions/resumed.jsonl": &files[3].1,
+            "sessions/legacy.jsonl": &files[4].1,
+            "sessions/tail.jsonl": &files[5].1,
+        });
+        let dir = fixture.path("sessions");
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(events.len(), 4);
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let group = &groups["2026-07-27"];
+            assert_eq!(group.output_tokens, 40);
+            assert_eq!(group.total_tokens, 520);
+        }
+
+        for reverse in [false, true] {
+            let mut state = live_state();
+            let mut events = Vec::new();
+            let mut logs = files.iter().collect::<Vec<_>>();
+            if reverse {
+                logs.reverse();
+            }
+            for (name, bytes) in logs {
+                for chunk in bytes.as_bytes().chunks(37) {
+                    state.feed_bytes(&dir, &dir.join(name), chunk, &mut events);
+                }
+            }
+            assert_eq!(events.len(), 4);
+            assert_eq!(state.book.today_totals.output_tokens, 40);
+            assert_eq!(state.book.today_totals.total(), 520);
         }
     }
 

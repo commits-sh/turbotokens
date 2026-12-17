@@ -17,7 +17,7 @@ use crate::{
     week_start,
 };
 
-use super::{parser, paths, replay::CodexReplayPlan};
+use super::{parser, paths, positions::Position, replay::CodexReplayPlan};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub(super) struct CodexEventKey {
@@ -194,11 +194,13 @@ fn aggregate_file(
     seen: &CodexDedupeShards,
     groups: &mut BTreeMap<String, CodexGroup>,
 ) -> Result<()> {
+    let origin = run.replay_plan.origin(file);
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event, position| {
+        |event, counter| {
+            let position = Position { counter, origin };
             add_event_to_groups(
                 &event, position, run.kind, timezone, run.shared, seen, groups,
             )
@@ -231,11 +233,13 @@ fn aggregate_file_local(
     timezone: Option<&JiffTimeZone>,
     aggregation: &mut CodexAggregation,
 ) -> Result<()> {
+    let origin = run.replay_plan.origin(file);
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
         run.replay_plan.replay_prefix(file),
-        |event, position| {
+        |event, counter| {
+            let position = Position { counter, origin };
             add_event_to_groups_local(
                 &event,
                 position,
@@ -250,7 +254,7 @@ fn aggregate_file_local(
 
 fn add_event_to_groups(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -279,7 +283,7 @@ fn add_event_to_groups(
 
 fn add_event_to_groups_local(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -515,7 +519,7 @@ fn create_dedupe_shards() -> Vec<Mutex<CodexDedupeMap>> {
 
 fn insert_event_key(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     timestamp: crate::TimestampMs,
     model: &str,
     kind: AgentReportKind,
@@ -536,7 +540,7 @@ fn insert_event_key(
 
 fn insert_dedupe_record(
     seen: &mut CodexDedupeMap,
-    key: (CodexEventKey, u64),
+    key: (CodexEventKey, Position),
     event: &CodexTokenUsageEvent,
     model: &str,
     kind: AgentReportKind,

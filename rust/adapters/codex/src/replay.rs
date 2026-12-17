@@ -11,8 +11,10 @@ use serde_json::Value;
 use crate::{CodexRawUsage, TimestampMs, chunk_file_indexes_by_size, parse_ts_timestamp};
 
 use super::parser::{codex_value_timestamp, visit_codex_session_file};
+use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
+    origins: HashMap<PathBuf, Origin>,
     parent_by_child: HashMap<PathBuf, ParentReplay>,
     usage_by_parent: HashMap<PathBuf, ParentUsage>,
 }
@@ -78,10 +80,20 @@ impl CodexReplayPlan {
             .cloned()
             .collect::<Vec<_>>();
 
+        let origins = files
+            .iter()
+            .zip(&metadata)
+            .filter_map(|((path, _), meta)| Some((path.clone(), meta.origin?)))
+            .collect();
         Self {
+            origins,
             parent_by_child,
             usage_by_parent: read_parent_usage(&parents, single_thread),
         }
+    }
+
+    pub(super) fn origin(&self, path: &Path) -> Option<Origin> {
+        self.origins.get(path).copied()
     }
 
     /// Usage history that `child` replayed from the session it forked from.
@@ -216,6 +228,7 @@ fn read_usage_events(sessions_dir: &Path, path: &Path) -> Vec<(String, CodexRawU
 
 #[derive(Default)]
 struct CodexSessionMetadata {
+    origin: Option<Origin>,
     session_id: Option<String>,
     parent_id: Option<String>,
     timestamp: Option<TimestampMs>,
@@ -244,6 +257,7 @@ fn read_codex_session_metadata(path: &Path) -> CodexSessionMetadata {
         .then_some(value.get("payload"))
         .flatten();
     CodexSessionMetadata {
+        origin: payload.and_then(Origin::from_payload),
         timestamp: codex_value_timestamp(value.get("timestamp")),
         session_id: payload
             .and_then(|payload| payload.get("id"))

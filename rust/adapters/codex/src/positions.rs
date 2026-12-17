@@ -1,14 +1,74 @@
-//! A matching last-only row cannot prove another counter advance. Attach it
-//! to the first contribution for the fingerprint, whether the copy or the
-//! full record arrived first. Distinct observed positions still count once
-//! each. Only a collision between known positions needs the secondary map.
-use std::{collections::hash_map::Entry, hash::Hash};
+//! Fingerprints alone merge independent sessions with the same per-turn
+//! counts and clock. Cumulative counters distinguish advances within a
+//! session, and the native opening metadata distinguishes independent runs.
+//! Keep last-only and headerless copies attached to a matching contribution.
+use std::{
+    collections::hash_map::Entry,
+    hash::{Hash, Hasher},
+    num::NonZeroI64,
+};
 
 use crate::fast::FxHashMap;
+use rustc_hash::FxHasher;
+use serde_json::Value;
+
+#[derive(Clone, Copy, Hash)]
+pub(super) struct Origin {
+    id: u64,
+    opened_ms: NonZeroI64,
+}
+
+impl Origin {
+    pub(super) fn from_payload(payload: &Value) -> Option<Self> {
+        let id = payload.get("id")?.as_str()?.trim();
+        // The outer timestamp belongs to the log record. Use the native
+        // session opening time, which stays with a renamed copy.
+        let opened_ms = super::parser::codex_value_timestamp(payload.get("timestamp"))?.as_millis();
+        if id.is_empty() || opened_ms <= 0 {
+            return None;
+        }
+        let mut hasher = FxHasher::default();
+        id.hash(&mut hasher);
+        Some(Self {
+            id: hasher.finish(),
+            opened_ms: NonZeroI64::new(opened_ms)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Position {
+    pub(super) counter: u64,
+    pub(super) origin: Option<Origin>,
+}
+
+impl Position {
+    fn matches(&mut self, incoming: Self) -> bool {
+        // A last-only copy cannot establish a separate counter position.
+        if incoming.counter == 0 {
+            return true;
+        }
+        if self.counter == 0 {
+            *self = incoming;
+            return true;
+        }
+        if self.counter != incoming.counter {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (self.origin, incoming.origin) {
+            return a.id == b.id || a.opened_ms == b.opened_ms;
+        }
+        // Enrich a headerless copy in place whichever file arrived first.
+        self.origin = self.origin.or(incoming.origin);
+        true
+    }
+}
 
 pub(super) struct Positions<K, V> {
-    first: FxHashMap<K, (u64, V)>,
-    others: FxHashMap<(K, u64), V>,
+    first: FxHashMap<K, (Position, V)>,
+    // Only collisions need extra storage. Keep direct lookup by counter
+    // even for a long burst of identical advances in one millisecond.
+    others: FxHashMap<(K, u64), Vec<(Position, V)>>,
 }
 
 impl<K, V> Default for Positions<K, V> {
@@ -21,27 +81,27 @@ impl<K, V> Default for Positions<K, V> {
 }
 
 impl<K: Eq + Hash + Clone, V> Positions<K, V> {
-    /// Position zero denotes a record without a known cumulative total.
     pub(super) fn record(
         &mut self,
         key: K,
-        position: u64,
+        position: Position,
         create: impl FnOnce() -> V,
     ) -> (&mut V, bool) {
         match self.first.entry(key) {
             Entry::Vacant(slot) => (&mut slot.insert((position, create())).1, true),
             Entry::Occupied(mut slot) => {
-                let first = &mut slot.get_mut().0;
-                if *first == 0 {
-                    *first = position;
-                }
-                if position == 0 || position == *first {
+                if slot.get_mut().0.matches(position) {
                     return (&mut slot.into_mut().1, false);
                 }
-                match self.others.entry((slot.key().clone(), position)) {
-                    Entry::Vacant(slot) => (slot.insert(create()), true),
-                    Entry::Occupied(slot) => (slot.into_mut(), false),
+                let bucket = self
+                    .others
+                    .entry((slot.key().clone(), position.counter))
+                    .or_default();
+                if let Some(index) = bucket.iter_mut().position(|(p, _)| p.matches(position)) {
+                    return (&mut bucket[index].1, false);
                 }
+                bucket.push((position, create()));
+                (&mut bucket.last_mut().unwrap().1, true)
             }
         }
     }
@@ -50,6 +110,10 @@ impl<K: Eq + Hash + Clone, V> Positions<K, V> {
         self.first
             .iter()
             .map(|(key, (_, value))| (key, value))
-            .chain(self.others.iter().map(|((key, _), value)| (key, value)))
+            .chain(
+                self.others.iter().flat_map(|((key, _), bucket)| {
+                    bucket.iter().map(move |(_, value)| (key, value))
+                }),
+            )
     }
 }
