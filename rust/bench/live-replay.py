@@ -294,7 +294,8 @@ class Replay:
 
     def start_stream(self, agent, env, folder, suffix):
         proc = JsonProcess([str(self.binary), "stream", "--agent", agent, "--offline",
-                            "--timezone", "UTC", "--interval", str(self.args.interval_ms)],
+                            "--timezone", "UTC", "--interval", str(self.args.interval_ms)]
+                           + (["--on-write"] if self.args.on_write else []),
                            env, folder, folder / ("stream-" + suffix + ".stderr"))
         try:
             at, initial = proc.receive(self.args.timeout)
@@ -483,6 +484,7 @@ def main():
     parser.add_argument("--agent", choices=("all", "claude", "codex"), default="all",
                         help="Limit coverage to one agent; the default checks both")
     parser.add_argument("--samples", type=int, default=20)
+    parser.add_argument("--on-write", action="store_true", help="Test the macOS write notifications in stream")
     parser.add_argument("--interval-ms", type=int, default=100)
     parser.add_argument("--settle-ms", type=int, default=500, help="Observation window per step, including negative checks")
     parser.add_argument("--timeout", type=float, default=30)
@@ -502,6 +504,8 @@ def main():
               "settle_ms": args.settle_ms, "agent_scope": args.agent,
               "samples_requested": args.samples if args.agent != "codex" else 0,
               "commits": None}
+    if args.on_write:
+        result["on_write"] = True
     # Evidence is retained on failure, including synthetic logs and process
     # stderr. Temporary files and all owned children are removed on success.
     with tempfile.TemporaryDirectory(prefix="turbotokens-live-replay-") as temporary:

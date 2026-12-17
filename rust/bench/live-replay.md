@@ -45,6 +45,13 @@ missing/ambiguous latency sample, exceeded latency budget, or execution error.
 There is no flag to bless a failing baseline. Existing result files are never
 overwritten.
 
+On macOS, run the same command again with `--on-write` and a fresh output
+path. Both runs check Claude Code and Codex totals. Compare the Claude
+`latency` values at the same `--interval-ms`. The first write creates a
+file, so it can wait for discovery. Later appends can wake an armed reader.
+The measurement includes the local write, scan and delivery to the harness.
+It excludes model generation, signing and chart rendering.
+
 Use `--agent codex` for the Codex release gate. It executes all four Codex
 scenarios, records `agent_scope: "codex"`, and makes no Claude or latency claim.
 The default runs both agents. Pull request CI uses that default on Linux with

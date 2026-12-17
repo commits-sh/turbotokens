@@ -181,6 +181,10 @@
 			"description": "Omit the cost field from --totals"
 		},
 		{
+			"flags": "--on-write",
+			"description": "Wake on recent Claude Code or Codex log writes (macOS). Keep --interval for discovery"
+		},
+		{
 			"flags": "--interval <interval>",
 			"description": "Poll interval in milliseconds",
 			"default": "100"

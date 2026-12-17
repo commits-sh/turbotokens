@@ -137,6 +137,7 @@ pub struct LiveArgs {
     pub shared: SharedArgs,
     pub totals: bool,
     pub insights: bool,
+    pub on_write: bool,
     pub interval_ms: u64,
     pub alert_cost: Option<f64>,
     pub alert_tokens: Option<u64>,

@@ -1020,6 +1020,7 @@ name = "turbotokens-adapter-common"
 version = "1.4.2"
 dependencies = [
  "memchr",
+ "rustix",
  "serde",
  "serde_json",
  "turbotokens-core",

@@ -2,8 +2,7 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
-    thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::json;
@@ -39,6 +38,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
             tokens: args.alert_tokens,
         },
     );
+    state.index.wake = turbotokens_adapter_common::live::WriteWake::new(args.on_write);
     if args.insights {
         state.book.enable_insights();
     }
@@ -60,6 +60,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     } else {
         state.seed(&paths, shared.single_thread, &mut events)
     };
+    state.index.wake.arm();
     state.live = true;
 
     let stdout = io::stdout();
@@ -94,11 +95,15 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     update_metrics(&metrics_server, &mut state);
 
     let interval = Duration::from_millis(args.interval_ms);
+    let mut scan_cost = Duration::ZERO;
     loop {
-        thread::sleep(interval);
+        state.index.wake.wait(interval, scan_cost);
+        let started = Instant::now();
         state.refresh_today();
         events.clear();
         state.poll_paths(&paths, &mut events);
+        state.index.wake.arm();
+        scan_cost = started.elapsed();
         deliver_alerts(
             output_mode,
             &state.check_alerts(),

@@ -418,6 +418,40 @@ fn dashboard_is_offline_and_applies_daily_filters() {
 }
 
 #[test]
+fn write_notifications_are_explicit_and_source_specific() {
+    for command in ["live", "stream"] {
+        let Some(Command::Live(args)) = parse(&["turbotokens", command]).command else {
+            panic!()
+        };
+        assert!(!args.on_write);
+        for agent in ["claude", "codex"] {
+            let line = [
+                "turbotokens",
+                command,
+                "--on-write",
+                "--agent",
+                agent,
+                "--interval",
+                "500",
+            ];
+            if cfg!(target_os = "macos") {
+                let Some(Command::Live(args)) = parse(&line).command else {
+                    panic!()
+                };
+                assert!(args.on_write);
+                assert_eq!(args.interval_ms, 500);
+            } else {
+                assert!(parse_error(&line).contains("macOS"));
+            }
+        }
+        assert!(
+            parse_error(&["turbotokens", command, "--on-write", "--agent", "muse"])
+                .contains("claude and codex")
+        );
+    }
+}
+
+#[test]
 fn parses_live_command_with_default_interval() {
     let cli = parse(&["turbotokens", "live"]);
     let Some(Command::Live(args)) = cli.command else {

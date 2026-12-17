@@ -5,8 +5,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
@@ -57,6 +56,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
         },
     );
     state.totals_only = args.totals;
+    state.wake = turbotokens_adapter_common::live::WriteWake::new(args.on_write);
     if args.insights {
         state.book.enable_insights();
     }
@@ -69,6 +69,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     // Seed from the existing logs, then only appended bytes are scanned.
     let mut events = Vec::new();
     state.scan_sources(&sources, shared.single_thread, &mut events);
+    state.wake.arm();
     state.live = true;
 
     let stdout = io::stdout();
@@ -102,12 +103,16 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     update_metrics(&metrics_server, &mut state);
 
     let interval = Duration::from_millis(args.interval_ms);
+    let mut scan_cost = Duration::ZERO;
     loop {
-        thread::sleep(interval);
+        state.wake.wait(interval, scan_cost);
+        let started = Instant::now();
         state.refresh_today();
         events.clear();
         let sources = codex_usage_sources()?;
         state.scan_sources(&sources, shared.single_thread, &mut events);
+        state.wake.arm();
+        scan_cost = started.elapsed();
         deliver_alerts(
             output_mode,
             &state.check_alerts(),
@@ -368,6 +373,7 @@ struct LiveContribution {
 }
 
 struct CodexLiveState {
+    wake: turbotokens_adapter_common::live::WriteWake,
     tz: Option<JiffTimeZone>,
     totals_only: bool,
     sources_by_event: crate::positions::Positions<CodexEventKey, LiveContribution>,
@@ -402,6 +408,7 @@ impl CodexLiveState {
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
             tz,
+            wake: Default::default(),
             totals_only: false,
             sources_by_event: crate::positions::Positions::default(),
             speed: resolve_codex_speed(CodexSpeed::Auto),
@@ -491,6 +498,12 @@ impl CodexLiveState {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.wake.consider(
+            path,
+            metadata.modified().ok(),
+            (identity.device, identity.inode),
+        );
         let start = if rewind {
             0
         } else {

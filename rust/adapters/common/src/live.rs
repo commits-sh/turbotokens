@@ -5,7 +5,9 @@
 
 mod feed;
 mod insights;
+mod on_write;
 pub use insights::safe_label as safe_model_label;
+pub use on_write::WriteWake;
 pub mod snapshot;
 pub use feed::{Feed, Frame, run_feed};
 
