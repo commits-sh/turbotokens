@@ -37,7 +37,10 @@ The reader checks these default roots.
 root may contain a `conversations/` child or be the conversation directory
 itself. Each database read uses a read-only transaction so a concurrent save
 cannot mix old generation rows with new steps. Changes committed during the
-read appear on the next scan. Databases must provide the `gen_metadata` table.
+read appear on the next scan. Full reports use a 500 ms SQLite busy timeout
+to let short saves finish. A persistent lock fails the report. Live and
+statusline reads skip busy files without waiting. Databases must provide
+the `gen_metadata` table.
 When present, the `steps` table contributes step and retry usage, and
 `trajectory_metadata_blob` supplies the timestamp fallback; otherwise the
 database file's mtime is used. SQLite, row-iteration, and protobuf failures

@@ -11,7 +11,7 @@ use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, parse_tz};
 use super::{
     parser::{
         AntigravityUsageEvent, TranscriptKeys, event_to_loaded, merge_usage_event,
-        parse_sqlite_file, parse_transcript_file,
+        parse_sqlite_file, parse_sqlite_report, parse_transcript_file,
     },
     paths::{conversation_db_paths, transcript_paths, transcript_session_id},
 };
@@ -84,7 +84,7 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
         if fs::metadata(&database_path)?.len() == 0 {
             continue;
         }
-        let mut rows = parse_sqlite_file(&database_path)?;
+        let mut rows = parse_sqlite_report(&database_path)?;
         if let Some(first) = rows.first() {
             db_sessions.insert(first.session_id.clone());
         }
@@ -364,6 +364,62 @@ mod tests {
             2
         );
         pricing
+    }
+
+    #[test]
+    fn report_waits_for_a_short_exclusive_save_and_counts_the_row_once() {
+        let fixture = Fixture::new();
+        let path = fixture.path("conversations/saving.db");
+        let row = metadata_blob(
+            Some("gemini-4-neon"),
+            Some(UsageFixture {
+                input_tokens: 100,
+                ..Default::default()
+            }),
+            None,
+            &[],
+        );
+        create_database(&path, &[(1, row)], &[], &[]);
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(fixture.root())),
+        )]);
+        let pricing = snapshot_pricing();
+        let (locked, ready) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let writer = sqlite::open(path).unwrap();
+                writer.execute("BEGIN EXCLUSIVE").unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(75));
+                writer.execute("COMMIT").unwrap();
+            });
+            ready.recv().unwrap();
+            let entries = load_entries(&shared(true), &pricing).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].data.message.usage.input_tokens, 100);
+        });
+    }
+
+    #[test]
+    fn report_fails_on_a_persistent_lock_and_recovers_on_the_next_scan() {
+        let fixture = Fixture::new();
+        let path = fixture.path("conversations/busy.db");
+        create_database(&path, &[], &[], &[]);
+        let _guard = EnvVarsGuard::set_many([(
+            super::super::paths::ANTIGRAVITY_DATA_DIR_ENV,
+            Some(OsString::from(fixture.root())),
+        )]);
+        let writer = sqlite::open(&path).unwrap();
+        writer.execute("BEGIN EXCLUSIVE").unwrap();
+        let err = load_entries(&shared(true), &snapshot_pricing()).unwrap_err();
+        assert!(err.to_string().contains("busy.db"), "{err}");
+        writer.execute("ROLLBACK").unwrap();
+        assert!(
+            load_entries(&shared(true), &snapshot_pricing())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

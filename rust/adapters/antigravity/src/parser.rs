@@ -167,10 +167,30 @@ fn open_usage_snapshot(path: &Path) -> Result<sqlite::Connection> {
     Ok(connection)
 }
 
-/// Parses one Antigravity conversation database in ascending generation order.
+/// Full reports must include every database. Give a writer a short chance
+/// to finish saving before failing the report. Live and statusline readers
+/// keep their immediate best-effort reads even across many locked files.
+pub(super) fn parse_sqlite_report(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+    let mut connection = open_usage_snapshot(path)?;
+    connection.set_busy_timeout(500).map_err(|error| {
+        cli_error(format!(
+            "Failed to set a read timeout for Antigravity database '{}': {error}",
+            path.display()
+        ))
+    })?;
+    parse_snapshot(path, connection)
+}
+
 pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+    parse_snapshot(path, open_usage_snapshot(path)?)
+}
+
+/// Parses one Antigravity conversation database in ascending generation order.
+fn parse_snapshot(
+    path: &Path,
+    connection: sqlite::Connection,
+) -> Result<Vec<AntigravityUsageEvent>> {
     let fallback_timestamp = file_modified_timestamp(path);
-    let connection = open_usage_snapshot(path)?;
     let session_id = path
         .file_stem()
         .and_then(|stem| stem.to_str())
