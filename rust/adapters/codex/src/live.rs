@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -33,7 +33,7 @@ use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
 };
 use super::positions::{Origin, Position};
-use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderTracker};
+use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderCache, HeaderTracker};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
     CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
@@ -256,6 +256,7 @@ struct LiveScan<'a> {
     groups: &'a [CodexUsageFileGroup],
     single_thread: bool,
     replay: OnceCell<CodexReplayPlan>,
+    replay_headers: RefCell<HeaderCache>,
 }
 
 impl LiveScan<'_> {
@@ -267,6 +268,7 @@ impl LiveScan<'_> {
                     .map(|group| (group.dir.as_path(), group.files.as_slice())),
                 self.single_thread,
             )
+            .with_cache(&mut self.replay_headers.borrow_mut())
         });
         CodexReplayState::for_session(plan, header, |prefix| Cow::Owned(prefix.to_vec()))
     }
@@ -366,6 +368,7 @@ struct LiveContribution {
 }
 
 struct CodexLiveState {
+    replay_headers: HeaderCache,
     tz: Option<JiffTimeZone>,
     totals_only: bool,
     sources_by_event: crate::positions::Positions<CodexEventKey, LiveContribution>,
@@ -399,6 +402,7 @@ impl CodexLiveState {
         };
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
+            replay_headers: HeaderCache::default(),
             tz,
             totals_only: false,
             sources_by_event: crate::positions::Positions::default(),
@@ -425,6 +429,7 @@ impl CodexLiveState {
             groups: &groups,
             single_thread,
             replay: OnceCell::new(),
+            replay_headers: RefCell::new(std::mem::take(&mut self.replay_headers)),
         };
         for group in &groups {
             for path in &group.files {
@@ -433,6 +438,7 @@ impl CodexLiveState {
                 }
             }
         }
+        self.replay_headers = scan.replay_headers.into_inner();
     }
 
     fn feed_scan_bytes(
@@ -784,7 +790,7 @@ fn feed_file(
                 seen_counters.clear();
                 seen_headless.clear();
                 replay_headless.clear();
-                *fork = if header.parent_id.is_some() {
+                *fork = if header.parent_id.is_some() && header.parent_id != header.session_id {
                     scan.fork(&header)
                 } else {
                     CodexReplayState::default()
@@ -1329,6 +1335,9 @@ mod tests {
             check_fork_totals([&short, &child, ""], 30);
         }
         let child = format!("{fork}\n{one}{two}{three}");
+        let c = session_meta("c", "2026-07-27T17:59:40Z");
+        let embedded = format!("{c}{full}");
+        let merged = format!("{short}{embedded}");
         for order in [
             [0, 1, 2],
             [0, 2, 1],
@@ -1338,6 +1347,8 @@ mod tests {
             [2, 1, 0],
         ] {
             check_fork_totals(order.map(|i| [&*short, &*full, &*child][i]), 60);
+            check_fork_totals(order.map(|i| [&*short, &*embedded, &*child][i]), 60);
+            check_fork_totals(order.map(|i| [&*merged, "", &*child][i]), 60);
         }
 
         // The other parent copy starts with a different turn. Its second
@@ -1355,6 +1366,54 @@ mod tests {
         // matches the child's next turn.
         let continued = format!("{short}{}", two.replace("18:00:00", "18:00:10"));
         check_fork_totals([&short, &continued, &own], 50);
+    }
+
+    #[test]
+    fn a_new_fork_finds_parent_segments_appended_between_scans() {
+        use std::io::Write as _;
+        let parent = session_meta("a", "2026-07-27T17:59:15Z");
+        let fork = |id| {
+            format!(
+                "{}\n",
+                json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":id,"forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}})
+            )
+        };
+        let one = cumulative(120, 20, 10, false);
+        let two = cumulative(360, 60, 30, false);
+        let short = format!("{parent}{}", one.replace("18:00:00", "17:59:30"));
+        let full = format!("{short}{}", two.replace("18:00:00", "17:59:50"));
+        let fixture = fs_fixture!({"sessions/a.jsonl": &short});
+        let dir = fixture.path("sessions");
+        let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+        let mut state = live_state();
+        let mut events = Vec::new();
+        state.scan_sources(&sources, false, &mut events);
+        assert!(state.replay_headers.is_empty());
+        let own = two.replace("18:00:00", "18:00:05");
+        fs::write(dir.join("b.jsonl"), format!("{}{one}{own}", fork("b"))).unwrap();
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 30);
+
+        // Split the second A header's marker across the index reader's
+        // buffer boundary. Its offset is also used to seek to this segment.
+        let c = session_meta("c", "2026-07-27T17:59:40Z");
+        let padding = 128 * 1024 - short.len() - c.len() - full.find("session_meta").unwrap() - 6;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("a.jsonl"))
+            .unwrap();
+        write!(file, "{c}{}\n{full}", " ".repeat(padding)).unwrap();
+        let three = cumulative(720, 120, 60, false).replace("18:00:00", "18:00:15");
+        fs::write(
+            dir.join("d.jsonl"),
+            format!("{}{one}{two}{three}", fork("d")),
+        )
+        .unwrap();
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 80);
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 80);
     }
 
     fn check_fork_totals(files: [&str; 3], expected: u64) {

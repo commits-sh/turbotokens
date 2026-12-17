@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::Path,
     sync::LazyLock,
 };
@@ -240,6 +240,13 @@ fn has_session_tokens(usage: &CodexRawUsage) -> bool {
 }
 
 pub(super) fn has_logged_usage(line: &[u8]) -> bool {
+    // All supported shapes carry usage, last_token_usage or total_token_usage.
+    // Avoid classifying large messages twice while a fork waits for its first
+    // counter. Escaped field names still take the full parsing path.
+    static USAGE: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"usage"));
+    if USAGE.find(line).is_none() && memchr::memchr(b'\\', line).is_none() {
+        return false;
+    }
     match codex_line_usage_kind(line) {
         Some(CodexLineKind::Session) => session_usage_timestamp(line).is_some(),
         Some(CodexLineKind::Headless) => match serde_json::from_slice::<CodexLogEntry<'_>>(line) {
@@ -253,7 +260,7 @@ pub(super) fn has_logged_usage(line: &[u8]) -> bool {
 
 pub(super) enum ReadMode<'a> {
     Report(&'a CodexReplayPlan),
-    Parent(&'a str),
+    Parent { id: &'a str, offset: u64 },
 }
 
 /// Visits every usage event in a Codex session log.
@@ -277,9 +284,15 @@ pub(super) fn visit_timed_file(
     mode: ReadMode<'_>,
     mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return Ok(());
     };
+    if let ReadMode::Parent { offset, .. } = mode
+        && offset != 0
+        && file.seek(SeekFrom::Start(offset)).is_err()
+    {
+        return Ok(());
+    }
     let mut reader = BufReader::with_capacity(128 * 1024, file);
     let mut line = Vec::new();
     let session_id = codex_session_id(sessions_dir, path);
@@ -304,13 +317,10 @@ pub(super) fn visit_timed_file(
         if let Some(header) = headers.header(&line)
             && let Some(id) = header.session_id.as_deref()
         {
-            if let ReadMode::Parent(requested) = mode
+            if let ReadMode::Parent { id: requested, .. } = mode
                 && id != requested
             {
-                if active_session.is_some() {
-                    break;
-                }
-                continue;
+                break;
             }
             // The first header also ends any anonymous segment preceding it.
             if active_session.as_deref() != Some(id) {
@@ -326,8 +336,9 @@ pub(super) fn visit_timed_file(
             origin = header.origin;
             continue;
         }
-        if matches!(mode, ReadMode::Parent(_)) && active_session.is_none() {
-            continue;
+        if matches!(mode, ReadMode::Parent { .. }) && active_session.is_none() {
+            // The indexed header disappeared between discovery and open.
+            break;
         }
         let Some(line_kind) = codex_line_usage_kind(&line) else {
             continue;
