@@ -84,3 +84,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try { await main(process.argv.slice(2)); }
   catch (error) { console.error("Discard pending candles.", error.message); process.exitCode = 1; }
 }
+
+// An explicitly unsigned, deterministic hour to explore the chart offline.
+// Keep sample generation separate from the verified file and pipe inputs.
+export function* sampleCandles() {
+  const series = new Series();
+  const start = 1_800_000_000_000;
+  let output = 0, seed = 87;
+  for (let seq = 0; seq <= 3600; seq++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const noise = seed / 4294967296;
+    const load = 37 + 18 * Math.sin(seq / 140) + 16 * Math.sin(seq / 47);
+    const complete = seq === 3600;
+    if (seq && !complete) output += Math.max(0, Math.round(load + (noise - 0.5) * 26));
+    yield* series.advance({ seq, ts: start + seq * 1000, mode: "sample", output,
+      status: complete ? "complete" : "pending" });
+  }
+}

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Output rate · Turbo Tokens</title>
+<style>
+:root {
+  color-scheme:dark;
+  --ink:#f2f5f5; --muted:#a5b3b1; --line:#27302f; --mint:#70ffbb; --amber:#ffd080; --down:#ff8d83;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+  background:#0a0e0f; color:var(--ink);
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { max-width:1216px; margin:auto; padding:0 clamp(16px,5vw,60px) 32px }
+header,footer,.row,nav,.brand,.toolbar,button { display:flex; align-items:center }
+header,footer,.row { gap:12px; justify-content:space-between }
+header, footer { font-size:14px; color:var(--muted); padding:22px 0 }
+header { border-bottom:1px solid var(--line) }
+.brand { gap:9px; font-size:23px; font-weight:850; font-style:italic; line-height:1; letter-spacing:-1.2px; color:var(--ink) }
+.brand span span,.active { color:var(--mint) }
+.brand svg { width:25px; fill:var(--mint) }
+#status { text-align:right; font-weight:550; text-wrap:balance }
+#status::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-right:7px; vertical-align:2px }
+.warn { color:var(--amber) }
+h1,h2 { margin:0; font-weight:500; font-size:15px; color:var(--muted) }
+h2 { font-size:14px }
+#total { display:block; font-size:clamp(38px,6vw,68px); line-height:1.1; letter-spacing:-.055em; font-weight:650; overflow-wrap:anywhere }
+.summary { margin:36px 0 32px; align-items:flex-end }
+.toolbar { gap:14px; padding-bottom:4px }
+nav { border-radius:10px; background:#141b1c; padding:4px; gap:2px }
+button { color:var(--muted); border:none; background:transparent; font:inherit; font-size:14px; font-weight:550; justify-content:center; border-radius:7px; min-width:52px; padding:8px 12px; cursor:pointer; transition:background .16s,color .16s }
+button:hover { color:var(--ink); background:#1f2929 }
+button[aria-pressed=true] { background:#2d3939; color:var(--ink) }
+button:disabled { color:#82908e; cursor:default }
+button:focus-visible,canvas:focus-visible { outline:2px solid var(--mint); outline-offset:3px }
+#download { border:1px solid #364341; gap:8px; min-height:44px }
+#readout { padding:18px 0 14px; border-top:1px solid var(--line); font-size:14px }
+#clock { color:var(--ink); font-weight:550 }
+.stats { display:flex; gap:clamp(12px,2.6vw,33px); align-items:center }
+.stats span { color:var(--muted) }
+.stats b { font-weight:550; color:var(--ink); margin-left:4px }
+canvas { width:100%; height:clamp(330px,50vh,590px); display:block; cursor:crosshair; touch-action:pan-y }
+footer { border-top:1px solid var(--line); font-size:13px }
+#message { display:grid; place-items:center; min-height:45vh; color:var(--muted); text-align:center }
+@media(max-width:720px) {
+  header { padding:19px 0; font-size:13px }
+  .brand { font-size:20px; gap:7px }
+  .brand svg { width:22px }
+  .summary, #readout { flex-direction:column; align-items:stretch }
+  .summary { margin:24px 0 18px; gap:19px }
+  #total { font-size:clamp(36px,11vw,48px) }
+  .toolbar { justify-content:space-between; gap:8px }
+  button { min-height:36px; padding:7px 11px; min-width:48px }
+  #readout { gap:10px; font-size:13px; padding:14px 0 9px }
+  .stats { gap:8px; justify-content:space-between; flex-wrap:wrap }
+  .stats b { margin-left:3px }
+  canvas { height:clamp(290px,44vh,440px) }
+  footer { font-size:12px; flex-wrap:wrap; gap:6px; padding:16px 0 }
+}
+@media(prefers-reduced-motion:reduce) { * { transition:none } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" viewBox="0 0 31 22"><path d="M6 1H13L7 21H0Z" opacity=".38"/><path d="M15 1H22L16 21H9Z" opacity=".68"/><path d="M24 1H31L25 21H18Z"/></svg><span>turbo<span>tokens</span></span></div>
+  <div id="status" role="status">Connecting</div>
+</header>
+<div id="message">Waiting for the first reading</div>
+<main hidden id="main">
+  <div class="row summary">
+    <div><h1>Output tokens</h1><strong id="total"></strong></div>
+    <div class="toolbar">
+      <nav aria-label="Candle duration">
+        <button data-width="15000" aria-pressed="false">15s</button>
+        <button data-width="60000" aria-pressed="true">1m</button>
+        <button data-width="300000" aria-pressed="false">5m</button>
+      </nav>
+      <button id="download" disabled aria-label="Download completed candles as CSV">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4"/></svg>CSV
+      </button>
+    </div>
+  </div>
+  <div id="readout" class="row">
+    <h2>Tokens/s · <span id="clock"></span></h2>
+    <div class="stats">
+      <span>O <b id="open"></b></span><span>H <b id="high"></b></span>
+      <span>L <b id="low"></b></span><span>C <b id="close"></b></span>
+      <span>Vol <b id="volume"></b></span>
+    </div>
+  </div>
+  <canvas id="chart" tabindex="0" role="slider" aria-label="Output rate and volume by candle" aria-valuemin="1"></canvas>
+  <footer><span id="range"></span><span id="source"></span></footer>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const plot = byId("chart"), statusLabel = byId("status");
+const number = new Intl.NumberFormat("en-US");
+const compact = new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1});
+const fields = ["open","high","low","close","volume"];
+const iso = ms => new Date(ms).toISOString();
+const time = ms => iso(ms).slice(11,19);
+const sourceBars = new Map();
+let width = 60_000, bars = [], selected = null, last, expiry, pendingDraw;
+let axis = 0, step = 1;
+
+function combine(rows, size) {
+  const result = [];
+  for (const row of rows) {
+    const start = row.start - row.start % size;
+    const bar = result.at(-1);
+    if (!bar || bar.start !== start) result.push({...row,start});
+    else {
+      bar.high = Math.max(bar.high,row.high);
+      bar.low = Math.min(bar.low,row.low);
+      bar.close = row.close;
+      bar.volume += row.volume;
+      bar.end = row.end;
+    }
+  }
+  return result;
+}
+
+function showStatus(label, tone = "") {
+  statusLabel.textContent = label;
+  statusLabel.className = tone;
+}
+function clearChart(label, message) {
+  clearTimeout(expiry);
+  sourceBars.clear();
+  selected = last = null;
+  bars = [];
+  byId("main").hidden = true;
+  byId("download").disabled = true;
+  byId("message").textContent = message;
+  byId("message").hidden = false;
+  showStatus(label,"warn");
+}
+function render() {
+  if (!last || !sourceBars.size) return;
+  bars = combine(sourceBars.values(),width);
+  const sum = bars.reduce((total,bar) => total + bar.volume,0);
+  byId("message").hidden = true;
+  byId("main").hidden = false;
+  byId("total").textContent = number.format(sum);
+  const first = bars[0].from, end = last.through ?? last.ts ?? bars.at(-1).end;
+  byId("range").textContent = iso(first).slice(0,10) + " · " + time(first) + " – " + time(end) + " UTC";
+  byId("source").textContent = last.mode === "sample" ? "Simulated output" : "Claude Code + Codex";
+  draw();
+}
+function draw() {
+  if (!bars.length || !plot.clientWidth) return;
+  const w = plot.clientWidth, h = plot.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  const ctx = plot.getContext("2d");
+  if (plot.width !== Math.round(w*dpr) || plot.height !== Math.round(h*dpr)) {
+    plot.width = Math.round(w*dpr);
+    plot.height = Math.round(h*dpr);
+  }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  const cursor = selected === null ? bars.length-1 : Math.min(bars.length-1,selected);
+  const active = bars[cursor];
+  byId("clock").textContent = time(active.from) + " UTC";
+  for (const field of fields) byId(field).textContent = number.format(active[field]);
+  plot.setAttribute("aria-valuemax",bars.length);
+  plot.setAttribute("aria-valuenow",cursor+1);
+  plot.setAttribute("aria-valuetext",time(active.from)+" UTC, "+fields.map(f=>f+" "+number.format(active[f])).join(", "));
+  const top = 15, floor = Math.round(h*.67), bottom = h-33;
+  const max = Math.max(1,...bars.map(b=>b.high));
+  const unit = 10**Math.floor(Math.log10(max/4));
+  const interval = Math.max(1,Math.ceil(max/(unit*4))*unit);
+  const limit = interval*4;
+  const volumeMax = Math.max(1,...bars.map(b=>b.volume));
+  const rateY = n => floor - (floor-top)*n/limit;
+  axis = w - (max >= 1000 ? 56 : 39);
+  step = (axis-8) / Math.max(8,bars.length);
+  const x = i => 4+(i+.5)*step;
+  ctx.font = "12px -apple-system,system-ui,sans-serif";
+  ctx.fillStyle = "#a5b3b1";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "right";
+  for(let i=0;i<=4;i++){
+    const y = Math.round(rateY(i*interval));
+    ctx.fillText(compact.format(i*interval),w-1,y);
+    ctx.fillStyle = "#24302e";
+    ctx.fillRect(0,y,axis,1);
+    ctx.fillStyle = "#a5b3b1";
+  }
+  ctx.textAlign = "left";
+  ctx.fillText("Volume",0,floor+20);
+  const stride = Math.max(1,Math.ceil(79/step));
+  for(let i=0;i<bars.length;i+=stride) {
+    if (x(i)+56 < w) ctx.fillText(time(bars[i].from),Math.max(0,x(i)-20),h-13);
+  }
+  const body = Math.min(28,Math.max(1,step*.64));
+  for (const [i,b] of bars.entries()) {
+    const center = x(i);
+    ctx.fillStyle = b.open > b.close ? "#ff8d83" : b.open < b.close ? "#70ffbb" : "#a9c7c1";
+    ctx.fillRect(Math.round(center),rateY(b.high),1,Math.max(1,rateY(b.low)-rateY(b.high)));
+    ctx.fillRect(center-body/2,rateY(Math.max(b.open,b.close))-0.5,body,Math.max(1.5,Math.abs(rateY(b.open)-rateY(b.close))));
+    const volume = Math.max(0,bottom-floor-36)*b.volume/volumeMax;
+    ctx.globalAlpha = cursor === i ? .95 : .45;
+    ctx.fillRect(center-body/2,bottom-volume,body,volume);
+    ctx.globalAlpha = 1;
+  }
+  const cx = x(cursor), cy = rateY(active.close);
+  ctx.strokeStyle = "#829891";
+  ctx.setLineDash([3,4]);
+  ctx.beginPath();
+  ctx.moveTo(cx,top);ctx.lineTo(cx,bottom);
+  ctx.moveTo(0,cy);ctx.lineTo(axis,cy);ctx.stroke();
+  ctx.fillStyle = "#f2f5f5";
+  ctx.beginPath();ctx.arc(cx,cy,3,0,Math.PI*2);ctx.fill();
+}
+function choose(index) {
+  selected = index === null ? null : Math.max(0,Math.min(index,bars.length-1));
+  draw();
+}
+function point(event) {
+  choose(Math.floor((event.clientX-plot.getBoundingClientRect().left-4)/step));
+}
+plot.onpointerdown = point;
+plot.onpointermove = point;
+plot.onpointerleave = event => { if(event.pointerType === "mouse") choose(null); };
+plot.onkeydown = event => {
+  const i = selected ?? bars.length-1;
+  const target = {ArrowLeft:i-1,ArrowRight:i+1,ArrowUp:i+1,ArrowDown:i-1,Home:0,End:null,Escape:null};
+  if (!Object.hasOwn(target,event.key)) return;
+  event.preventDefault();
+  choose(target[event.key]);
+};
+const controls = document.querySelectorAll("[data-width]");
+for(const button of controls) button.onclick = () => {
+  width = Number(button.dataset.width);
+  for(const item of controls) item.setAttribute("aria-pressed",item === button);
+  selected = null;
+  render();
+};
+byId("download").onclick = () => {
+  if (last?.type !== "complete") return;
+  const rows = bars.map(b => [last.mode,iso(b.from),iso(b.end),...fields.map(f=>b[f])].join(","));
+  const header = "mode,from_utc,until_utc,open_tokens_per_s,high_tokens_per_s,low_tokens_per_s,close_tokens_per_s,output_tokens";
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([[header,...rows].join("\r\n")+"\r\n"],{type:"text/csv"}));
+  link.download = "turbotokens-"+last.mode+"-"+width/1000+"s.csv";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+function receive({row,history,closed = []}) {
+  if (row.type === "void") {
+    events.close();
+    clearChart("Cancelled","Recording cancelled. No result.");
+    return;
+  }
+  if (history) {
+    sourceBars.clear();
+    for (const item of history) sourceBars.set(item.start,item);
+  }
+  for (const item of closed) sourceBars.set(item.start,item);
+  if (row.type === "update") sourceBars.set(row.start,row);
+  last = row;
+  clearTimeout(expiry);
+  if (row.type === "complete") {
+    events.close();
+    const label = row.mode === "replay" ? "Verified replay" : "Verified recording";
+    showStatus(row.mode === "sample" ? "Synthetic sample" : label,row.mode === "sample" ? "" : "active");
+    byId("download").disabled = false;
+  } else if (row.mode === "local") {
+    const remaining = (row.ts ?? row.end) + 30_000 - Date.now();
+    const stale = () => {
+      events.close();
+      clearChart("Stale","Recording expired. Start a fresh feed.");
+    };
+    if (remaining <= 0) { stale(); return; }
+    expiry = setTimeout(stale,remaining);
+    showStatus("Live · Provisional","active");
+  } else showStatus("Checking recording");
+  if (!pendingDraw) pendingDraw = requestAnimationFrame(()=>{pendingDraw = null;render()});
+}
+new ResizeObserver(draw).observe(plot);
+const events = new EventSource("events");
+events.onmessage = event => receive(JSON.parse(event.data).report);
+events.onerror = () => clearChart("Disconnected","Waiting for the local feed");
+</script>
+</body>
+</html>

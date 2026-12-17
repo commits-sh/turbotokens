@@ -18,6 +18,24 @@ Expect **10,052** new output tokens and a local **yes**. Change one value or dro
 
 ## Chart the output rate
 
+Run the local viewer with Node.js 22+. Open the loopback URL it prints. Stop with Control-C.
+
+```sh
+node chart.mjs --demo
+```
+
+Switch between **15s**, **1m** and **5m**. Point at a candle, tap or use the arrow keys to inspect its rate and volume. **End** follows the latest reading. **CSV** exports the selected interval after the recording closes. The unsigned sample contains 133,475 simulated output tokens.
+
+| Source | Command |
+| --- | --- |
+| Signed example above | `node chart.mjs demo.ndjson "$key"` |
+| Completed recording | `node chart.mjs FILE EXPECTED_PUBLIC_KEY` |
+| Live Mac | `node chart.mjs --follow FILE EXPECTED_PUBLIC_KEY` |
+
+The browser receives only the calculated bars and recording status. The private URL works on this machine. Anyone with that URL on the same machine can see your chart while the viewer runs. **Verified replay** means the pinned key signed a complete recording. It can include synthetic activity.
+
+### Use the data in your app
+
 ```sh
 node candles.mjs demo.ndjson "$key" > candles.ndjson
 ```
