@@ -253,10 +253,47 @@ fn emit_tick(
 /// metadata pass over the contents of unchanged logs.
 #[derive(Default)]
 struct LiveScan<'a> {
+    live: bool,
     groups: &'a [CodexUsageFileGroup],
     single_thread: bool,
     replay: OnceCell<CodexReplayPlan>,
     replay_headers: RefCell<HeaderCache>,
+}
+
+type ParsedEvent = (CodexTokenUsageEvent, Option<Position>, bool);
+
+// A notification can split a replay burst after its first row. Keep only that
+// row until the next usage, session boundary or quiet scan. Resolve the parent
+// at that point too, in case it arrived after the child's header.
+struct ForkStart {
+    header: CodexSessionMetadata,
+    first: Option<(std::time::Instant, ParsedEvent)>,
+}
+
+impl ForkStart {
+    const PAUSE: Duration =
+        Duration::from_millis(super::parser::CODEX_REWRITTEN_BURST_PAUSE_MS as u64);
+
+    fn expired(&self) -> bool {
+        self.first
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= Self::PAUSE)
+    }
+
+    fn resolve(
+        self,
+        scan: &LiveScan<'_>,
+        path: &Path,
+        fork: &mut CodexReplayState<'static>,
+        parsed: &mut Vec<ParsedEvent>,
+    ) {
+        *fork = scan.fork(&self.header);
+        if let Some((_, row)) = self.first
+            && !fork.skip(path, &row.0)
+        {
+            parsed.push(row);
+        }
+    }
 }
 
 impl LiveScan<'_> {
@@ -283,6 +320,7 @@ struct CodexFileState {
     headers: HeaderTracker,
     origin: Option<Origin>,
     fork: CodexReplayState<'static>,
+    fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
     previous_totals: Option<CodexRawUsage>,
     current_model: Option<String>,
@@ -426,6 +464,7 @@ impl CodexLiveState {
     ) {
         let groups = collect_deduped_codex_usage_files(sources);
         let scan = LiveScan {
+            live: self.live,
             groups: &groups,
             single_thread,
             replay: OnceCell::new(),
@@ -474,14 +513,21 @@ impl CodexLiveState {
     ) {
         let size = metadata.len();
         let identity = FileIdentity::from_metadata(metadata);
-        let position = self.cursors.get(path).map(|file| file.cursor.position());
-        let replaced = self.cursors.get(path).is_some_and(|file| {
+        let cursor = self.cursors.get(path);
+        let position = cursor.map(|file| file.cursor.position());
+        let replaced = cursor.is_some_and(|file| {
             file.identity
                 .as_ref()
                 .is_some_and(|previous| previous != &identity)
         });
         let rewind = replaced || position.is_some_and(|p| p > size);
         if !rewind && position == Some(size) {
+            // The normal interval scan also releases a genuine singleton
+            // when the writer goes quiet. No timer or extra file poll.
+            if cursor.is_some_and(|file| file.fork_start.as_deref().is_some_and(ForkStart::expired))
+            {
+                self.feed_scan_bytes(scan, dir, path, &[], events);
+            }
             return;
         }
         let Ok(mut handle) = fs::File::open(path) else {
@@ -758,7 +804,7 @@ fn feed_file(
     path: &Path,
     scan: &LiveScan<'_>,
     bytes: &[u8],
-    parsed: &mut Vec<(CodexTokenUsageEvent, Option<Position>, bool)>,
+    parsed: &mut Vec<ParsedEvent>,
 ) {
     let CodexFileState {
         cursor,
@@ -767,6 +813,7 @@ fn feed_file(
         headers,
         origin,
         fork,
+        fork_start,
         previous_totals,
         current_model,
         current_model_is_fallback,
@@ -779,6 +826,14 @@ fn feed_file(
         ..
     } = file;
     cursor.feed(bytes, |line| {
+        if fork_start
+            .as_ref()
+            .is_some_and(|start| start.first.is_some())
+            && super::parser::has_logged_usage(line)
+            && let Some(start) = fork_start.take()
+        {
+            start.resolve(scan, path, fork, parsed);
+        }
         if let Some(header) = headers.header(line)
             && let Some(id) = header.session_id.as_deref()
         {
@@ -790,11 +845,21 @@ fn feed_file(
                 seen_counters.clear();
                 seen_headless.clear();
                 replay_headless.clear();
-                *fork = if header.parent_id.is_some() && header.parent_id != header.session_id {
-                    scan.fork(&header)
-                } else {
-                    CodexReplayState::default()
-                };
+                if let Some(start) = fork_start.take()
+                    && start.first.is_some()
+                {
+                    start.resolve(scan, path, fork, parsed);
+                }
+                *fork = CodexReplayState::default();
+                if header.parent_id.is_some() && header.parent_id != header.session_id {
+                    *origin = header.origin;
+                    *logical_session_id = header.session_id.clone();
+                    *fork_start = Some(Box::new(ForkStart {
+                        header,
+                        first: None,
+                    }));
+                    return;
+                }
             }
             *origin = header.origin;
             *logical_session_id = header.session_id;
@@ -829,15 +894,17 @@ fn feed_file(
                         current_model_is_fallback,
                         current_service_tier,
                         &mut |event, position| {
-                            if !fork.skip(path, &event) {
-                                parsed.push((
-                                    event,
-                                    Some(Position {
-                                        counter: position,
-                                        origin: *origin,
-                                    }),
-                                    true,
-                                ));
+                            let position = Some(Position {
+                                counter: position,
+                                origin: *origin,
+                            });
+                            if let Some(start) = fork_start
+                                && start.first.is_none()
+                            {
+                                start.first =
+                                    Some((std::time::Instant::now(), (event, position, true)));
+                            } else if !fork.skip(path, &event) {
+                                parsed.push((event, position, true));
                             }
                             Ok(())
                         },
@@ -865,6 +932,9 @@ fn feed_file(
                         }
                     }
                     *seen += 1;
+                    if let Some(start) = fork_start.take() {
+                        start.resolve(scan, path, fork, parsed);
+                    }
                     if !fork.skip(path, &event) {
                         parsed.push((event, None, timed));
                     }
@@ -893,6 +963,22 @@ fn feed_file(
             None => {}
         }
     });
+    // Startup can land in the middle of a burst too. Older settled files
+    // still contribute their singleton to the very first snapshot.
+    if let Some(start) = fork_start.as_deref()
+        && start.first.is_some()
+        && (start.expired()
+            || (!scan.live
+                && path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|mtime| mtime.elapsed().ok())
+                    .is_some_and(|age| age >= ForkStart::PAUSE)))
+        && let Some(start) = fork_start.take()
+    {
+        start.resolve(scan, path, fork, parsed);
+    }
 }
 
 fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
@@ -909,6 +995,7 @@ fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
         headers: HeaderTracker::default(),
         origin: None,
         fork: CodexReplayState::default(),
+        fork_start: None,
         project: Arc::from(project),
         previous_totals: None,
         current_model: None,
@@ -1366,6 +1453,97 @@ mod tests {
         // matches the child's next turn.
         let continued = format!("{short}{}", two.replace("18:00:00", "18:00:10"));
         check_fork_totals([&short, &continued, &own], 50);
+    }
+
+    fn unanchored_child() -> String {
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":"b","forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}})
+        )
+    }
+
+    #[test]
+    fn split_fork_burst_matches_batch_before_and_after_delayed_parent() {
+        use std::io::Write as _;
+        let first = cumulative(1000, 100, 200, false);
+        let second = cumulative(3000, 300, 600, false).replace(".000Z", ".010Z");
+        let own = cumulative(7000, 700, 1400, false).replace("18:00:00", "18:00:06");
+        let parent = format!(
+            "{}{}{}",
+            session_meta("a", "2026-07-27T17:58:00Z"),
+            first.replace("18:00:00", "17:59:00"),
+            second.replace("18:00:00", "17:59:10")
+        );
+        for during_startup in [true, false] {
+            let fixture = fs_fixture!({"sessions/b.jsonl": unanchored_child()});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("b.jsonl"))
+                .unwrap();
+            if !during_startup {
+                state.scan_sources(&sources, false, &mut events);
+                state.live = true;
+            }
+            for piece in [&first[..], "{}\n", &second[..10], &second[10..]] {
+                file.write_all(piece.as_bytes()).unwrap();
+                state.scan_sources(&sources, false, &mut events);
+                state.live = true;
+                assert!(events.is_empty());
+                assert_eq!(state.book.today_totals.output_tokens, 0);
+            }
+            write!(file, "{own}").unwrap();
+            let child = format!("{}{first}{second}{own}", unanchored_child());
+            for (ancestor, expected) in [("", 800), (parent.as_str(), 1400)] {
+                fs::write(dir.join("a.jsonl"), ancestor).unwrap();
+                state.scan_sources(&sources, false, &mut events);
+                assert_eq!(state.book.today_totals.output_tokens, expected);
+                check_fork_totals([ancestor, &child, ""], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fork_without_a_burst_releases_first_usage_on_quiet_scan_or_next_event() {
+        use std::io::Write as _;
+        let first = cumulative(120, 20, 10, false);
+        let second = cumulative(360, 60, 30, false).replace("18:00:00", "18:00:05");
+        for quiet in [true, false] {
+            let fixture = fs_fixture!({"sessions/b.jsonl": unanchored_child()});
+            let dir = fixture.path("sessions");
+            let path = dir.join("b.jsonl");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, true, &mut events);
+            state.live = true;
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            write!(file, "{first}").unwrap();
+            state.scan_sources(&sources, true, &mut events);
+            assert!(events.is_empty());
+            if quiet {
+                let start = state
+                    .cursors
+                    .get_mut(&path)
+                    .unwrap()
+                    .fork_start
+                    .as_mut()
+                    .unwrap();
+                start.first.as_mut().unwrap().0 -= ForkStart::PAUSE;
+                state.scan_sources(&sources, true, &mut events);
+                assert_eq!(state.book.today_totals.output_tokens, 10);
+            }
+            write!(file, "{second}").unwrap();
+            state.scan_sources(&sources, true, &mut events);
+            assert_eq!(state.book.today_totals.output_tokens, 30);
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].usage.output_tokens, 10);
+            assert_eq!(events[1].usage.output_tokens, 20);
+        }
     }
 
     #[test]

@@ -158,7 +158,7 @@ impl<'a> CodexReplayState<'a> {
 ///
 /// Bucketing by the recorded second instead would split any burst written across
 /// a second tick, leaving the remainder counted as the child's own usage.
-const CODEX_REWRITTEN_BURST_PAUSE_MS: i64 = 1_000;
+pub(super) const CODEX_REWRITTEN_BURST_PAUSE_MS: i64 = 1_000;
 
 /// Start of the replayed usage burst in the selected child session, if any.
 ///
