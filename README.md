@@ -49,9 +49,26 @@ Start one process and read one JSON object per line. The first line gives you to
 turbotokens stream --agent codex --totals --offline --timezone UTC --no-cost
 ```
 
-**Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Verify a signed Mac stream](examples/signed-feed/README.md)
+**Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Chart a signed Mac stream](examples/signed-feed/README.md#chart-the-output-rate)
 
 **How live is it?** Turbo Tokens reads usage as agents write to disk. In a [50-update replay](#benchmarks), the median delay from a synthetic Claude log write to a CLI event was **57 ms**. Agents can buffer usage before writing it. A single update can include many tokens.
+
+### See each burst of output
+
+Run this from a checkout with Node.js 22+. Open the local URL and point at a candle to see the range in tokens per second. The volume below counts each new token once.
+
+```sh
+node examples/signed-feed/chart.mjs --demo
+```
+
+<a href="examples/signed-feed/README.md#chart-the-output-rate">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/output-candles-mobile.png">
+    <img src="assets/output-candles.png" width="100%" alt="One synthetic hour with 133,475 output tokens. Output rate candles appear above the matching token volumes.">
+  </picture>
+</a>
+
+[Follow a signed Claude Code and Codex recording](examples/signed-feed/README.md#follow-your-mac) · [Read the candle fields](examples/signed-feed/README.md#use-the-data-in-your-app) · [Measure local latency](examples/signed-feed/README.md#measure-local-latency)
 
 ## Explore your usage
 

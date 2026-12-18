@@ -1,11 +1,11 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
+import { followFile } from "./follow.mjs";
 import { pathToFileURL } from "node:url";
 
 const hex = (s, n) => typeof s === "string" && s.length === n * 2 && /^[0-9a-f]+$/.test(s);
 const count = n => Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0);
-const windowMs = 3_600_000;
+export const windowMs = 3_600_000;
 const maxGap = 30_000;
 
 export function message({ pubkey, seq, ts, output, prev, state }) {
@@ -51,6 +51,7 @@ export class OutputRound {
     if (receivedAt !== undefined && (!count(receivedAt) || receivedAt - next.ts > maxGap || next.ts - receivedAt > 5_000))
       throw Error("Stale or future observation.");
     this.#start ??= next.ts;
+    if (!count(this.#start + windowMs)) throw Error("Invalid recording window.");
     if (next.state !== "cancel" && (next.state === "close") !== (next.ts - this.#start >= windowMs))
       throw Error("Wrong close time.");
     this.#last = next;
@@ -64,38 +65,66 @@ export class OutputRound {
   }
 }
 
-async function main([file, key, ...extra]) {
-  if (!file || !hex(key, 32) || extra.length) throw Error("Usage: node verify.mjs FILE_OR_- PINNED_KEY_HEX");
-  const live = file === "-";
-  const input = live ? process.stdin : createReadStream(file);
+// Mac writes newline-terminated UTF-8 JSON. No partial line can be a live
+// observation. The seven fields fit comfortably in 4 KiB even at maximum count.
+async function* lines(input, live) {
+  let pending = "";
+  for await (const chunk of input) {
+    const pieces = chunk.toString("utf8").split("\n");
+    pieces[0] = pending + pieces[0];
+    pending = pieces.pop();
+    if (pending.length > 4096 || pieces.some(line => line.length > 4096)) throw Error("Oversized frame.");
+    yield* pieces;
+  }
+  if (pending && !live) yield pending;
+}
+
+export async function* observations(file, key, { follow = false } = {}) {
+  if (!file || !hex(key, 32)) throw Error("Expected a file or - and a pinned public key.");
+  if (follow && file === "-") throw Error("Follow requires a recording file.");
+  const live = follow || file === "-";
+  const controller = new AbortController();
+  const input = follow ? followFile(file, controller.signal) : live ? process.stdin : createReadStream(file);
   const round = new OutputRound(key);
   let terminal, deadline;
-  const lines = createInterface({ input, crlfDelay: Infinity });
   function armDeadline(delay) {
     clearTimeout(deadline);
-    deadline = setTimeout(() => input.destroy(Error("Feed stopped responding.")), delay);
+    deadline = setTimeout(() => {
+      const error = Error("Feed stopped responding.");
+      if (follow) controller.abort(error);
+      else input.destroy(error);
+    }, delay);
   }
   if (live) armDeadline(maxGap);
   try {
-    for await (const line of lines) {
-      const update = round.accept(JSON.parse(line), live ? Date.now() : undefined);
-      const record = JSON.stringify({ mode: live ? "local" : "replay", ...update });
+    for await (const line of lines(input, live)) {
+      let frame;
+      try { frame = JSON.parse(line); }
+      catch { throw Error("Invalid frame JSON."); }
+      const update = round.accept(frame, live ? Date.now() : undefined);
+      const record = { mode: live ? "local" : "replay", ...update };
       if (update.status !== "pending") {
         // In a file, trailing data makes a premature outcome invalid.
         terminal = record;
         if (live) break;
       } else {
-        console.log(record);
         if (live) armDeadline(Math.min(maxGap, update.ts + maxGap - Date.now()));
+        yield record;
       }
     }
     if (!terminal) throw Error("Incomplete round. No outcome.");
-    console.log(terminal);
+    yield terminal;
   } finally {
     clearTimeout(deadline);
-    lines.close();
-    if (live) input.pause();
+    if (file === "-") input.pause();
   }
+}
+
+async function main(args) {
+  const follow = args[0] === "--follow";
+  const [file, key, ...extra] = follow ? args.slice(1) : args;
+  if (!file || !hex(key, 32) || extra.length) throw Error("Usage: node verify.mjs [--follow] FILE_OR_- PINNED_KEY_HEX");
+  for await (const update of observations(file, key, { follow })) console.log(JSON.stringify(update));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

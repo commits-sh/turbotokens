@@ -7,7 +7,8 @@
 | [devices.mjs](devices.mjs) | One private HTML report across machines | Node.js 22+, local or trusted SSH readers |
 | [monitor.html](monitor.html) | A two-device sample with model costs and five minutes of activity | Browser only |
 | [live.mjs](live.mjs) | UTC totals and recent usage rates in a terminal, browser or JSON feed | Node.js 22+, [v1.3.0 or later](../README.md#install) on each machine |
-| [Signed feed](signed-feed/README.md) | Check a Mac stream one update at a time and test a Solana signature locally | Node.js 22+ |
+| [Candle chart](signed-feed/README.md#chart-the-output-rate) | Explore a local output stream and export 15-second, 1-minute or 5-minute bars | Node.js 22+ |
+| [Signed feed](signed-feed/README.md) | Verify a Mac stream, build 15-second rate candles and test a Solana signature locally | Node.js 22+ |
 | [Example tests](live.test.mjs) | Isolated histories, stream assertions and a simulated SSH host | Node.js 22+ and Turbo Tokens v1.3.0 or later |
 
 ## Open the chart

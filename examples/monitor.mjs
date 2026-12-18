@@ -10,8 +10,13 @@ export async function startMonitor({retry} = {}) {
   // waits for its own feed, including when running with --no-cost.
   const page = readFileSync(new URL("./monitor.html",import.meta.url),"utf8")
     .replace(/(<script type="application\/json" id="sample-data">)[\s\S]*?<\/script>/,"$1</script>");
+  return startLocalPage(page, {retry});
+}
+
+export async function startLocalPage(page, {retry} = {}) {
   const path = "/" + randomBytes(24).toString("hex") + "/";
   const viewers = new Set();
+  const encode = (report, at) => "data: " + JSON.stringify({at,report}) + "\n\n";
   let address, latest;
   const server = createServer((req,res) => {
     res.setHeader("Cache-Control","no-store");
@@ -43,7 +48,13 @@ export async function startMonitor({retry} = {}) {
     res.flushHeaders();
     viewers.add(res);
     res.on("close",()=>viewers.delete(res));
-    if (latest) res.write(latest);
+    if (latest) res.write(latest());
+    res.on("drain", () => {
+      if (res.needsSnapshot) {
+        res.needsSnapshot = false;
+        res.write(latest());
+      }
+    });
   });
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -51,11 +62,15 @@ export async function startMonitor({retry} = {}) {
 
   return {
     url:"http://" + address + path,
-    publish(report,at) {
-      latest = "data: " + JSON.stringify({at,report}) + "\n\n";
+    publish(report, at, snapshot) {
+      const update = encode(report, at);
+      // A reconnect or a slow tab gets one replacement snapshot. Healthy tabs
+      // receive only the changed candle, even near the end of an hour.
+      latest = snapshot ? () => encode(snapshot(), at) : () => update;
       for (const tab of viewers) {
         // A slow tab must not delay the collectors or queue an unbounded history.
-        if (!tab.writableNeedDrain) tab.write(latest);
+        if (tab.writableNeedDrain) tab.needsSnapshot = true;
+        else tab.write(update);
       }
     },
     close() {
