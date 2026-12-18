@@ -234,6 +234,7 @@ fn parse_command(
                 shared,
                 totals: false,
                 insights: false,
+                on_write: false,
                 interval_ms: 100,
                 alert_cost: None,
                 alert_tokens: None,
@@ -249,6 +250,7 @@ fn parse_command(
                     continue;
                 }
                 match parser.next_flag()?.as_str() {
+                    "--on-write" => args.on_write = true,
                     "--insights" => {
                         args.insights = true;
                         args.totals = true;
@@ -303,6 +305,12 @@ fn parse_command(
                     }
                     flag => return Err(format!("Unknown live option '{flag}'")),
                 }
+            }
+            if args.on_write && !matches!(args.agent, LiveAgent::Claude | LiveAgent::Codex) {
+                return Err("--on-write supports claude and codex.".into());
+            }
+            if args.on_write && !cfg!(target_os = "macos") {
+                return Err("--on-write requires macOS. Omit the flag for interval checks.".into());
             }
             if args.interval_ms == 0 {
                 return Err(

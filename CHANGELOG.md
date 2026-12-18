@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 · 2026-12-18
+
+- On macOS, add `--on-write` to `stream` or `live` to wake the reader when Claude Code or Codex writes to an active log. The normal interval still covers discovery and missed notifications.
+- Count concurrent Codex sessions separately when their token counts and timestamps match. Reports and streams recognize copied sessions and shared history in forks.
+- [Chart a signed Mac recording](examples/signed-feed/README.md#chart-the-output-rate) with 15-second, one-minute or five-minute candles. Export the bars as CSV or stream them as JSON. The chart measures observed output tokens per second.
+
 ## 1.4.2 · 2026-12-15
 
 - Count separate Codex updates even when their timestamps and token increases match. Turbo Tokens checks how far the session counter advanced and still skips repeated snapshots and matching copies. The live stream and reports use the same rule.

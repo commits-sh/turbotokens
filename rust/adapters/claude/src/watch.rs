@@ -128,6 +128,7 @@ struct KnownUsage {
 /// tails, append-only reads, and the message/request dedup map. Both the live
 /// tail and the resident daemon index build on top of this machinery.
 pub(crate) struct WatchIndex {
+    pub(crate) wake: turbotokens_adapter_common::live::WriteWake,
     tz: Option<JiffTimeZone>,
     mode: CostMode,
     pricing: Option<PricingMap>,
@@ -164,6 +165,7 @@ impl WatchIndex {
             mode: shared.mode,
             pricing,
             single_thread: shared.single_thread,
+            wake: Default::default(),
             cursors: FxHashMap::default(),
             known_paths: FxHashSet::default(),
             pending_seeds: FxHashSet::default(),
@@ -294,6 +296,10 @@ impl WatchIndex {
         sink: &mut impl FnMut(WatchOutcome),
     ) {
         let FileSnapshot { cursor, raw } = snapshot;
+        #[cfg(target_os = "macos")]
+        if let Some(stamp) = &cursor.stamp {
+            self.wake.consider(path, stamp.modified, stamp.identity);
+        }
         let recovered_seed = self.pending_seeds.remove(path);
         let project = Arc::clone(&cursor.project);
         let session_id = Arc::clone(&cursor.session_id);

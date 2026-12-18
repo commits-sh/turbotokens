@@ -204,6 +204,19 @@ In v1.3.0 live mode follows **Claude Code** (default), **Codex**, **Grok Build**
 
 Press Ctrl-C to stop.
 
+### Wake on writes on macOS
+
+On macOS with Turbo Tokens 1.5.0 or later, try either command.
+
+```sh
+turbotokens stream --agent claude --on-write --totals --no-cost --offline
+turbotokens live --agent codex --on-write --offline
+```
+
+While the command is running, writes to up to 16 recently active logs can wake the reader early. The usual scan handles new files, replacements and systems with too few available file descriptors. `--interval` still defaults to 100 ms. Stop with Control-C.
+
+Heavy activity can use more CPU. The reader groups bursts according to how long the previous scan took. Agents can buffer a whole response before reporting usage. For a rate chart, timestamp each received update and plot the increase in `outputTokens`. Track each device, source and date separately.
+
 ### Track current totals
 
 For a counter or chart, use `--totals` with Turbo Tokens v1.3.0 or later.

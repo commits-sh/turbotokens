@@ -29,6 +29,7 @@ OPTIONS:
   --totals                             Stream today's totals and tokens/min as NDJSON, without history or session identifiers
   --insights                           Include model names, cache shares and 60s/300s activity windows (implies --totals)
   --no-cost                            Omit the cost field from --totals
+  --on-write                           Wake on recent Claude Code or Codex log writes (macOS). Keep --interval for discovery
   --interval <interval>                Poll interval in milliseconds (default: 100)
   --agent <agent>                      Agent to watch (choices: claude | codex | grok | antigravity | grokbot | openrouter | muse | hermes | t3code | gemini) (default: claude)
   --alert-cost <alert-cost>            Alert when today's cost exceeds this many USD
