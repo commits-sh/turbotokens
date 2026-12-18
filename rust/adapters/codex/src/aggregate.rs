@@ -13,11 +13,10 @@ use rustc_hash::FxHasher;
 use crate::{
     CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
-    format_date_tz, merge_codex_service_tiers, parse_ts_timestamp, parse_tz, wants_json,
-    week_start,
+    format_date_tz, parse_ts_timestamp, parse_tz, wants_json, week_start,
 };
 
-use super::{parser, paths, replay::CodexReplayPlan};
+use super::{parser, paths, positions::Position, replay::CodexReplayPlan};
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub(super) struct CodexEventKey {
@@ -197,7 +196,7 @@ fn aggregate_file(
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
-        run.replay_plan.replay_prefix(file),
+        run.replay_plan,
         |event, position| {
             add_event_to_groups(
                 &event, position, run.kind, timezone, run.shared, seen, groups,
@@ -234,7 +233,7 @@ fn aggregate_file_local(
     parser::visit_codex_session_file(
         run.sessions_dir,
         file,
-        run.replay_plan.replay_prefix(file),
+        run.replay_plan,
         |event, position| {
             add_event_to_groups_local(
                 &event,
@@ -250,7 +249,7 @@ fn aggregate_file_local(
 
 fn add_event_to_groups(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -279,7 +278,7 @@ fn add_event_to_groups(
 
 fn add_event_to_groups_local(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     kind: AgentReportKind,
     timezone: Option<&JiffTimeZone>,
     shared: &SharedArgs,
@@ -515,7 +514,7 @@ fn create_dedupe_shards() -> Vec<Mutex<CodexDedupeMap>> {
 
 fn insert_event_key(
     event: &CodexTokenUsageEvent,
-    position: u64,
+    position: Position,
     timestamp: crate::TimestampMs,
     model: &str,
     kind: AgentReportKind,
@@ -536,20 +535,23 @@ fn insert_event_key(
 
 fn insert_dedupe_record(
     seen: &mut CodexDedupeMap,
-    key: (CodexEventKey, u64),
+    key: (CodexEventKey, Position),
     event: &CodexTokenUsageEvent,
     model: &str,
     kind: AgentReportKind,
 ) -> bool {
-    let (record, added) = seen.record(key.0, key.1, || CodexDedupeRecord {
-        service_tier: event.service_tier,
-        model: CompactString::new(model),
-        session_id: (kind == AgentReportKind::Session)
-            .then(|| CompactString::new(&event.session_id)),
-    });
-    if !added {
-        record.service_tier = merge_codex_service_tiers(record.service_tier, event.service_tier);
-    }
+    let (_, added, _) = seen.record(
+        key.0,
+        key.1,
+        event.service_tier,
+        || CodexDedupeRecord {
+            service_tier: event.service_tier,
+            model: CompactString::new(model),
+            session_id: (kind == AgentReportKind::Session)
+                .then(|| CompactString::new(&event.session_id)),
+        },
+        |record, tier| record.service_tier = tier,
+    );
     added
 }
 

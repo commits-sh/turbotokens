@@ -6,8 +6,10 @@ use std::{
 use compact_str::CompactString;
 
 use crate::{
-    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size, cli::SharedArgs,
-    merge_codex_service_tiers, positions::Positions, progress,
+    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size,
+    cli::SharedArgs,
+    positions::{Position, Positions},
+    progress,
 };
 
 use super::{
@@ -78,7 +80,7 @@ fn load_codex_events_from_sources(
 }
 
 // The position is private deduplication metadata, outside the public event.
-type PositionedEvent = (CodexTokenUsageEvent, u64);
+type PositionedEvent = (CodexTokenUsageEvent, Position);
 
 fn read_codex_session_files_parallel(
     sessions_dir: &Path,
@@ -135,22 +137,17 @@ fn read_codex_session_file(
     replay_plan: &CodexReplayPlan,
 ) -> Vec<PositionedEvent> {
     let mut events = Vec::new();
-    let _ = visit_codex_session_file(
-        sessions_dir,
-        path,
-        replay_plan.replay_prefix(path),
-        |event, position| {
-            events.push((event, position));
-            Ok(())
-        },
-    );
+    let _ = visit_codex_session_file(sessions_dir, path, replay_plan, |event, position| {
+        events.push((event, position));
+        Ok(())
+    });
     events
 }
 
 fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent> {
     let mut indexes = Positions::<_, usize>::default();
     let mut deduped = Vec::<CodexTokenUsageEvent>::with_capacity(events.len());
-    for (event, position) in events {
+    for (mut event, position) in events {
         let key = (
             CompactString::new(&event.timestamp),
             event.model.as_deref().map(CompactString::new),
@@ -160,12 +157,20 @@ fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent
             event.reasoning_output_tokens,
             event.total_tokens,
         );
-        let (index, added) = indexes.record(key, position, || deduped.len());
-        if !added {
-            let retained = &mut deduped[*index];
-            retained.service_tier =
-                merge_codex_service_tiers(retained.service_tier, event.service_tier);
-        } else {
+        let next = deduped.len();
+        let (_, added, tier) = indexes.record(
+            key,
+            position,
+            event.service_tier,
+            || next,
+            |index, tier| {
+                if let Some(previous) = deduped.get_mut(*index) {
+                    previous.service_tier = tier;
+                }
+            },
+        );
+        if added {
+            event.service_tier = tier;
             deduped.push(event);
         }
     }
@@ -395,11 +400,20 @@ mod tests {
         assert_eq!(events[1].service_tier, None);
     }
 
+    fn dedupe_unpositioned(events: Vec<CodexTokenUsageEvent>) -> Vec<CodexTokenUsageEvent> {
+        dedupe_codex_events(
+            events
+                .into_iter()
+                .map(|e| (e, Position::default()))
+                .collect(),
+        )
+    }
+
     #[test]
     fn dedupes_matching_codex_usage_events_from_distinct_sessions() {
         let events = vec![codex_event("session-a"), codex_event("session-b")];
 
-        let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
+        let events = dedupe_unpositioned(events);
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].session_id, "session-a");
@@ -415,7 +429,7 @@ mod tests {
             vec![unclassified.clone(), fast.clone()],
             vec![fast.clone(), unclassified.clone()],
         ] {
-            let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
+            let events = dedupe_unpositioned(events);
 
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].service_tier, Some(crate::CodexServiceTier::Fast));
@@ -433,7 +447,7 @@ mod tests {
             vec![standard.clone(), fast.clone()],
             vec![fast.clone(), standard.clone()],
         ] {
-            let events = dedupe_codex_events(events.into_iter().map(|e| (e, 0)).collect());
+            let events = dedupe_unpositioned(events);
 
             assert_eq!(events.len(), 1);
             assert_eq!(

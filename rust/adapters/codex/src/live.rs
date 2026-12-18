@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -32,12 +32,13 @@ use super::parser::{
 use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
 };
-use super::replay::{CodexReplayPlan, parent_session_id};
+use super::positions::{Origin, Position};
+use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderCache, HeaderTracker};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
     CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
     aggregate::{CodexEventKey, add_model_usage, codex_event_key},
-    calculate_codex_model_cost, merge_codex_service_tiers, resolve_codex_speed,
+    calculate_codex_model_cost, resolve_codex_speed,
 };
 
 const WEBHOOK_TIMEOUT_SECONDS: u64 = 5;
@@ -252,13 +253,51 @@ fn emit_tick(
 /// metadata pass over the contents of unchanged logs.
 #[derive(Default)]
 struct LiveScan<'a> {
+    live: bool,
     groups: &'a [CodexUsageFileGroup],
     single_thread: bool,
     replay: OnceCell<CodexReplayPlan>,
+    replay_headers: RefCell<HeaderCache>,
+}
+
+type ParsedEvent = (CodexTokenUsageEvent, Option<Position>, bool);
+
+// A notification can split a replay burst after its first row. Keep only that
+// row until the next usage, session boundary or quiet scan. Resolve the parent
+// at that point too, in case it arrived after the child's header.
+struct ForkStart {
+    header: CodexSessionMetadata,
+    first: Option<(std::time::Instant, ParsedEvent)>,
+}
+
+impl ForkStart {
+    const PAUSE: Duration =
+        Duration::from_millis(super::parser::CODEX_REWRITTEN_BURST_PAUSE_MS as u64);
+
+    fn expired(&self) -> bool {
+        self.first
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= Self::PAUSE)
+    }
+
+    fn resolve(
+        self,
+        scan: &LiveScan<'_>,
+        path: &Path,
+        fork: &mut CodexReplayState<'static>,
+        parsed: &mut Vec<ParsedEvent>,
+    ) {
+        *fork = scan.fork(&self.header);
+        if let Some((_, row)) = self.first
+            && !fork.skip(path, &row.0)
+        {
+            parsed.push(row);
+        }
+    }
 }
 
 impl LiveScan<'_> {
-    fn fork(&self, path: &Path) -> CodexReplayState<'static> {
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
         let plan = self.replay.get_or_init(|| {
             CodexReplayPlan::new(
                 self.groups
@@ -266,11 +305,9 @@ impl LiveScan<'_> {
                     .map(|group| (group.dir.as_path(), group.files.as_slice())),
                 self.single_thread,
             )
+            .with_cache(&mut self.replay_headers.borrow_mut())
         });
-        CodexReplayState::new(
-            plan.replay_prefix(path)
-                .map(|slice| Cow::Owned(slice.to_vec())),
-        )
+        CodexReplayState::for_session(plan, header, |prefix| Cow::Owned(prefix.to_vec()))
     }
 }
 
@@ -280,7 +317,10 @@ struct CodexFileState {
     cursor: ByteCursor,
     session_id: String,
     logical_session_id: Option<String>,
+    headers: HeaderTracker,
+    origin: Option<Origin>,
     fork: CodexReplayState<'static>,
+    fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
     previous_totals: Option<CodexRawUsage>,
     current_model: Option<String>,
@@ -361,10 +401,8 @@ impl CounterCheckpoint {
 }
 
 struct LiveContribution {
-    cumulative: bool,
-    file_id: usize,
+    headless_file: Option<usize>,
     index: usize,
-    tier: Option<CodexServiceTier>,
 }
 
 struct CodexLiveState {
@@ -374,6 +412,7 @@ struct CodexLiveState {
     speed: CodexSpeedPolicy,
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
+    replay_headers: HeaderCache,
     /// Every accepted event, kept so the "today" bucket can be rebuilt at
     /// midnight in the configured timezone.
     accepted: Vec<LiveEvent>,
@@ -401,6 +440,7 @@ impl CodexLiveState {
         };
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
+            replay_headers: HeaderCache::default(),
             tz,
             totals_only: false,
             sources_by_event: crate::positions::Positions::default(),
@@ -424,9 +464,11 @@ impl CodexLiveState {
     ) {
         let groups = collect_deduped_codex_usage_files(sources);
         let scan = LiveScan {
+            live: self.live,
             groups: &groups,
             single_thread,
             replay: OnceCell::new(),
+            replay_headers: RefCell::new(std::mem::take(&mut self.replay_headers)),
         };
         for group in &groups {
             for path in &group.files {
@@ -435,6 +477,7 @@ impl CodexLiveState {
                 }
             }
         }
+        self.replay_headers = scan.replay_headers.into_inner();
     }
 
     fn feed_scan_bytes(
@@ -470,14 +513,21 @@ impl CodexLiveState {
     ) {
         let size = metadata.len();
         let identity = FileIdentity::from_metadata(metadata);
-        let position = self.cursors.get(path).map(|file| file.cursor.position());
-        let replaced = self.cursors.get(path).is_some_and(|file| {
+        let cursor = self.cursors.get(path);
+        let position = cursor.map(|file| file.cursor.position());
+        let replaced = cursor.is_some_and(|file| {
             file.identity
                 .as_ref()
                 .is_some_and(|previous| previous != &identity)
         });
         let rewind = replaced || position.is_some_and(|p| p > size);
         if !rewind && position == Some(size) {
+            // The normal interval scan also releases a genuine singleton
+            // when the writer goes quiet. No timer or extra file poll.
+            if cursor.is_some_and(|file| file.fork_start.as_deref().is_some_and(ForkStart::expired))
+            {
+                self.feed_scan_bytes(scan, dir, path, &[], events);
+            }
             return;
         }
         let Ok(mut handle) = fs::File::open(path) else {
@@ -501,6 +551,7 @@ impl CodexLiveState {
         }
         if rewind && let Some(file) = self.cursors.get_mut(path) {
             file.cursor = ByteCursor::default();
+            file.headers = HeaderTracker::default();
             file.identity = Some(identity);
             file.replaying = true;
             file.replay_headless.clear();
@@ -536,7 +587,7 @@ impl CodexLiveState {
     fn accept_event(
         &mut self,
         mut event: CodexTokenUsageEvent,
-        position: u64,
+        position: Option<Position>,
         timed: bool,
         project: &Arc<str>,
         file_id: usize,
@@ -556,45 +607,47 @@ impl CodexLiveState {
             event.model.as_deref().unwrap_or_default(),
             AgentReportKind::Daily,
         );
-        let (source, added) = self
-            .sources_by_event
-            .record(key, position, || LiveContribution {
-                cumulative: position != 0,
-                file_id,
-                index: self.accepted.len(),
-                tier: event.service_tier,
-            });
-        // A copied or archived log has a new cursor but represents the same
-        // spend. The per-file checkpoints still own same-file multiplicity.
-        source.cumulative |= position != 0;
-        let correction = if !added && (source.file_id != file_id || source.cumulative) {
-            let tier = merge_codex_service_tiers(source.tier, event.service_tier);
-            if tier == source.tier {
-                return;
-            }
-            source.tier = tier;
-            event.service_tier = tier;
-            Some(source.index)
+        let headless = position.is_none();
+        let position = position.unwrap_or_default();
+        let next = self.accepted.len();
+        let mut corrections = Vec::new();
+        let (source, added, selected_tier) = self.sources_by_event.record(
+            key,
+            position,
+            event.service_tier,
+            || LiveContribution {
+                headless_file: headless.then_some(file_id),
+                index: next,
+            },
+            |record, tier| {
+                if record.index < next {
+                    corrections.push((record.index, tier));
+                }
+            },
+        );
+        // Only headless exec rows can represent repeated equal turns in one
+        // file. A session's last-only copy can span multiple logical headers.
+        if !headless {
+            source.headless_file = None;
+        }
+        let duplicate = !added && source.headless_file != Some(file_id);
+        let tier = if added {
+            selected_tier
         } else {
-            None
+            event.service_tier
         };
-        let usage = TokenUsageRaw {
-            input_tokens: non_cached_input_tokens(event.input_tokens, event.cached_input_tokens),
-            output_tokens: event.output_tokens,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: event.cached_input_tokens,
-            speed: None,
-            cache_creation: None,
-        };
-        let cost = match (event.model.as_deref(), self.pricing.as_ref()) {
-            (Some(model), Some(pricing)) => {
-                let mut request = CodexModelUsage::default();
-                add_model_usage(&mut request, &event, model, true);
-                calculate_codex_model_cost(model, &request, pricing, self.speed)
-            }
-            _ => 0.0,
-        };
-        if let Some(index) = correction {
+        let cost_for =
+            |event: &CodexTokenUsageEvent| match (event.model.as_deref(), self.pricing.as_ref()) {
+                (Some(model), Some(pricing)) => {
+                    let mut request = CodexModelUsage::default();
+                    add_model_usage(&mut request, event, model, true);
+                    calculate_codex_model_cost(model, &request, pricing, self.speed)
+                }
+                _ => 0.0,
+            };
+        for (index, correction) in corrections {
+            event.service_tier = correction;
+            let cost = cost_for(&event);
             // A copy can supply missing tier metadata. Correct the stored
             // contribution without emitting another record or rate spike.
             let previous = &mut self.accepted[index];
@@ -608,8 +661,20 @@ impl CodexLiveState {
             if let Some(recent) = self.book.recent.iter_mut().rev().nth(offset - 1) {
                 recent.cost = cost;
             }
+        }
+        if duplicate {
             return;
         }
+        event.service_tier = tier;
+        let cost = cost_for(&event);
+        let usage = TokenUsageRaw {
+            input_tokens: non_cached_input_tokens(event.input_tokens, event.cached_input_tokens),
+            output_tokens: event.output_tokens,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: event.cached_input_tokens,
+            speed: None,
+            cache_creation: None,
+        };
         let live_event = LiveEvent {
             timestamp_ms: timestamp.as_millis(),
             date: format_date_tz(timestamp, self.tz.as_ref()),
@@ -739,13 +804,16 @@ fn feed_file(
     path: &Path,
     scan: &LiveScan<'_>,
     bytes: &[u8],
-    parsed: &mut Vec<(CodexTokenUsageEvent, u64, bool)>,
+    parsed: &mut Vec<ParsedEvent>,
 ) {
     let CodexFileState {
         cursor,
         session_id,
         logical_session_id,
+        headers,
+        origin,
         fork,
+        fork_start,
         previous_totals,
         current_model,
         current_model_is_fallback,
@@ -758,15 +826,18 @@ fn feed_file(
         ..
     } = file;
     cursor.feed(bytes, |line| {
-        if memchr::memmem::find(line, br#""session_meta""#).is_some()
-            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
-            && value["type"] == "session_meta"
-            && let Some(id) = value["payload"]["id"].as_str()
+        if fork_start
+            .as_ref()
+            .is_some_and(|start| start.first.is_some())
+            && super::parser::has_logged_usage(line)
+            && let Some(start) = fork_start.take()
         {
-            if logical_session_id
-                .as_deref()
-                .is_some_and(|previous| previous != id)
-            {
+            start.resolve(scan, path, fork, parsed);
+        }
+        if let Some(header) = headers.header(line)
+            && let Some(id) = header.session_id.as_deref()
+        {
+            if logical_session_id.as_deref() != Some(id) {
                 *previous_totals = None;
                 *current_model = None;
                 *current_model_is_fallback = false;
@@ -774,15 +845,25 @@ fn feed_file(
                 seen_counters.clear();
                 seen_headless.clear();
                 replay_headless.clear();
+                if let Some(start) = fork_start.take()
+                    && start.first.is_some()
+                {
+                    start.resolve(scan, path, fork, parsed);
+                }
+                *fork = CodexReplayState::default();
+                if header.parent_id.is_some() && header.parent_id != header.session_id {
+                    *origin = header.origin;
+                    *logical_session_id = header.session_id.clone();
+                    *fork_start = Some(Box::new(ForkStart {
+                        header,
+                        first: None,
+                    }));
+                    return;
+                }
             }
-            if logical_session_id.as_deref() != Some(id) {
-                *fork = if parent_session_id(&value["payload"]).is_some() {
-                    scan.fork(path)
-                } else {
-                    CodexReplayState::default()
-                };
-            }
-            *logical_session_id = Some(id.to_string());
+            *origin = header.origin;
+            *logical_session_id = header.session_id;
+            return;
         }
         match codex_line_usage_kind(line) {
             Some(CodexLineKind::Session) => {
@@ -813,7 +894,16 @@ fn feed_file(
                         current_model_is_fallback,
                         current_service_tier,
                         &mut |event, position| {
-                            if !fork.skip(path, &event) {
+                            let position = Some(Position {
+                                counter: position,
+                                origin: *origin,
+                            });
+                            if let Some(start) = fork_start
+                                && start.first.is_none()
+                            {
+                                start.first =
+                                    Some((std::time::Instant::now(), (event, position, true)));
+                            } else if !fork.skip(path, &event) {
                                 parsed.push((event, position, true));
                             }
                             Ok(())
@@ -842,8 +932,11 @@ fn feed_file(
                         }
                     }
                     *seen += 1;
+                    if let Some(start) = fork_start.take() {
+                        start.resolve(scan, path, fork, parsed);
+                    }
                     if !fork.skip(path, &event) {
-                        parsed.push((event, 0, timed));
+                        parsed.push((event, None, timed));
                     }
                     Ok(())
                 };
@@ -870,6 +963,22 @@ fn feed_file(
             None => {}
         }
     });
+    // Startup can land in the middle of a burst too. Older settled files
+    // still contribute their singleton to the very first snapshot.
+    if let Some(start) = fork_start.as_deref()
+        && start.first.is_some()
+        && (start.expired()
+            || (!scan.live
+                && path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|mtime| mtime.elapsed().ok())
+                    .is_some_and(|age| age >= ForkStart::PAUSE)))
+        && let Some(start) = fork_start.take()
+    {
+        start.resolve(scan, path, fork, parsed);
+    }
 }
 
 fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
@@ -883,7 +992,10 @@ fn codex_file_state(dir: &Path, path: &Path, file_id: usize) -> CodexFileState {
         cursor: ByteCursor::default(),
         session_id,
         logical_session_id: None,
+        headers: HeaderTracker::default(),
+        origin: None,
         fork: CodexReplayState::default(),
+        fork_start: None,
         project: Arc::from(project),
         previous_totals: None,
         current_model: None,
@@ -1138,6 +1250,438 @@ mod tests {
             assert_eq!(events.len(), 2);
             assert_eq!(state.book.today_totals.output_tokens, 20);
             assert_eq!(state.book.today_totals.total(), 260);
+        }
+    }
+
+    fn session_meta(id: &str, start: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","timestamp":"2026-07-27T17:58:00Z",
+                "payload":{"id":id,"timestamp":start,"cwd":"/same-worktree"}})
+        )
+    }
+
+    fn check_rollouts(files: [&str; 3], expected: usize, fast: usize) {
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": files[0],
+            "sessions/b.jsonl": files[1],
+            "sessions/c.jsonl": files[2],
+        });
+        let dir = fixture.path("sessions");
+        let output = (expected as u64) * 10;
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(events.len(), expected);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.service_tier == Some(CodexServiceTier::Fast))
+                    .count(),
+                fast
+            );
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let usage = &groups["2026-07-27"].models["gpt-5"];
+            assert_eq!(usage.output_tokens, output);
+            assert_eq!(usage.recorded_fast_usage.output_tokens, fast as u64 * 10);
+        }
+        let mut state = live_state();
+        let mut pricing = PricingMap::default();
+        pricing.load_json(
+            r#"{"gpt-5":{"input_cost_per_token":0.000001,
+            "output_cost_per_token":0.000002, "cache_read_input_token_cost":0.0000005,
+            "provider_specific_entry":{"fast":2}}}"#,
+        );
+        state.pricing = Some(pricing);
+        state.speed = CodexSpeed::Auto.into();
+        let mut events = Vec::new();
+        for (name, contents) in ["a.jsonl", "b.jsonl", "c.jsonl"].into_iter().zip(files) {
+            for chunk in contents.as_bytes().chunks(31) {
+                state.feed_bytes(&dir, &dir.join(name), chunk, &mut events);
+            }
+        }
+        assert_eq!(events.len(), expected);
+        assert_eq!(state.book.today_totals.output_tokens, output);
+        // 100 uncached + 20 cached + 10 output at the synthetic rates above.
+        let cost = 0.00013 * (expected + fast) as f64;
+        assert!((state.book.today_totals.cost - cost).abs() < 1e-12);
+        assert!((events.iter().map(|event| event.cost).sum::<f64>() - cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_active_session_header_applies_to_each_counter() {
+        let a = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("b", "2026-07-27T17:58:00.002Z");
+        let row = cumulative(120, 20, 10, false);
+        let first = format!("{a}{row}");
+        let fast = r#"{"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#;
+        for prefix in ["\n", "{}\n", &a] {
+            check_rollouts([&first, &format!("{prefix}{b}{row}"), ""], 2, 0);
+        }
+        check_rollouts([&first, &format!("{b}{a}{row}"), ""], 1, 0);
+        check_rollouts([&format!("{a}{fast}\n{row}{b}{row}"), "", ""], 2, 1);
+        let earlier = row.replace("18:00:00", "17:59:59");
+        check_rollouts([&format!("{fast}\n{earlier}{b}{row}"), "", ""], 2, 1);
+    }
+
+    #[test]
+    fn copies_cannot_reprice_a_different_session() {
+        let a = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("b", "2026-07-27T17:58:00.002Z");
+        let alias = session_meta("b", "2026-07-27T17:58:00.001Z");
+        let row = cumulative(120, 20, 10, false);
+        let last = token_count_line(120, 20, 10, 0);
+        let tier = |name| {
+            format!(
+                "{}\n",
+                json!({"timestamp":"2026-07-27T17:59:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":name}}})
+            )
+        };
+        let standard = tier("default");
+        let first = format!("{a}{}{row}", tier("priority"));
+        let second = format!("{b}{standard}{row}");
+        let partial = format!("{a}{}{last}\n{b}{standard}{last}\n", tier("priority"));
+        check_rollouts([&partial, "", ""], 1, 0);
+        check_rollouts([&partial, &first, &second], 2, 1);
+        check_rollouts([&first, &second, &partial], 2, 1);
+        for copy in [
+            second.clone(),
+            format!("{alias}{standard}{row}"),
+            format!("{b}{standard}{last}\n"),
+            format!("{standard}{row}"),
+        ] {
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                check_rollouts(order.map(|i| [&*first, &*second, &*copy][i]), 2, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_each_fork_against_its_own_parent_segment() {
+        let row = cumulative(120, 20, 10, false);
+        let next = cumulative(360, 60, 30, false);
+        let a = session_meta("a", "2026-07-27T17:58:00.001Z");
+        let c = session_meta("c", "2026-07-27T17:58:00.003Z");
+        let fork = json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":"b","forked_from_id":"a","timestamp":"2026-07-27T17:58:00.002Z"}});
+        let empty_fork =
+            json!({"type":"session_meta","payload":{"id":"c","forked_from_id":"missing"}});
+        let parent = format!("{a}{row}");
+        let child = format!("{fork}\n{row}{next}");
+        let unrelated = format!("{c}{}", cumulative(480, 80, 40, false));
+        let earlier = unrelated.replace("18:00:00", "17:59:59");
+        let later = cumulative(600, 100, 50, false).replace("18:00:00", "18:00:10");
+        for (first, second, expected) in [
+            (parent.clone(), format!("{c}{child}"), 30),
+            (parent.clone(), format!("{empty_fork}\n{child}"), 30),
+            (parent.clone(), format!("{unrelated}{child}"), 70),
+            (format!("{unrelated}{parent}"), child.clone(), 70),
+            (format!("{parent}{child}"), String::new(), 30),
+            // The parent is missing. Only the two turns at the fork instant
+            // should match the burst heuristic. Ignore the inherited header.
+            (
+                format!("{earlier}{fork}\n{a}{row}{next}{later}"),
+                String::new(),
+                60,
+            ),
+        ] {
+            check_fork_totals([&first, &second, ""], expected);
+        }
+    }
+
+    #[test]
+    fn forks_ignore_preamble_metadata_and_match_overlapping_parent_copies() {
+        let a = session_meta("a", "2026-07-27T17:59:15Z");
+        let fork = json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":"b","forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}});
+        let one = cumulative(120, 20, 10, false);
+        let two = cumulative(360, 60, 30, false);
+        let three = cumulative(720, 120, 60, false).replace("18:00:00", "18:00:05");
+        let short = format!("{a}{}", one.replace("18:00:00", "17:59:30"));
+        let full = format!("{short}{}", two.replace("18:00:00", "17:59:50"));
+        for before_header in [
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            r#"{"timestamp":"2026-07-27T18:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"#,
+            r#"{"timestamp":"2026-07-27T18:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+            &cumulative(0, 0, 0, false),
+        ] {
+            let child = format!("{fork}\n{before_header}\n{a}{one}{two}");
+            check_fork_totals([&short, &child, ""], 30);
+        }
+        let child = format!("{fork}\n{one}{two}{three}");
+        let c = session_meta("c", "2026-07-27T17:59:40Z");
+        let embedded = format!("{c}{full}");
+        let merged = format!("{short}{embedded}");
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            check_fork_totals(order.map(|i| [&*short, &*full, &*child][i]), 60);
+            check_fork_totals(order.map(|i| [&*short, &*embedded, &*child][i]), 60);
+            check_fork_totals(order.map(|i| [&*merged, "", &*child][i]), 60);
+        }
+
+        // The other parent copy starts with a different turn. Its second
+        // delta matches the child's own turn and cannot extend the replay.
+        let other = format!(
+            "{a}{}{}",
+            cumulative(480, 80, 40, false).replace("18:00:00", "17:59:30"),
+            cumulative(720, 120, 60, false).replace("18:00:00", "17:59:50"),
+        );
+        let own = format!("{fork}\n{one}{}", two.replace("18:00:00", "18:00:05"));
+        check_fork_totals([&other, &short, &own], 90);
+        check_fork_totals([&short, &other, &own], 90);
+
+        // Bound every version at the fork even when a later parent event
+        // matches the child's next turn.
+        let continued = format!("{short}{}", two.replace("18:00:00", "18:00:10"));
+        check_fork_totals([&short, &continued, &own], 50);
+    }
+
+    fn unanchored_child() -> String {
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":"b","forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}})
+        )
+    }
+
+    #[test]
+    fn split_fork_burst_matches_batch_before_and_after_delayed_parent() {
+        use std::io::Write as _;
+        let first = cumulative(1000, 100, 200, false);
+        let second = cumulative(3000, 300, 600, false).replace(".000Z", ".010Z");
+        let own = cumulative(7000, 700, 1400, false).replace("18:00:00", "18:00:06");
+        let parent = format!(
+            "{}{}{}",
+            session_meta("a", "2026-07-27T17:58:00Z"),
+            first.replace("18:00:00", "17:59:00"),
+            second.replace("18:00:00", "17:59:10")
+        );
+        for during_startup in [true, false] {
+            let fixture = fs_fixture!({"sessions/b.jsonl": unanchored_child()});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("b.jsonl"))
+                .unwrap();
+            if !during_startup {
+                state.scan_sources(&sources, false, &mut events);
+                state.live = true;
+            }
+            for piece in [&first[..], "{}\n", &second[..10], &second[10..]] {
+                file.write_all(piece.as_bytes()).unwrap();
+                state.scan_sources(&sources, false, &mut events);
+                state.live = true;
+                assert!(events.is_empty());
+                assert_eq!(state.book.today_totals.output_tokens, 0);
+            }
+            write!(file, "{own}").unwrap();
+            let child = format!("{}{first}{second}{own}", unanchored_child());
+            for (ancestor, expected) in [("", 800), (parent.as_str(), 1400)] {
+                fs::write(dir.join("a.jsonl"), ancestor).unwrap();
+                state.scan_sources(&sources, false, &mut events);
+                assert_eq!(state.book.today_totals.output_tokens, expected);
+                check_fork_totals([ancestor, &child, ""], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fork_without_a_burst_releases_first_usage_on_quiet_scan_or_next_event() {
+        use std::io::Write as _;
+        let first = cumulative(120, 20, 10, false);
+        let second = cumulative(360, 60, 30, false).replace("18:00:00", "18:00:05");
+        for quiet in [true, false] {
+            let fixture = fs_fixture!({"sessions/b.jsonl": unanchored_child()});
+            let dir = fixture.path("sessions");
+            let path = dir.join("b.jsonl");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, true, &mut events);
+            state.live = true;
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            write!(file, "{first}").unwrap();
+            state.scan_sources(&sources, true, &mut events);
+            assert!(events.is_empty());
+            if quiet {
+                let start = state
+                    .cursors
+                    .get_mut(&path)
+                    .unwrap()
+                    .fork_start
+                    .as_mut()
+                    .unwrap();
+                start.first.as_mut().unwrap().0 -= ForkStart::PAUSE;
+                state.scan_sources(&sources, true, &mut events);
+                assert_eq!(state.book.today_totals.output_tokens, 10);
+            }
+            write!(file, "{second}").unwrap();
+            state.scan_sources(&sources, true, &mut events);
+            assert_eq!(state.book.today_totals.output_tokens, 30);
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].usage.output_tokens, 10);
+            assert_eq!(events[1].usage.output_tokens, 20);
+        }
+    }
+
+    #[test]
+    fn a_new_fork_finds_parent_segments_appended_between_scans() {
+        use std::io::Write as _;
+        let parent = session_meta("a", "2026-07-27T17:59:15Z");
+        let fork = |id| {
+            format!(
+                "{}\n",
+                json!({"type":"session_meta","timestamp":"2026-07-27T18:00:00Z",
+            "payload":{"id":id,"forked_from_id":"a","timestamp":"2026-07-27T18:00:00Z"}})
+            )
+        };
+        let one = cumulative(120, 20, 10, false);
+        let two = cumulative(360, 60, 30, false);
+        let short = format!("{parent}{}", one.replace("18:00:00", "17:59:30"));
+        let full = format!("{short}{}", two.replace("18:00:00", "17:59:50"));
+        let fixture = fs_fixture!({"sessions/a.jsonl": &short});
+        let dir = fixture.path("sessions");
+        let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+        let mut state = live_state();
+        let mut events = Vec::new();
+        state.scan_sources(&sources, false, &mut events);
+        assert!(state.replay_headers.is_empty());
+        let own = two.replace("18:00:00", "18:00:05");
+        fs::write(dir.join("b.jsonl"), format!("{}{one}{own}", fork("b"))).unwrap();
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 30);
+
+        // Split the second A header's marker across the index reader's
+        // buffer boundary. Its offset is also used to seek to this segment.
+        let c = session_meta("c", "2026-07-27T17:59:40Z");
+        let padding = 128 * 1024 - short.len() - c.len() - full.find("session_meta").unwrap() - 6;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("a.jsonl"))
+            .unwrap();
+        write!(file, "{c}{}\n{full}", " ".repeat(padding)).unwrap();
+        let three = cumulative(720, 120, 60, false).replace("18:00:00", "18:00:15");
+        fs::write(
+            dir.join("d.jsonl"),
+            format!("{}{one}{two}{three}", fork("d")),
+        )
+        .unwrap();
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 80);
+        state.scan_sources(&sources, false, &mut events);
+        assert_eq!(state.book.today_totals.output_tokens, 80);
+    }
+
+    fn check_fork_totals(files: [&str; 3], expected: u64) {
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": files[0],
+            "sessions/b.jsonl": files[1],
+            "sessions/c.jsonl": files[2],
+        });
+        let dir = fixture.path("sessions");
+        let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(
+                events.iter().map(|e| e.output_tokens).sum::<u64>(),
+                expected
+            );
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            assert_eq!(groups["2026-07-27"].models["gpt-5"].output_tokens, expected);
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, single_thread, &mut events);
+            assert_eq!(state.book.today_totals.output_tokens, expected);
+        }
+    }
+
+    #[test]
+    fn independent_session_counters_survive_matching_clocks_and_copies() {
+        let a = session_meta("session-a", "2026-07-27T17:58:00.001Z");
+        let b = session_meta("session-b", "2026-07-27T17:58:00.002Z");
+        let renamed = session_meta("renamed", "2026-07-27T10:58:00.001-07:00");
+        let resumed = session_meta("session-b", "2026-07-27T17:58:01.000Z");
+        let first = cumulative(120, 20, 10, false);
+        let second = cumulative(240, 40, 20, false);
+        let rows = format!("{first}{second}");
+        let partial = format!("{}\n", token_count_line(120, 20, 10, 0));
+        let files = [
+            ("a.jsonl", format!("{a}{rows}")),
+            ("b.jsonl", format!("{b}{rows}")),
+            ("renamed.jsonl", format!("{renamed}{first}")),
+            ("resumed.jsonl", format!("{resumed}{rows}")),
+            ("legacy.jsonl", rows),
+            ("tail.jsonl", partial),
+        ];
+        let fixture = fs_fixture!({
+            "sessions/a.jsonl": &files[0].1,
+            "sessions/b.jsonl": &files[1].1,
+            "sessions/renamed.jsonl": &files[2].1,
+            "sessions/resumed.jsonl": &files[3].1,
+            "sessions/legacy.jsonl": &files[4].1,
+            "sessions/tail.jsonl": &files[5].1,
+        });
+        let dir = fixture.path("sessions");
+        for single_thread in [true, false] {
+            let events = crate::load_codex_events_from_directory(&dir, single_thread).unwrap();
+            assert_eq!(events.len(), 4);
+            let shared = SharedArgs {
+                single_thread,
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let group = &groups["2026-07-27"];
+            assert_eq!(group.output_tokens, 40);
+            assert_eq!(group.total_tokens, 520);
+        }
+
+        for reverse in [false, true] {
+            let mut state = live_state();
+            let mut events = Vec::new();
+            let mut logs = files.iter().collect::<Vec<_>>();
+            if reverse {
+                logs.reverse();
+            }
+            for (name, bytes) in logs {
+                for chunk in bytes.as_bytes().chunks(37) {
+                    state.feed_bytes(&dir, &dir.join(name), chunk, &mut events);
+                }
+            }
+            assert_eq!(events.len(), 4);
+            assert_eq!(state.book.today_totals.output_tokens, 40);
+            assert_eq!(state.book.today_totals.total(), 520);
         }
     }
 

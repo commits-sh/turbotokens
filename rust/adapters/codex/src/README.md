@@ -22,6 +22,31 @@ JSONL records may use whitespace around field separators, including Python's
 default `json.dumps` formatting. Compact records keep the fast classification
 path; typed parsing validates matched records before counting usage.
 
+### Identical counters in parallel sessions
+
+Two Codex sessions can record the same model, millisecond, token delta and
+cumulative total. Turbo Tokens counts both when their `session_meta.payload`
+records have different nonempty IDs and different opening timestamps. It uses
+the opening time inside the payload, which can survive a copied log with a
+new ID. File names and working directories do not establish separate usage.
+
+When several copies overlap, the reader finds the largest set of recorded
+pairs that reuse neither an ID nor an opening time. For example, if it sees
+`A at 09:00`, `B at 09:00` and `B at 09:01`, it counts two sessions in any
+file order. The first and last records supply independent evidence.
+
+When a copy lacks a header or a cumulative counter, it can still match an
+existing observation. This can undercount simultaneous requests if the logs
+lack enough evidence to tell them apart. The live reader and reports keep
+the same conservative rule. Forks still skip replayed parent usage.
+
+A new session header switches the active counter, model and tier, even
+when several sessions share a file. A copied parent header inside a fork
+stays part of its replay. When a partial copy supplies pricing metadata,
+the reader prefers the corresponding native ID and opening time. A copy
+with no header cannot override an identified session's tier. Conflicting
+tiers among interchangeable copies use the standard rate.
+
 Relevant speed-setting event in Codex CLI 0.144.0 and later:
 
 - `type === "event_msg"`

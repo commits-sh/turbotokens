@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::Path,
     sync::LazyLock,
 };
@@ -14,6 +14,8 @@ use crate::{
     CodexRawUsage, CodexServiceTier, CodexTokenUsageEvent, Result, TimestampMs, parse_ts_timestamp,
 };
 
+use super::positions::Position;
+use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderTracker};
 use super::types::{
     CodexInfo, CodexLogEntry, CodexModelMetadata, CodexPayload, CodexResultFields,
     CodexSessionLogEntry, CodexTimestamp,
@@ -66,7 +68,8 @@ struct CodexExecTimestamps {
 pub(super) enum CodexReplayState<'a> {
     /// Comparing the child's leading usage against the parent's usage prefix.
     MatchingParent {
-        prefix: Cow<'a, [CodexRawUsage]>,
+        prefixes: Vec<Cow<'a, [CodexRawUsage]>>,
+        child_id: String,
         index: usize,
     },
     /// The parent stream could not anchor the replay, so skip the leading burst
@@ -79,10 +82,18 @@ pub(super) enum CodexReplayState<'a> {
 }
 
 impl<'a> CodexReplayState<'a> {
-    pub(super) fn new(prefix: Option<Cow<'a, [CodexRawUsage]>>) -> Self {
-        match prefix {
-            Some(prefix) => Self::MatchingParent { prefix, index: 0 },
-            None => Self::Done,
+    pub(super) fn for_session<'p>(
+        plan: &'p CodexReplayPlan,
+        header: &CodexSessionMetadata,
+        store: impl Fn(&'p [CodexRawUsage]) -> Cow<'a, [CodexRawUsage]>,
+    ) -> Self {
+        let Some(prefixes) = plan.replay_prefixes(header) else {
+            return Self::Done;
+        };
+        Self::MatchingParent {
+            prefixes: prefixes.into_iter().map(store).collect(),
+            child_id: header.session_id.clone().unwrap_or_default(),
+            index: 0,
         }
     }
 
@@ -92,7 +103,11 @@ impl<'a> CodexReplayState<'a> {
     pub(super) fn skip(&mut self, path: &Path, event: &CodexTokenUsageEvent) -> bool {
         loop {
             match self {
-                Self::MatchingParent { prefix, index } => {
+                Self::MatchingParent {
+                    prefixes,
+                    child_id,
+                    index,
+                } => {
                     let usage = CodexRawUsage {
                         input_tokens: event.input_tokens,
                         cached_input_tokens: event.cached_input_tokens,
@@ -100,9 +115,12 @@ impl<'a> CodexReplayState<'a> {
                         reasoning_output_tokens: event.reasoning_output_tokens,
                         total_tokens: event.total_tokens,
                     };
-                    if prefix.get(*index) == Some(&usage) {
+                    // A partial copy can end first. Keep matching the other
+                    // copies, without splicing together divergent histories.
+                    prefixes.retain(|prefix| prefix.get(*index) == Some(&usage));
+                    if !prefixes.is_empty() {
                         *index += 1;
-                        if *index == prefix.len() {
+                        if prefixes.iter().all(|prefix| prefix.len() == *index) {
                             *self = Self::Done;
                         }
                         return true;
@@ -110,7 +128,7 @@ impl<'a> CodexReplayState<'a> {
                     // If the child did not copy even the first request, check
                     // for a rewritten burst at the instant the child forked.
                     *self = (*index == 0)
-                        .then(|| detect_rewritten_burst(path))
+                        .then(|| detect_rewritten_burst(path, child_id))
                         .flatten()
                         .map_or(Self::Done, Self::SkippingRewrittenBurst);
                 }
@@ -140,20 +158,22 @@ impl<'a> CodexReplayState<'a> {
 ///
 /// Bucketing by the recorded second instead would split any burst written across
 /// a second tick, leaving the remainder counted as the child's own usage.
-const CODEX_REWRITTEN_BURST_PAUSE_MS: i64 = 1_000;
+pub(super) const CODEX_REWRITTEN_BURST_PAUSE_MS: i64 = 1_000;
 
-/// Start of the burst of replayed usage at the head of `path`, if it has one.
+/// Start of the replayed usage burst in the selected child session, if any.
 ///
 /// A session that opens with two usage events written back to back replayed a
 /// history it did not spend; one that pauses between them was recording its own
 /// turns from the start.
-fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
+fn detect_rewritten_burst(path: &Path, child_id: &str) -> Option<TimestampMs> {
     let Ok(file) = fs::File::open(path) else {
         return None;
     };
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut first: Option<TimestampMs> = None;
+    let mut in_child = false;
+    let mut headers = HeaderTracker::default();
 
     loop {
         line.clear();
@@ -163,27 +183,21 @@ fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
         if bytes_read == 0 {
             return None;
         }
+        if let Some(header) = headers.header(&line) {
+            if header.session_id.as_deref() == Some(child_id) {
+                in_child = true;
+            } else if in_child {
+                return None;
+            }
+            continue;
+        }
+        if !in_child {
+            continue;
+        }
         let Some(CodexLineKind::Session) = codex_line_usage_kind(&line) else {
             continue;
         };
-        let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(&line) else {
-            continue;
-        };
-        let info = value.payload.as_ref().and_then(|payload| {
-            (value.entry_type.as_deref() == Some("event_msg")
-                && payload.payload_type.as_deref() == Some("token_count"))
-            .then_some(payload.info.as_ref())
-            .flatten()
-        });
-        if info
-            .is_none_or(|info| info.last_token_usage.is_none() && info.total_token_usage.is_none())
-        {
-            continue;
-        }
-        let Some(timestamp) = codex_session_timestamp(value.timestamp.as_ref())
-            .as_deref()
-            .and_then(parse_ts_timestamp)
-        else {
+        let Some(timestamp) = session_usage_timestamp(&line) else {
             continue;
         };
         match first {
@@ -197,31 +211,88 @@ fn detect_rewritten_burst(path: &Path) -> Option<TimestampMs> {
     }
 }
 
+// Context, tier and empty token_count rows configure the parser. They
+// cannot end a fork preamble or establish a replay burst on their own.
+fn session_usage_timestamp(line: &[u8]) -> Option<TimestampMs> {
+    let value = serde_json::from_slice::<CodexSessionLogEntry<'_>>(line).ok()?;
+    let payload = value.payload.as_ref()?;
+    if value.entry_type.as_deref() != Some("event_msg")
+        || payload.payload_type.as_deref() != Some("token_count")
+    {
+        return None;
+    }
+    let info = payload.info.as_ref()?;
+    let usage = info
+        .last_token_usage
+        .as_ref()
+        .or(info.total_token_usage.as_ref())?;
+    if !has_session_tokens(usage) {
+        return None;
+    }
+    parse_ts_timestamp(&codex_session_timestamp(value.timestamp.as_ref())?)
+}
+
+fn has_session_tokens(usage: &CodexRawUsage) -> bool {
+    usage.input_tokens != 0
+        || usage.cached_input_tokens != 0
+        || usage.output_tokens != 0
+        || usage.reasoning_output_tokens != 0
+}
+
+pub(super) fn has_logged_usage(line: &[u8]) -> bool {
+    // All supported shapes carry usage, last_token_usage or total_token_usage.
+    // Avoid classifying large messages twice while a fork waits for its first
+    // counter. Escaped field names still take the full parsing path.
+    static USAGE: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"usage"));
+    if USAGE.find(line).is_none() && memchr::memchr(b'\\', line).is_none() {
+        return false;
+    }
+    match codex_line_usage_kind(line) {
+        Some(CodexLineKind::Session) => session_usage_timestamp(line).is_some(),
+        Some(CodexLineKind::Headless) => match serde_json::from_slice::<CodexLogEntry<'_>>(line) {
+            Ok(value) => normalize_headless_codex_usage(&value).is_some(),
+            Err(_) => serde_json::from_slice::<Value>(line)
+                .is_ok_and(|value| normalize_headless_codex_usage_value(&value).is_some()),
+        },
+        None => false,
+    }
+}
+
+pub(super) enum ReadMode<'a> {
+    Report(&'a CodexReplayPlan),
+    Parent { id: &'a str, offset: u64 },
+}
+
 /// Visits every usage event in a Codex session log.
-///
-/// `replayed_prefix` carries the usage a forked session copied from its parent so
-/// it is not counted twice: `None` for sessions that are not forks, and an empty
-/// slice for forks whose parent log is unavailable.
 pub(super) fn visit_codex_session_file(
     sessions_dir: &Path,
     path: &Path,
-    replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent, u64) -> Result<()>,
+    plan: &CodexReplayPlan,
+    mut visit: impl FnMut(CodexTokenUsageEvent, Position) -> Result<()>,
 ) -> Result<()> {
-    visit_timed_file(sessions_dir, path, replayed_prefix, |event, position, _| {
-        visit(event, position)
-    })
+    visit_timed_file(
+        sessions_dir,
+        path,
+        ReadMode::Report(plan),
+        |event, position, _| visit(event, position),
+    )
 }
 
 pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
-    replayed_prefix: Option<&[CodexRawUsage]>,
-    mut visit: impl FnMut(CodexTokenUsageEvent, u64, bool) -> Result<()>,
+    mode: ReadMode<'_>,
+    mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return Ok(());
     };
+    if let ReadMode::Parent { offset, .. } = mode
+        && offset != 0
+        && file.seek(SeekFrom::Start(offset)).is_err()
+    {
+        return Ok(());
+    }
     let mut reader = BufReader::with_capacity(128 * 1024, file);
     let mut line = Vec::new();
     let session_id = codex_session_id(sessions_dir, path);
@@ -230,13 +301,10 @@ pub(super) fn visit_timed_file(
     let mut current_model_is_fallback = false;
     let mut current_service_tier = None;
     let fallback_timestamp = file_modified_timestamp(path);
-    let mut replay = CodexReplayState::new(replayed_prefix.map(Cow::Borrowed));
-    let mut visit_filtered = |event: CodexTokenUsageEvent, position: u64, timed: bool| {
-        if replay.skip(path, &event) {
-            return Ok(());
-        }
-        visit(event, position, timed)
-    };
+    let mut replay = CodexReplayState::default();
+    let mut headers = HeaderTracker::default();
+    let mut active_session = None;
+    let mut origin = None;
 
     loop {
         line.clear();
@@ -246,8 +314,40 @@ pub(super) fn visit_timed_file(
         if bytes_read == 0 {
             break;
         }
+        if let Some(header) = headers.header(&line)
+            && let Some(id) = header.session_id.as_deref()
+        {
+            if let ReadMode::Parent { id: requested, .. } = mode
+                && id != requested
+            {
+                break;
+            }
+            // The first header also ends any anonymous segment preceding it.
+            if active_session.as_deref() != Some(id) {
+                previous_totals = None;
+                current_model = None;
+                current_model_is_fallback = false;
+                current_service_tier = None;
+                if let ReadMode::Report(plan) = mode {
+                    replay = CodexReplayState::for_session(plan, &header, Cow::Borrowed);
+                }
+            }
+            active_session = header.session_id;
+            origin = header.origin;
+            continue;
+        }
+        if matches!(mode, ReadMode::Parent { .. }) && active_session.is_none() {
+            // The indexed header disappeared between discovery and open.
+            break;
+        }
         let Some(line_kind) = codex_line_usage_kind(&line) else {
             continue;
+        };
+        let mut visit_filtered = |event: CodexTokenUsageEvent, position: Position, timed: bool| {
+            if replay.skip(path, &event) {
+                return Ok(());
+            }
+            visit(event, position, timed)
         };
         match line_kind {
             CodexLineKind::Session => {
@@ -261,7 +361,16 @@ pub(super) fn visit_timed_file(
                     &mut current_model,
                     &mut current_model_is_fallback,
                     &mut current_service_tier,
-                    &mut |event, position| visit_filtered(event, position, true),
+                    &mut |event, position| {
+                        visit_filtered(
+                            event,
+                            Position {
+                                counter: position,
+                                origin,
+                            },
+                            true,
+                        )
+                    },
                 )?;
             }
             CodexLineKind::Headless => {
@@ -272,7 +381,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, timed| visit_filtered(event, 0, timed),
+                        &mut |event, timed| visit_filtered(event, Position::default(), timed),
                     )?;
                 } else {
                     add_codex_exec_event_from_value(
@@ -281,7 +390,7 @@ pub(super) fn visit_timed_file(
                         &fallback_timestamp,
                         &mut current_model,
                         &mut current_model_is_fallback,
-                        &mut |event, timed| visit_filtered(event, 0, timed),
+                        &mut |event, timed| visit_filtered(event, Position::default(), timed),
                     )?;
                 };
             }
@@ -354,11 +463,7 @@ pub(super) fn visit_codex_session_entry(
     let Some(raw_usage) = raw_usage else {
         return Ok(());
     };
-    if raw_usage.input_tokens == 0
-        && raw_usage.cached_input_tokens == 0
-        && raw_usage.output_tokens == 0
-        && raw_usage.reasoning_output_tokens == 0
-    {
+    if !has_session_tokens(&raw_usage) {
         return Ok(());
     }
 
