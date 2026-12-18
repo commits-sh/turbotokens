@@ -77,7 +77,7 @@ Run `node latency.mjs` to time 200 synthetic writes in a temporary directory. Ea
 | --- | --- |
 | Opening | Zero new output. Ignore usage before the first sample. |
 | Reading | Sum new output observed by the Mac's Claude Code and Codex readers. Inputs, cache reads, cache writes and estimated costs stay out. |
-| Cadence | The app samples about once per second. It signs changes and sends a heartbeat about every ten seconds when idle. A single write may cover several seconds of generation. |
+| Cadence | In Mac 0.5.38, active writes can wake the recorder between regular scans. Version 0.5.37 samples about once per second. Both sign changes and send a heartbeat about every ten seconds when idle. A single write may cover several seconds of generation. |
 | Clock | Use the last observation strictly before the one-hour boundary. The closing sample cannot add late output. |
 | Failure | Reject broken links, wrong keys, counter regressions and gaps over 30 seconds. The live verifier also expires a silent stream and refuses timestamps more than five seconds ahead of its clock. |
 

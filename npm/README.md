@@ -27,7 +27,9 @@ After installation, run one persistent reader. The first line reports today's to
 turbotokens stream --agent codex --totals --timezone UTC --offline --no-cost
 ```
 
-[JSON fields and examples](https://github.com/commits-sh/turbotokens/tree/main/examples#read-the-live-feed) · [Verify an opt-in Mac feed](https://github.com/commits-sh/turbotokens/tree/main/examples/signed-feed)
+On macOS, add [`--on-write`](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md#wake-on-writes-on-macos) to `stream` or `live` for faster Claude Code and Codex updates. A new Codex fork can hold its first reading briefly to check for copied history.
+
+[JSON fields and examples](https://github.com/commits-sh/turbotokens/tree/main/examples#read-the-live-feed) · [Chart a signed Mac feed](https://github.com/commits-sh/turbotokens/tree/main/examples/signed-feed)
 
 ## Open an offline dashboard
 

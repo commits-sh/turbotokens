@@ -217,6 +217,10 @@ While the command is running, writes to up to 16 recently active logs can wake t
 
 Heavy activity can use more CPU. The reader groups bursts according to how long the previous scan took. Agents can buffer a whole response before reporting usage. For a rate chart, timestamp each received update and plot the increase in `outputTokens`. Track each device, source and date separately.
 
+**Codex forks.** To avoid counting a copied opening twice, the first usage in a fresh fork can wait for the next usage, a session boundary or the first scan after one second. This can affect the initial reading. At startup, a settled file with a single entry counts immediately.
+
+If you restore part of the parent history after the reader has already classified the fork, the current stream can diverge from a fresh report. Finish restoring the files, restart the stream and use the new snapshot as your baseline. Check incomplete usage fields before relying on a total. For instance, a contradictory cumulative total can make a daily report disagree with the stream.
+
 ### Track current totals
 
 For a counter or chart, use `--totals` with Turbo Tokens v1.3.0 or later.

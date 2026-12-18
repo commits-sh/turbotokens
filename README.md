@@ -51,7 +51,13 @@ turbotokens stream --agent codex --totals --offline --timezone UTC --no-cost
 
 **Count new output.** If the first three readings show 800, 825 and 825 output tokens, your agent added **25**. Keep a separate baseline per device, agent and date. [Read the schema](examples/README.md#read-the-live-feed) · [Compare machines](#across-devices) · [Chart a signed Mac stream](examples/signed-feed/README.md#chart-the-output-rate)
 
-**How live is it?** Turbo Tokens reads usage as agents write to disk. In a [50-update replay](#benchmarks), the median delay from a synthetic Claude log write to a CLI event was **57 ms**. Agents can buffer usage before writing it. A single update can include many tokens.
+**Faster updates on macOS** · Add [`--on-write`](docs/usage.md#wake-on-writes-on-macos) for Claude Code or Codex. Active log writes wake the reader between scans. Agents can buffer a whole response before writing it.
+
+```sh
+turbotokens stream --agent codex --on-write --totals --offline --no-cost
+```
+
+A new Codex fork can hold its first reading for about a second while the reader checks for copied history. [Compare latency on your Mac](rust/bench/live-replay.md).
 
 ### See each burst of output
 
@@ -118,7 +124,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.4.2](CHANGELOG.md) distinguishes Codex counter advances that share a timestamp and token increase. Use [`models`](docs/usage.md#find-a-model) to rank models across agents.
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.5.0](CHANGELOG.md) counts matching Codex usage records separately when the sessions have distinct IDs and start times. Use [`models`](docs/usage.md#find-a-model) to rank models across agents.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
