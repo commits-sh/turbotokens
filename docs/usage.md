@@ -206,7 +206,7 @@ Press Ctrl-C to stop.
 
 ### Wake on writes on macOS
 
-In a source build with `--on-write` in its help, try either command.
+On macOS with Turbo Tokens 1.5.0 or later, try either command.
 
 ```sh
 turbotokens stream --agent claude --on-write --totals --no-cost --offline
