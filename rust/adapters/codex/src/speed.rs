@@ -47,17 +47,17 @@ fn codex_home_paths() -> Vec<std::path::PathBuf> {
 }
 
 fn codex_config_requests_fast_service_tier(content: &str) -> bool {
-    content.lines().any(|line| {
-        let setting = line.split('#').next().unwrap_or_default().trim();
-        let Some((key, value)) = setting.split_once('=') else {
-            return false;
-        };
-        if key.trim() != "service_tier" {
-            return false;
-        }
-        let value = value.trim().trim_matches(['"', '\'']);
-        matches!(value, "fast" | "priority")
-    })
+    // Only the root default applies to unclassified usage. A saved profile
+    // or a line inside multiline instructions need not describe this run.
+    #[derive(serde::Deserialize)]
+    struct Defaults {
+        service_tier: Option<String>,
+    }
+
+    let Ok(defaults) = toml::from_str::<Defaults>(content) else {
+        return false;
+    };
+    matches!(defaults.service_tier.as_deref(), Some("fast" | "priority"))
 }
 
 #[cfg(test)]
@@ -72,6 +72,29 @@ mod tests {
         assert!(codex_config_requests_fast_service_tier(
             r#"service_tier = 'priority' # use higher tier"#,
         ));
+    }
+
+    #[test]
+    fn only_a_top_level_string_can_request_the_fast_fallback() {
+        for config in [
+            "[profiles.example]\nservice_tier = 'priority'",
+            "service_tier = 'standard'\n[profiles.demo]\nservice_tier = 'fast'",
+            "[[tools]]\nservice_tier = 'priority'",
+            "instructions = '''\nservice_tier = 'fast'\n'''",
+            "service_tier = 'priority",
+            "service_tier = fast",
+            "service_tier = ['priority']",
+        ] {
+            assert!(!codex_config_requests_fast_service_tier(config), "{config}");
+        }
+        for config in [
+            "\"service_tier\" = 'priority'",
+            "'service_tier' = \"fast\"",
+            "instructions = '''\n[profiles.example]\n'''\nservice_tier = 'priority'",
+            "service_tier = 'fast'\n[profiles.example]\nservice_tier = 'default'",
+        ] {
+            assert!(codex_config_requests_fast_service_tier(config), "{config}");
+        }
     }
 
     #[test]

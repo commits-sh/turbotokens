@@ -49,6 +49,10 @@ against the daily report when recovering incomplete histories.
 The live estimate uses the same per-request pricing as `codex daily` in
 automatic speed mode. The request size includes cached input. Recorded
 standard and priority tiers take precedence over the configured default.
+For requests without a recorded tier, auto mode checks the top-level
+`service_tier` string in Codex's `config.toml`. A saved profile or an example
+inside instructions cannot turn on fast pricing. An unreadable or invalid
+configuration supplies no fast default.
 When a log omits the model, check `turbotokens codex daily --json --offline`
 for `isFallback` on the model. A fallback price is an estimate.
 
