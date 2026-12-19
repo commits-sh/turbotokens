@@ -146,9 +146,7 @@ struct ProtoField<'a> {
 
 type ProtoResult<T> = std::result::Result<T, &'static str>;
 
-/// Parses one Antigravity conversation database in ascending generation order.
-pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
-    let fallback_timestamp = file_modified_timestamp(path);
+fn open_usage_snapshot(path: &Path) -> Result<sqlite::Connection> {
     let connection =
         sqlite::Connection::open_with_flags(path, sqlite::OpenFlags::new().with_read_only())
             .map_err(|error| {
@@ -157,14 +155,53 @@ pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent
                     path.display()
                 ))
             })?;
+    // Keep timestamps, model IDs and usage on the same committed version even
+    // if Antigravity updates multiple tables between queries. Closing this
+    // read-only connection releases the snapshot on success and error.
+    connection.execute("BEGIN DEFERRED").map_err(|error| {
+        cli_error(format!(
+            "Failed to start a read transaction on Antigravity database '{}': {error}",
+            path.display()
+        ))
+    })?;
+    Ok(connection)
+}
+
+/// Full reports must include every database. Give a writer a short chance
+/// to finish saving before failing the report. Live and statusline readers
+/// keep their immediate best-effort reads even across many locked files.
+pub(super) fn parse_sqlite_report(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+    let mut connection = open_usage_snapshot(path)?;
+    connection.set_busy_timeout(500).map_err(|error| {
+        cli_error(format!(
+            "Failed to set a read timeout for Antigravity database '{}': {error}",
+            path.display()
+        ))
+    })?;
+    parse_snapshot(path, connection)
+}
+
+pub(super) fn parse_sqlite_file(path: &Path) -> Result<Vec<AntigravityUsageEvent>> {
+    parse_snapshot(path, open_usage_snapshot(path)?)
+}
+
+/// Parses one Antigravity conversation database in ascending generation order.
+fn parse_snapshot(
+    path: &Path,
+    connection: sqlite::Connection,
+) -> Result<Vec<AntigravityUsageEvent>> {
     let session_id = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown")
         .to_string();
     let trajectory_timestamp = read_trajectory_timestamp(&connection, path)?;
+    // The first read above may have waited for a save. Use the file time
+    // after that wait so newly committed rows do not inherit the old date.
+    let fallback_timestamp = file_modified_timestamp(path);
     let generation_rows = read_generation_rows(&connection, path)?;
     let step_rows = read_step_rows(&connection, path)?;
+    drop(connection);
     let model_id_names = build_model_id_map(&generation_rows, &step_rows);
     let generation_model = generation_rows.iter().rev().find_map(|(_, metadata)| {
         db_row_model(
@@ -392,11 +429,10 @@ pub(super) struct DbModelResolver {
 
 impl DbModelResolver {
     pub(super) fn from_db(path: &Path) -> Option<Self> {
-        let connection =
-            sqlite::Connection::open_with_flags(path, sqlite::OpenFlags::new().with_read_only())
-                .ok()?;
+        let connection = open_usage_snapshot(path).ok()?;
         let generation_rows = read_generation_rows(&connection, path).ok()?;
         let step_rows = read_step_rows(&connection, path).unwrap_or_default();
+        drop(connection);
         let model_id_names = build_model_id_map(&generation_rows, &step_rows);
         let fallback_model = generation_rows
             .iter()
@@ -1876,7 +1912,7 @@ pub(super) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{UsageFixture, step_metadata_blob};
+    use super::test_support::{UsageFixture, create_database, metadata_blob, step_metadata_blob};
     use super::{
         API_PROVIDER_GOOGLE_GEMINI, ProtoField, ProtoValue, field_bytes, field_bytes_all,
         field_text, field_varint, missing_antigravity_pricing, model_candidates,
@@ -1884,6 +1920,46 @@ mod tests {
     };
     use crate::{PricingMap, TokenUsageRaw, cli::CostMode};
     use std::collections::HashMap;
+    use turbotokens_test_support::Fixture;
+
+    #[test]
+    fn generation_and_step_reads_share_one_snapshot_during_a_wal_commit() {
+        let fixture = Fixture::new();
+        let path = fixture.path("snapshot.db");
+        let usage = |input_tokens| {
+            Some(UsageFixture {
+                input_tokens,
+                ..Default::default()
+            })
+        };
+        let model = Some("gemini-4-neon");
+        let generation = metadata_blob(model, usage(100), None, &[]);
+        let step = step_metadata_blob(model, usage(200), None, &[], None);
+        create_database(&path, &[(1, generation)], &[], &[]);
+        let writer = sqlite::open(&path).unwrap();
+        writer.execute("PRAGMA journal_mode=WAL").unwrap();
+
+        let reader = super::open_usage_snapshot(&path).unwrap();
+        let generations = super::read_generation_rows(&reader, &path).unwrap();
+        assert_eq!(generations[0].1.usage.as_ref().unwrap().input_tokens, 100);
+
+        // Neither committed state contains both records.
+        writer
+            .execute("BEGIN IMMEDIATE; DELETE FROM gen_metadata")
+            .unwrap();
+        {
+            let mut insert = writer.prepare("INSERT INTO steps VALUES (1, ?1)").unwrap();
+            insert.bind((1, step.as_slice())).unwrap();
+            assert_eq!(insert.next().unwrap(), sqlite::State::Done);
+        }
+        writer.execute("COMMIT").unwrap();
+
+        assert!(super::read_step_rows(&reader, &path).unwrap().is_empty());
+        drop(reader);
+        let next = super::parse_sqlite_file(&path).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].input_tokens, 200);
+    }
 
     #[test]
     fn protobuf_scalars_use_last_duplicate_and_messages_keep_merge_order() {
