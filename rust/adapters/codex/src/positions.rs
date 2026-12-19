@@ -287,9 +287,7 @@ impl<V> Overlap<V> {
                 .entry(position.origin)
                 .or_insert(tier)
         };
-        if tier == CodexServiceTier::Standard {
-            *current = tier;
-        }
+        *current = current.merge(tier);
     }
 
     // A last-only row can enrich one known position, never add another.
@@ -362,12 +360,15 @@ impl<V> Overlap<V> {
                     continue;
                 }
                 let owner = group.owner(origin);
-                let (known, current) = resolved.entry(owner).or_insert((false, None));
-                if exact && !*known {
-                    *known = true;
+                // A recorded tier on a matching copy outranks a default
+                // even if the copy carries less session metadata.
+                let rank = (tier.recorded(), tier.recorded() && exact);
+                let (known, current) = resolved.entry(owner).or_insert((rank, None));
+                if rank > *known {
+                    *known = rank;
                     *current = None;
                 }
-                if exact == *known {
+                if rank == *known {
                     *current = merge_codex_service_tiers(*current, Some(tier));
                 }
             }
@@ -377,22 +378,29 @@ impl<V> Overlap<V> {
             if let (Some(aliases), Some(first)) = (&group.aliases, group.origin) {
                 for ids in aliases.interchangeable(first.id) {
                     let mut known = FxHashSet::default();
+                    let mut fallback = None;
                     let mut tier = None;
-                    for (&origin, &recorded) in evidence.clone() {
+                    for (&origin, &observed) in evidence.clone() {
                         if let Some(origin) = origin
                             && ids.contains(&origin.id)
                             && group.contains(origin)
                         {
-                            known.insert(origin.id);
-                            tier = merge_codex_service_tiers(tier, Some(recorded));
+                            if observed.recorded() {
+                                known.insert(origin.id);
+                            } else {
+                                fallback = merge_codex_service_tiers(fallback, Some(observed));
+                            }
+                            tier = merge_codex_service_tiers(tier, Some(observed));
                         }
                     }
                     if known.len() < ids.len() && tier == Some(CodexServiceTier::Fast) {
-                        tier = None;
+                        // A single priority setting cannot upgrade every
+                        // possible owner, but their defaults still apply.
+                        tier = fallback;
                     }
                     for id in ids {
                         let owner = (id != first.id).then_some(id);
-                        resolved.insert(owner, (true, tier));
+                        resolved.insert(owner, ((true, true), tier));
                     }
                 }
             }
@@ -575,6 +583,36 @@ mod tests {
         check_orders(&mut [(1, 1), (1, 2), (1, 3), (2, 1), (3, 1)], 0, 2);
         // This can require moving two earlier matches to free the third.
         check_orders(&mut [(2, 1), (3, 2), (1, 1), (2, 2), (3, 3)], 0, 3);
+    }
+
+    #[test]
+    fn ambiguous_priority_settings_retain_the_shared_default() {
+        use CodexServiceTier::{Fast, HomeFast, HomeStandard};
+        for fallback in [HomeFast, HomeStandard] {
+            let mut entries = Positions::default();
+            for (id, ms, tier) in [
+                (1, 1, Fast),
+                (2, 1, HomeFast),
+                (2, 2, HomeFast),
+                (3, 2, fallback),
+            ] {
+                entries.record(
+                    "request",
+                    Position {
+                        counter: 130,
+                        origin: Some(Origin {
+                            id,
+                            opened_ms: NonZeroI64::new(ms).unwrap(),
+                        }),
+                    },
+                    Some(tier),
+                    || Some(tier),
+                    |slot, corrected| *slot = corrected,
+                );
+            }
+            assert_eq!(entries.iter().count(), 2);
+            assert!(entries.iter().all(|(_, tier)| *tier == Some(fallback)));
+        }
     }
 
     #[test]

@@ -296,6 +296,10 @@ pub(super) fn visit_timed_file(
     let mut reader = BufReader::with_capacity(128 * 1024, file);
     let mut line = Vec::new();
     let session_id = codex_session_id(sessions_dir, path);
+    let home_tier = match mode {
+        ReadMode::Report(plan) => plan.home_tiers.for_directory(sessions_dir),
+        ReadMode::Parent { .. } => None,
+    };
     let mut previous_totals: Option<CodexRawUsage> = None;
     let mut current_model: Option<String> = None;
     let mut current_model_is_fallback = false;
@@ -343,12 +347,14 @@ pub(super) fn visit_timed_file(
         let Some(line_kind) = codex_line_usage_kind(&line) else {
             continue;
         };
-        let mut visit_filtered = |event: CodexTokenUsageEvent, position: Position, timed: bool| {
-            if replay.skip(path, &event) {
-                return Ok(());
-            }
-            visit(event, position, timed)
-        };
+        let mut visit_filtered =
+            |mut event: CodexTokenUsageEvent, position: Position, timed: bool| {
+                if replay.skip(path, &event) {
+                    return Ok(());
+                }
+                event.service_tier = event.service_tier.or(home_tier);
+                visit(event, position, timed)
+            };
         match line_kind {
             CodexLineKind::Session => {
                 let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(&line) else {

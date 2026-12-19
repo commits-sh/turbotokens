@@ -44,8 +44,9 @@ A new session header switches the active counter, model and tier, even
 when several sessions share a file. A copied parent header inside a fork
 stays part of its replay. When a partial copy supplies pricing metadata,
 the reader prefers the corresponding native ID and opening time. A copy
-with no header cannot override an identified session's tier. Conflicting
-tiers among interchangeable copies use the standard rate.
+with no header cannot override an identified session's recorded tier. A
+more detailed header alone cannot establish that a request used fast mode.
+Conflicting defaults among interchangeable copies use the standard rate.
 
 Relevant speed-setting event in Codex CLI 0.144.0 and later:
 
@@ -54,7 +55,7 @@ Relevant speed-setting event in Codex CLI 0.144.0 and later:
 - `payload.thread_settings.service_tier === "priority"` (or legacy `"fast"`) selects Fast.
 - `payload.thread_settings.service_tier === "default"` selects Standard. Codex Desktop spells the same tier `"standard"`; both appear in the same CLI version, so this is a value mapping and not a version split.
 - Token usage inherits the latest recognized setting in the rollout. A settings event without a `service_tier` key leaves the previous tier in place (auto-review threads emit these); a tier that is present but unrecognized clears it so a stale value is not inherited.
-- `thread_settings_applied` is not emitted per turn, so short rollouts carry no tier at all and stay unclassified for report policy to resolve.
+- `thread_settings_applied` is not emitted per turn. For unclassified turns, auto mode uses the default of the Codex home containing the log. Matching copies can still supply a recorded tier.
 
 Relevant MultiAgent V2 subagent replay markers:
 
