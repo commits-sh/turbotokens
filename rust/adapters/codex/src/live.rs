@@ -614,15 +614,37 @@ impl CodexLiveState {
         }
         // A paid row can match nothing when a copy's first cumulative
         // counter folded in usage the full log spreads over earlier turns.
-        // Its timestamp still marks where that session had been paid up to.
+        // The session whose rows up to that time add up to the paid counter
+        // is the one the copy had paid for, up to that time.
         let unmatched = paid
             .iter()
             .filter(|(_, count)| **count > 0)
-            .map(|((at, _), _)| *at)
-            .collect::<crate::fast::FxHashSet<_>>();
-        for row in &arrivals {
-            if unmatched.contains(&row.timestamp_ms) {
-                advance(fresh_id(row), row.timestamp_ms);
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        if !unmatched.is_empty() {
+            let mut sessions = crate::fast::FxHashMap::<String, Vec<(i64, u64)>>::default();
+            for row in &fresh.accepted {
+                sessions
+                    .entry(fresh_id(row))
+                    .or_default()
+                    .push((row.timestamp_ms, row.total_tokens()));
+            }
+            for (id, mut rows) in sessions {
+                rows.sort_unstable();
+                let mut sum = 0u64;
+                let prefix = rows
+                    .iter()
+                    .map(|&(at, tokens)| {
+                        sum = sum.saturating_add(tokens);
+                        (at, sum)
+                    })
+                    .collect::<Vec<_>>();
+                for &(at, tokens) in &unmatched {
+                    let end = prefix.partition_point(|&(row_at, _)| row_at <= at);
+                    if end > 0 && prefix[end - 1].1 == tokens {
+                        advance(id.clone(), at);
+                    }
+                }
             }
         }
         let replayed = |row: &LiveEvent| {
@@ -2185,8 +2207,12 @@ mod tests {
             );
 
             // A one-row cumulative copy pays its whole counter at once, so the
-            // full log repeats none of its rows. The paid time still marks the
-            // full log's prefix, and the new turn keeps its place.
+            // full log repeats none of its rows. The full log's rows up to the
+            // paid time add up to that counter, which marks its prefix; an
+            // unrelated session with a row at the same millisecond does not.
+            let collide = other
+                .replace("3ac8", "3ac9")
+                .replace(":02.000Z", ":04.000Z");
             let fixture = fs_fixture!({"sessions/b.jsonl": &rows[3]});
             let dir = fixture.path("sessions");
             let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
@@ -2198,9 +2224,10 @@ mod tests {
             let before = state.book.today_totals.total();
             fs::write(dir.join("a.jsonl"), &grown).unwrap();
             fs::write(dir.join("c.jsonl"), &other).unwrap();
+            fs::write(dir.join("d.jsonl"), &collide).unwrap();
             state.scan_sources(&sources, false, &mut events);
             assert_eq!(
-                state.book.today_totals.output_tokens, 290,
+                state.book.today_totals.output_tokens, 340,
                 "one row, with_last={with_last}"
             );
             let emitted: Vec<(i64, u64)> = events
@@ -2208,8 +2235,8 @@ mod tests {
                 .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
                 .collect();
             assert_eq!(
-                emitted.get(..2),
-                Some(&[(2, 550), (5, 330)][..]),
+                emitted.get(..3),
+                Some(&[(2, 550), (4, 550), (5, 330)][..]),
                 "one row, with_last={with_last}"
             );
             assert_eq!(
