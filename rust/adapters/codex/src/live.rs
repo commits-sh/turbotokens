@@ -1954,6 +1954,75 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_copy_read_before_its_full_log_counts_the_session_once() {
+        let line = |t: u32, kind: &str, payload: serde_json::Value| {
+            format!(
+                "{}\n",
+                json!({"timestamp": format!("2026-07-27T01:00:0{t}.000Z"), "type": kind, "payload": payload})
+            )
+        };
+        let count = |j: u64| {
+            json!({"input_tokens":100*j, "cached_input_tokens":20*j,
+            "output_tokens":10*j, "reasoning_output_tokens":2*j, "total_tokens":110*j})
+        };
+        let head = line(
+            0,
+            "session_meta",
+            json!({"id":"0198a8bb-9167-72e4-b71b-c6c2f03b3ac7",
+                "timestamp":"2026-07-27T01:00:00.000Z", "cwd":"/synthetic"}),
+        ) + &line(0, "turn_context", json!({"model":"gpt-5"}));
+        // Cumulative counters 15, 18, 18 (a repeated counter at a new time) and 21.
+        for with_last in [false, true] {
+            let rows: Vec<String> = [(1, 15, 15), (2, 18, 3), (3, 18, 3), (4, 21, 3)]
+                .into_iter()
+                .map(|(t, total, last)| {
+                    let mut info = json!({"model":"gpt-5", "total_token_usage": count(total)});
+                    if with_last {
+                        info["last_token_usage"] = count(last);
+                    }
+                    line(t, "event_msg", json!({"type":"token_count", "info": info}))
+                })
+                .collect();
+            let full = head.clone() + &rows.concat();
+            let copy = head.clone() + &rows[2..].concat();
+            let fixture = fs_fixture!({"sessions/a.jsonl": &full, "sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let shared = SharedArgs {
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let report = groups["2026-07-27"].models["gpt-5"].output_tokens;
+            assert_eq!(report, 210, "with_last={with_last}");
+
+            for copy_first in [true, false] {
+                let order = if copy_first {
+                    [("b.jsonl", &copy), ("a.jsonl", &full)]
+                } else {
+                    [("a.jsonl", &full), ("b.jsonl", &copy)]
+                };
+                // The stream starts with one file and discovers the other later.
+                let fixture = fs_fixture!({"sessions/.keep": ""});
+                let dir = fixture.path("sessions");
+                let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+                let mut state = live_state();
+                let mut events = Vec::new();
+                for (name, body) in order {
+                    fs::write(dir.join(name), body).unwrap();
+                    state.scan_sources(&sources, false, &mut events);
+                    state.live = true;
+                }
+                assert_eq!(
+                    state.book.today_totals.output_tokens, report,
+                    "with_last={with_last} copy_first={copy_first}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn retained_counters_survive_rotation_truncation_and_explicit_resets() {
         let first = cumulative(100, 40, 20, false);
         let second = cumulative(200, 60, 35, false);
