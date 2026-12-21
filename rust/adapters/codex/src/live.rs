@@ -577,7 +577,16 @@ impl CodexLiveState {
                 arrivals.push(row);
             }
         }
-        arrivals.sort_by_key(|row| row.timestamp_ms);
+        // Rows after everything already paid are new turns: they take the
+        // budget first, so a replayed prefix cannot crowd them out of the
+        // events and the rate. Older rows only fill what remains.
+        let frontier = self.accepted.iter().map(|row| row.timestamp_ms).max();
+        arrivals.sort_by_key(|row| {
+            (
+                frontier.is_some_and(|f| row.timestamp_ms <= f),
+                row.timestamp_ms,
+            )
+        });
         for row in arrivals {
             let tokens = row.total_tokens();
             if tokens <= added {
@@ -2019,6 +2028,42 @@ mod tests {
                     "with_last={with_last} copy_first={copy_first}"
                 );
             }
+
+            // The full log can arrive already holding a new turn. Only that
+            // turn is new spend: the replayed prefix must not take its place.
+            let mut info = json!({"model":"gpt-5", "total_token_usage": count(24)});
+            if with_last {
+                info["last_token_usage"] = count(3);
+            }
+            let grown =
+                full.clone() + &line(5, "event_msg", json!({"type":"token_count", "info": info}));
+            let fixture = fs_fixture!({"sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            fs::write(dir.join("a.jsonl"), &grown).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 240,
+                "with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            // The new turn comes first. With last-turn counters the copy never
+            // paid for t1, so t1 follows as late history; a cumulative copy's
+            // first counter already covered it.
+            let expected: &[(i64, u64)] = if with_last {
+                &[(5, 330), (1, 1650)]
+            } else {
+                &[(5, 330)]
+            };
+            assert_eq!(emitted, expected, "with_last={with_last}");
         }
     }
 
