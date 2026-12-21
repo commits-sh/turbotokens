@@ -577,16 +577,44 @@ impl CodexLiveState {
                 arrivals.push(row);
             }
         }
-        // Rows after everything already paid are new turns: they take the
-        // budget first, so a replayed prefix cannot crowd them out of the
-        // events and the rate. Older rows only fill what remains.
-        let frontier = self.accepted.iter().map(|row| row.timestamp_ms).max();
-        arrivals.sort_by_key(|row| {
-            (
-                frontier.is_some_and(|f| row.timestamp_ms <= f),
-                row.timestamp_ms,
-            )
-        });
+        // New turns take the budget first, so a replayed prefix cannot crowd
+        // them out of the events and the rate. Older rows only fill what
+        // remains. A row is new when it follows everything already paid for
+        // its logical session (timestamps rise within one session). A session
+        // with nothing paid is new unless a headerless copy, which cannot name
+        // its session, might cover it: then the latest paid row decides.
+        let logical = |files: &crate::fast::FxHashMap<PathBuf, CodexFileState>| {
+            files
+                .values()
+                .map(|file| {
+                    let id = file.logical_session_id.as_ref().unwrap_or(&file.session_id);
+                    (file.session_id.clone(), id.clone())
+                })
+                .collect::<crate::fast::FxHashMap<_, _>>()
+        };
+        let (paid_ids, fresh_ids) = (logical(&self.cursors), logical(&fresh.cursors));
+        let mut frontiers = crate::fast::FxHashMap::<&str, i64>::default();
+        for row in &self.accepted {
+            let id = paid_ids
+                .get(row.session_id.as_ref())
+                .map_or(row.session_id.as_ref(), String::as_str);
+            let latest = frontiers.entry(id).or_insert(row.timestamp_ms);
+            *latest = (*latest).max(row.timestamp_ms);
+        }
+        let global = self.accepted.iter().map(|row| row.timestamp_ms).max();
+        let headerless = self.provisional.iter().any(|(_, id)| id.is_none());
+        let replayed = |row: &LiveEvent| {
+            let id = fresh_ids
+                .get(row.session_id.as_ref())
+                .map_or(row.session_id.as_ref(), String::as_str);
+            let frontier = match frontiers.get(id) {
+                Some(&latest) => Some(latest),
+                None if headerless => global,
+                None => None,
+            };
+            frontier.is_some_and(|latest| row.timestamp_ms <= latest)
+        };
+        arrivals.sort_by_key(|row| (replayed(row), row.timestamp_ms));
         for row in arrivals {
             let tokens = row.total_tokens();
             if tokens <= added {
@@ -2064,6 +2092,46 @@ mod tests {
                 &[(5, 330)]
             };
             assert_eq!(emitted, expected, "with_last={with_last}");
+
+            // Another session can appear in the same scan with an earlier
+            // clock. Its turn is new spend even though older than paid rows.
+            let other = line(
+                0,
+                "session_meta",
+                json!({"id":"0198a8bb-9167-72e4-b71b-c6c2f03b3ac8",
+                    "timestamp":"2026-07-27T01:00:00.000Z", "cwd":"/synthetic"}),
+            ) + &line(0, "turn_context", json!({"model":"gpt-5"}))
+                + &line(
+                    2,
+                    "event_msg",
+                    json!({"type":"token_count", "info": {"model":"gpt-5",
+                        "total_token_usage": count(5), "last_token_usage": count(5)}}),
+                );
+            let fixture = fs_fixture!({"sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            fs::write(dir.join("a.jsonl"), &full).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 260,
+                "with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            let expected: &[(i64, u64)] = if with_last {
+                &[(2, 550), (1, 1650)]
+            } else {
+                &[(2, 550)]
+            };
+            assert_eq!(emitted, expected, "other session, with_last={with_last}");
         }
     }
 
