@@ -567,22 +567,13 @@ impl CodexLiveState {
         for row in &self.accepted {
             *paid.entry(key(row)).or_default() += 1;
         }
-        let mut arrivals = Vec::new();
-        for row in &fresh.accepted {
-            if let Some(count) = paid.get_mut(&key(row))
-                && *count > 0
-            {
-                *count -= 1;
-            } else {
-                arrivals.push(row);
-            }
-        }
         // New turns take the budget first, so a replayed prefix cannot crowd
         // them out of the events and the rate. Older rows only fill what
-        // remains. A row is new when it follows everything already paid for
-        // its logical session (timestamps rise within one session). A session
-        // with nothing paid is new unless a headerless copy, which cannot name
-        // its session, might cover it: then the latest paid row decides.
+        // remains. A row is replayed when it does not follow everything
+        // already paid for its logical session (timestamps rise within one
+        // session). A session also inherits the latest paid row it repeats:
+        // a headerless copy cannot name its session, but its rows reappear in
+        // the full log. A session that repeats nothing paid is new.
         let logical = |files: &crate::fast::FxHashMap<PathBuf, CodexFileState>| {
             files
                 .values()
@@ -593,26 +584,38 @@ impl CodexLiveState {
                 .collect::<crate::fast::FxHashMap<_, _>>()
         };
         let (paid_ids, fresh_ids) = (logical(&self.cursors), logical(&fresh.cursors));
-        let mut frontiers = crate::fast::FxHashMap::<&str, i64>::default();
+        let fresh_id = |row: &LiveEvent| {
+            fresh_ids
+                .get(row.session_id.as_ref())
+                .map_or(row.session_id.as_ref(), String::as_str)
+                .to_owned()
+        };
+        let mut frontiers = crate::fast::FxHashMap::<String, i64>::default();
+        let mut advance = |id: String, at: i64| {
+            let latest = frontiers.entry(id).or_insert(at);
+            *latest = (*latest).max(at);
+        };
         for row in &self.accepted {
             let id = paid_ids
                 .get(row.session_id.as_ref())
                 .map_or(row.session_id.as_ref(), String::as_str);
-            let latest = frontiers.entry(id).or_insert(row.timestamp_ms);
-            *latest = (*latest).max(row.timestamp_ms);
+            advance(id.to_owned(), row.timestamp_ms);
         }
-        let global = self.accepted.iter().map(|row| row.timestamp_ms).max();
-        let headerless = self.provisional.iter().any(|(_, id)| id.is_none());
+        let mut arrivals = Vec::new();
+        for row in &fresh.accepted {
+            if let Some(count) = paid.get_mut(&key(row))
+                && *count > 0
+            {
+                *count -= 1;
+                advance(fresh_id(row), row.timestamp_ms);
+            } else {
+                arrivals.push(row);
+            }
+        }
         let replayed = |row: &LiveEvent| {
-            let id = fresh_ids
-                .get(row.session_id.as_ref())
-                .map_or(row.session_id.as_ref(), String::as_str);
-            let frontier = match frontiers.get(id) {
-                Some(&latest) => Some(latest),
-                None if headerless => global,
-                None => None,
-            };
-            frontier.is_some_and(|latest| row.timestamp_ms <= latest)
+            frontiers
+                .get(&fresh_id(row))
+                .is_some_and(|&latest| row.timestamp_ms <= latest)
         };
         arrivals.sort_by_key(|row| (replayed(row), row.timestamp_ms));
         for row in arrivals {
@@ -2132,6 +2135,41 @@ mod tests {
                 &[(2, 550)]
             };
             assert_eq!(emitted, expected, "other session, with_last={with_last}");
+
+            // A headerless copy cannot name its session. Its full log still
+            // repeats the copy's rows, so only that log's prefix is replayed;
+            // the unrelated session keeps its place.
+            let bare = rows[2..].concat();
+            let fixture = fs_fixture!({"sessions/b.jsonl": &bare});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            let before = state.book.today_totals.total();
+            fs::write(dir.join("a.jsonl"), &full).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 260,
+                "headerless, with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            assert_eq!(
+                emitted.first(),
+                Some(&(2, 550)),
+                "headerless, with_last={with_last}"
+            );
+            assert_eq!(
+                emitted.iter().map(|(_, tokens)| tokens).sum::<u64>(),
+                state.book.today_totals.total() - before,
+                "headerless, with_last={with_last}: {emitted:?}"
+            );
         }
     }
 
