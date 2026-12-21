@@ -612,6 +612,19 @@ impl CodexLiveState {
                 arrivals.push(row);
             }
         }
+        // A paid row can match nothing when a copy's first cumulative
+        // counter folded in usage the full log spreads over earlier turns.
+        // Its timestamp still marks where that session had been paid up to.
+        let unmatched = paid
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|((at, _), _)| *at)
+            .collect::<crate::fast::FxHashSet<_>>();
+        for row in &arrivals {
+            if unmatched.contains(&row.timestamp_ms) {
+                advance(fresh_id(row), row.timestamp_ms);
+            }
+        }
         let replayed = |row: &LiveEvent| {
             frontiers
                 .get(&fresh_id(row))
@@ -2169,6 +2182,40 @@ mod tests {
                 emitted.iter().map(|(_, tokens)| tokens).sum::<u64>(),
                 state.book.today_totals.total() - before,
                 "headerless, with_last={with_last}: {emitted:?}"
+            );
+
+            // A one-row cumulative copy pays its whole counter at once, so the
+            // full log repeats none of its rows. The paid time still marks the
+            // full log's prefix, and the new turn keeps its place.
+            let fixture = fs_fixture!({"sessions/b.jsonl": &rows[3]});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            let before = state.book.today_totals.total();
+            fs::write(dir.join("a.jsonl"), &grown).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 290,
+                "one row, with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            assert_eq!(
+                emitted.get(..2),
+                Some(&[(2, 550), (5, 330)][..]),
+                "one row, with_last={with_last}"
+            );
+            assert_eq!(
+                emitted.iter().map(|(_, tokens)| tokens).sum::<u64>(),
+                state.book.today_totals.total() - before,
+                "one row, with_last={with_last}: {emitted:?}"
             );
         }
     }
