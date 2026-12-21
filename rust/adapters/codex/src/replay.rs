@@ -12,14 +12,15 @@ use turbotokens_adapter_common::live::snapshot::{SourceFile, Stamp};
 
 use crate::{CodexRawUsage, TimestampMs, parse_ts_timestamp};
 
-use super::parser::{ReadMode, codex_value_timestamp, visit_timed_file};
+use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
 use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
     single_thread: bool,
-    parents: OnceLock<HashMap<String, Vec<Parent>>>,
+    parents: OnceLock<HashMap<String, Copies>>,
+    anonymous: OnceLock<Box<CopyStarts>>,
 }
 
 // Retain only native IDs and offsets across live scans. Parent usage and
@@ -27,6 +28,12 @@ pub(super) struct CodexReplayPlan {
 type Segments = Vec<(String, u64)>;
 
 pub(super) type HeaderCache = HashMap<PathBuf, (Stamp, Segments)>;
+
+#[derive(Default)]
+struct Copies {
+    segments: Vec<Parent>,
+    starts: OnceLock<Box<CopyStarts>>,
+}
 
 struct Parent {
     file: usize,
@@ -55,10 +62,40 @@ impl CodexReplayPlan {
                 .collect(),
             single_thread,
             parents: OnceLock::new(),
+            anonymous: OnceLock::new(),
         }
     }
 
-    // LiveScan creates a plan only when a newly discovered fork needs it.
+    // Only matching session IDs need to reconstruct the context of a
+    // partial copy. Headerless openings have to match across all files.
+    pub(super) fn copy_starts(&self, id: Option<&str>) -> Option<&CopyStarts> {
+        if self.files.len() < 2 {
+            return None;
+        }
+        let Some(id) = id else {
+            return Some(self.anonymous.get_or_init(|| {
+                Box::new(CopyStarts::collect(
+                    self.files
+                        .iter()
+                        .map(|(path, dir)| (path.as_path(), dir.as_path(), 0)),
+                    None,
+                ))
+            }));
+        };
+        let parents = self.parents.get_or_init(|| self.index(None)).get(id)?;
+        if parents.segments.len() < 2 {
+            return None;
+        }
+        Some(parents.starts.get_or_init(|| {
+            let sources = parents.segments.iter().map(|parent| {
+                let (path, dir) = &self.files[parent.file];
+                (path.as_path(), dir.as_path(), parent.offset)
+            });
+            Box::new(CopyStarts::collect(sources, Some(id)))
+        }))
+    }
+
+    // LiveScan creates a plan only when a newly discovered fork or copy needs it.
     pub(super) fn with_cache(self, cache: &mut HeaderCache) -> Self {
         self.parents.get_or_init(|| self.index(Some(cache)));
         self
@@ -80,8 +117,8 @@ impl CodexReplayPlan {
             // No parent log: try the rewritten-burst heuristic for this child.
             return Some(Vec::new());
         };
-        let mut prefixes = Vec::with_capacity(parents.len());
-        for parent in parents {
+        let mut prefixes = Vec::with_capacity(parents.segments.len());
+        for parent in &parents.segments {
             let stream = parent.usage.get_or_init(|| {
                 let (path, dir) = &self.files[parent.file];
                 read_parent_usage(dir, path, id, parent.offset)
@@ -110,7 +147,7 @@ impl CodexReplayPlan {
         Some(prefixes)
     }
 
-    fn index(&self, mut cache: Option<&mut HeaderCache>) -> HashMap<String, Vec<Parent>> {
+    fn index(&self, mut cache: Option<&mut HeaderCache>) -> HashMap<String, Copies> {
         let old = cache.as_deref();
         let read = |files: &[(PathBuf, PathBuf)]| {
             files
@@ -155,7 +192,8 @@ impl CodexReplayPlan {
             for (id, offset) in segments {
                 parents
                     .entry(id)
-                    .or_insert_with(|| Vec::with_capacity(1))
+                    .or_insert_with(Copies::default)
+                    .segments
                     .push(Parent {
                         file,
                         offset,
@@ -195,17 +233,26 @@ fn read_parent_usage(dir: &Path, path: &Path, id: &str, offset: u64) -> ParentUs
     // Read untrimmed history, including the parent's own inherited turns.
     // This never follows another fork or re-enters an in-progress OnceLock.
     let mut stream = ParentUsage::default();
-    let _ = visit_timed_file(dir, path, ReadMode::Parent { id, offset }, |event, _, _| {
-        stream.timestamps.push(parse_ts_timestamp(&event.timestamp));
-        stream.usage.push(CodexRawUsage {
-            input_tokens: event.input_tokens,
-            cached_input_tokens: event.cached_input_tokens,
-            output_tokens: event.output_tokens,
-            reasoning_output_tokens: event.reasoning_output_tokens,
-            total_tokens: event.total_tokens,
-        });
-        Ok(())
-    });
+    let _ = visit_timed_file(
+        dir,
+        path,
+        ReadMode::Parent {
+            id,
+            offset,
+            starts: None,
+        },
+        |event, _, _| {
+            stream.timestamps.push(parse_ts_timestamp(&event.timestamp));
+            stream.usage.push(CodexRawUsage {
+                input_tokens: event.input_tokens,
+                cached_input_tokens: event.cached_input_tokens,
+                output_tokens: event.output_tokens,
+                reasoning_output_tokens: event.reasoning_output_tokens,
+                total_tokens: event.total_tokens,
+            });
+            Ok(())
+        },
+    );
     stream
 }
 

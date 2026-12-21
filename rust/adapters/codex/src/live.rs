@@ -25,8 +25,9 @@ use crate::{
 };
 
 use super::parser::{
-    CodexLineKind, CodexReplayState, add_codex_exec_event, add_codex_exec_event_from_value,
-    codex_line_usage_kind, codex_session_id, file_modified_timestamp, visit_codex_session_entry,
+    CodexBaseline, CodexLineKind, CodexReplayState, Opening, add_codex_exec_event,
+    add_codex_exec_event_from_value, codex_line_usage_kind, codex_session_id,
+    file_modified_timestamp, visit_codex_session_entry,
 };
 use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
@@ -35,7 +36,7 @@ use super::positions::{Origin, Position};
 use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderCache, HeaderTracker};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
-    CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
+    CodexModelUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
     aggregate::{CodexEventKey, add_model_usage, codex_event_key},
     calculate_codex_model_cost, resolve_codex_speed,
 };
@@ -60,6 +61,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     state.wake = turbotokens_adapter_common::live::WriteWake::new(args.on_write);
     if args.insights {
         state.book.enable_insights();
+        state.insights = true;
     }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
@@ -265,7 +267,12 @@ struct LiveScan<'a> {
     replay_headers: RefCell<HeaderCache>,
 }
 
-type ParsedEvent = (CodexTokenUsageEvent, Option<Position>, bool);
+type ParsedEvent = (
+    CodexTokenUsageEvent,
+    Option<Position>,
+    bool,
+    Option<Box<Opening>>,
+);
 
 // A notification can split a replay burst after its first row. Keep only that
 // row until the next usage, session boundary or quiet scan. Resolve the parent
@@ -302,8 +309,8 @@ impl ForkStart {
 }
 
 impl LiveScan<'_> {
-    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
-        let plan = self.replay.get_or_init(|| {
+    fn plan(&self) -> &CodexReplayPlan {
+        self.replay.get_or_init(|| {
             CodexReplayPlan::new(
                 self.groups
                     .iter()
@@ -311,8 +318,11 @@ impl LiveScan<'_> {
                 self.single_thread,
             )
             .with_cache(&mut self.replay_headers.borrow_mut())
-        });
-        CodexReplayState::for_session(plan, header, |prefix| Cow::Owned(prefix.to_vec()))
+        })
+    }
+
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
+        CodexReplayState::for_session(self.plan(), header, |prefix| Cow::Owned(prefix.to_vec()))
     }
 }
 
@@ -327,7 +337,7 @@ struct CodexFileState {
     fork: CodexReplayState<'static>,
     fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
-    previous_totals: Option<CodexRawUsage>,
+    previous_totals: Option<CodexBaseline>,
     current_model: Option<String>,
     current_model_is_fallback: bool,
     current_service_tier: Option<CodexServiceTier>,
@@ -420,6 +430,8 @@ struct CodexLiveState {
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
     replay_headers: HeaderCache,
+    provisional: Vec<(Box<Opening>, Option<String>)>,
+    insights: bool,
     /// Every accepted event, kept so the "today" bucket can be rebuilt at
     /// midnight in the configured timezone.
     accepted: Vec<LiveEvent>,
@@ -448,6 +460,8 @@ impl CodexLiveState {
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
             replay_headers: HeaderCache::default(),
+            provisional: Vec::new(),
+            insights: false,
             tz,
             wake: Default::default(),
             totals_only: false,
@@ -479,14 +493,107 @@ impl CodexLiveState {
             replay: OnceCell::new(),
             replay_headers: RefCell::new(std::mem::take(&mut self.replay_headers)),
         };
-        for group in &groups {
+        let discovered = self.live
+            && !self.provisional.is_empty()
+            && groups
+                .iter()
+                .flat_map(|group| &group.files)
+                .any(|path| !self.cursors.contains_key(path));
+        if !discovered || !self.restore_copies(&scan, events) {
+            self.read_groups(&scan, events);
+        }
+        self.replay_headers = scan.replay_headers.into_inner();
+    }
+
+    fn read_groups(&mut self, scan: &LiveScan<'_>, events: &mut Vec<LiveEvent>) {
+        for group in scan.groups {
             for path in &group.files {
                 if let Ok(metadata) = fs::metadata(path) {
-                    self.poll_scan_file(&scan, &group.dir, path, &metadata, events);
+                    self.poll_scan_file(scan, &group.dir, path, &metadata, events);
                 }
             }
         }
-        self.replay_headers = scan.replay_headers.into_inner();
+    }
+
+    // A fragment may be the only available copy when the stream starts.
+    // Only a newly discovered log with an exact match *after* an earlier
+    // counter can change that payment. Never replay a prefix into the rate.
+    fn restore_copies(&mut self, scan: &LiveScan<'_>, events: &mut Vec<LiveEvent>) -> bool {
+        if !self
+            .provisional
+            .iter()
+            .any(|(key, id)| key.context(scan.plan(), id.as_deref()).is_some())
+        {
+            return false;
+        }
+        let mut fresh = Self::new(
+            &SharedArgs {
+                mode: CostMode::Display,
+                offline: true,
+                ..SharedArgs::default()
+            },
+            AlertThresholds::default(),
+        );
+        fresh.book.today.clone_from(&self.book.today);
+        if self.insights {
+            fresh.book.enable_insights();
+        }
+        fresh.totals_only = true;
+        fresh.tz.clone_from(&self.tz);
+        fresh.speed = self.speed;
+        fresh.pricing = self.pricing.take();
+        fresh.read_groups(scan, &mut Vec::new());
+        self.pricing = fresh.pricing;
+        // A missing, truncated or replaced input cannot invalidate usage
+        // the stream has already observed.
+        if !self.cursors.iter().all(|(path, old)| {
+            fresh.cursors.get(path).is_some_and(|new| {
+                old.identity == new.identity && new.cursor.position() >= old.cursor.position()
+            })
+        }) {
+            return false;
+        }
+        let total = |rows: &[LiveEvent]| {
+            rows.iter()
+                .fold(0u64, |sum, event| sum.saturating_add(event.total_tokens()))
+        };
+        let Some(mut added) = total(&fresh.accepted).checked_sub(total(&self.accepted)) else {
+            return false;
+        };
+        // Reassigning usage to a model is not a new turn. Match multiplicity
+        // before budgeting for a prefix that had been charged in one piece.
+        let key = |row: &LiveEvent| (row.timestamp_ms, row.total_tokens());
+        let mut paid = crate::fast::FxHashMap::<_, usize>::default();
+        for row in &self.accepted {
+            *paid.entry(key(row)).or_default() += 1;
+        }
+        let mut arrivals = Vec::new();
+        for row in &fresh.accepted {
+            if let Some(count) = paid.get_mut(&key(row))
+                && *count > 0
+            {
+                *count -= 1;
+            } else {
+                arrivals.push(row);
+            }
+        }
+        arrivals.sort_by_key(|row| row.timestamp_ms);
+        for row in arrivals {
+            let tokens = row.total_tokens();
+            if tokens <= added {
+                added -= tokens;
+                self.burn.record(row.timestamp_ms, tokens);
+                if !self.totals_only {
+                    events.push(row.clone());
+                }
+            }
+        }
+        self.provisional = fresh.provisional;
+        self.book = fresh.book;
+        self.cursors = fresh.cursors;
+        self.accepted = fresh.accepted;
+        self.sources_by_event = fresh.sources_by_event;
+        true
     }
 
     fn feed_scan_bytes(
@@ -508,9 +615,16 @@ impl CodexLiveState {
             (Arc::clone(&file.project), file.file_id)
         };
         let home_tier = self.home_tiers.for_directory(dir);
-        for (mut event, position, timed) in parsed {
+        for (mut event, position, timed, opening) in parsed {
             event.service_tier = event.service_tier.or(home_tier);
+            let before = self.accepted.len();
             self.accept_event(event, position, timed, &project, file_id, events);
+            if let Some(start) = opening
+                && self.accepted.len() != before
+            {
+                self.provisional
+                    .push((start, self.cursors[path].logical_session_id.clone()));
+            }
         }
     }
 
@@ -617,6 +731,11 @@ impl CodexLiveState {
             && let Cow::Owned(name) = crate::model_aliases::resolve_model_name(model)
         {
             *model = name;
+        }
+        // The live book meters input and output directly. A different
+        // total convention on a partial copy cannot change that usage.
+        if position.is_some_and(|p| p.counter != 0) {
+            event.total_tokens = event.input_tokens.saturating_add(event.output_tokens);
         }
         let key = codex_event_key(
             &event,
@@ -903,6 +1022,31 @@ fn feed_file(
                         );
                         return;
                     }
+                    if previous_totals.is_none()
+                        && (scan.groups.len() > 1
+                            || scan.groups.first().is_some_and(|g| g.files.len() > 1))
+                        && let Some(context) = super::parser::opening_context(
+                            path,
+                            logical_session_id.as_deref(),
+                            *origin,
+                            &value,
+                            || scan.plan(),
+                        )
+                    {
+                        *previous_totals = Some(context.restore(
+                            current_model,
+                            current_model_is_fallback,
+                            current_service_tier,
+                        ));
+                    }
+                    let mut opening = if previous_totals.is_none()
+                        && fork_start.is_none()
+                        && matches!(fork, CodexReplayState::Done)
+                    {
+                        Opening::unresolved(*origin, &value)
+                    } else {
+                        None
+                    };
                     let _ = visit_codex_session_entry(
                         session_id,
                         value,
@@ -918,10 +1062,12 @@ fn feed_file(
                             if let Some(start) = fork_start
                                 && start.first.is_none()
                             {
-                                start.first =
-                                    Some((std::time::Instant::now(), (event, position, true)));
+                                start.first = Some((
+                                    std::time::Instant::now(),
+                                    (event, position, true, None),
+                                ));
                             } else if !fork.skip(path, &event) {
-                                parsed.push((event, position, true));
+                                parsed.push((event, position, true, opening.take()));
                             }
                             Ok(())
                         },
@@ -953,7 +1099,7 @@ fn feed_file(
                         start.resolve(scan, path, fork, parsed);
                     }
                     if !fork.skip(path, &event) {
-                        parsed.push((event, None, timed));
+                        parsed.push((event, None, timed, None));
                     }
                     Ok(())
                 };

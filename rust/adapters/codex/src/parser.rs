@@ -14,7 +14,7 @@ use crate::{
     CodexRawUsage, CodexServiceTier, CodexTokenUsageEvent, Result, TimestampMs, parse_ts_timestamp,
 };
 
-use super::positions::Position;
+use super::positions::{Origin, Position};
 use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderTracker};
 use super::types::{
     CodexInfo, CodexLogEntry, CodexModelMetadata, CodexPayload, CodexResultFields,
@@ -260,7 +260,12 @@ pub(super) fn has_logged_usage(line: &[u8]) -> bool {
 
 pub(super) enum ReadMode<'a> {
     Report(&'a CodexReplayPlan),
-    Parent { id: &'a str, offset: u64 },
+    Anonymous(&'a mut CopyStarts),
+    Parent {
+        id: &'a str,
+        offset: u64,
+        starts: Option<&'a mut CopyStarts>,
+    },
 }
 
 /// Visits every usage event in a Codex session log.
@@ -281,7 +286,7 @@ pub(super) fn visit_codex_session_file(
 pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
-    mode: ReadMode<'_>,
+    mut mode: ReadMode<'_>,
     mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
     let Ok(mut file) = fs::File::open(path) else {
@@ -298,9 +303,9 @@ pub(super) fn visit_timed_file(
     let session_id = codex_session_id(sessions_dir, path);
     let home_tier = match mode {
         ReadMode::Report(plan) => plan.home_tiers.for_directory(sessions_dir),
-        ReadMode::Parent { .. } => None,
+        ReadMode::Anonymous(_) | ReadMode::Parent { .. } => None,
     };
-    let mut previous_totals: Option<CodexRawUsage> = None;
+    let mut previous_totals = None;
     let mut current_model: Option<String> = None;
     let mut current_model_is_fallback = false;
     let mut current_service_tier = None;
@@ -308,6 +313,7 @@ pub(super) fn visit_timed_file(
     let mut replay = CodexReplayState::default();
     let mut headers = HeaderTracker::default();
     let mut active_session = None;
+    let mut first = None;
     let mut origin = None;
 
     loop {
@@ -329,6 +335,7 @@ pub(super) fn visit_timed_file(
             // The first header also ends any anonymous segment preceding it.
             if active_session.as_deref() != Some(id) {
                 previous_totals = None;
+                first = None;
                 current_model = None;
                 current_model_is_fallback = false;
                 current_service_tier = None;
@@ -360,6 +367,44 @@ pub(super) fn visit_timed_file(
                 let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(&line) else {
                     continue;
                 };
+                match &mut mode {
+                    ReadMode::Report(plan) if previous_totals.is_none() => {
+                        if let Some(context) =
+                            opening_context(path, active_session.as_deref(), origin, &value, || {
+                                plan
+                            })
+                        {
+                            previous_totals = Some(context.restore(
+                                &mut current_model,
+                                &mut current_model_is_fallback,
+                                &mut current_service_tier,
+                            ));
+                        }
+                    }
+                    ReadMode::Parent {
+                        starts: Some(starts),
+                        ..
+                    }
+                    | ReadMode::Anonymous(starts) => {
+                        if let Some(key) = Opening::new(origin, &value) {
+                            if let Some(baseline) = previous_totals {
+                                if first != Some(key) {
+                                    starts.note(
+                                        key,
+                                        baseline,
+                                        current_model
+                                            .as_deref()
+                                            .filter(|_| !current_model_is_fallback),
+                                        current_service_tier,
+                                    );
+                                }
+                            } else {
+                                first = Some(key);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 visit_codex_session_entry(
                     &session_id,
                     value,
@@ -409,7 +454,7 @@ pub(super) fn visit_timed_file(
 pub(super) fn visit_codex_session_entry(
     session_id: &str,
     value: CodexSessionLogEntry<'_>,
-    previous_totals: &mut Option<CodexRawUsage>,
+    previous_totals: &mut Option<CodexBaseline>,
     current_model: &mut Option<String>,
     current_model_is_fallback: &mut bool,
     current_service_tier: &mut Option<CodexServiceTier>,
@@ -451,20 +496,30 @@ pub(super) fn visit_codex_session_entry(
         return Ok(());
     }
     let info = payload.info.as_ref();
-    let total_usage = info.and_then(|info| info.total_token_usage.as_ref().copied());
-    let cumulative_advanced = total_usage
+    let last = info.and_then(|info| info.last_token_usage);
+    let mut total_usage = info.and_then(|info| info.total_token_usage);
+    let previous = previous_totals
         .as_ref()
-        .is_none_or(|total_usage| previous_totals.as_ref() != Some(total_usage));
-    let raw_usage = info
-        .and_then(|info| info.last_token_usage.as_ref().copied())
-        .filter(|_| cumulative_advanced)
-        .or_else(|| {
-            total_usage
-                .as_ref()
-                .map(|usage| subtract_codex_raw_usage(usage, previous_totals.as_ref()))
+        .map(|p| p.before(total_usage.as_ref()));
+    let mut initial_report = None;
+    if let Some(current) = &mut total_usage {
+        let reported = current.total_tokens;
+        reconcile_codex_total(current, previous.as_ref(), last.as_ref());
+        if previous.is_none() && current.total_tokens != reported {
+            initial_report = Some(reported);
+        }
+    }
+    let cumulative_advanced = total_usage.is_none() || total_usage != previous;
+    let raw_usage = last.filter(|_| cumulative_advanced).or_else(|| {
+        total_usage
+            .as_ref()
+            .map(|usage| subtract_codex_raw_usage(usage, previous.as_ref()))
+    });
+    if cumulative_advanced && let Some(usage) = total_usage {
+        *previous_totals = Some(CodexBaseline {
+            usage,
+            initial_report,
         });
-    if let Some(total_usage) = total_usage {
-        *previous_totals = Some(total_usage);
     }
     let Some(raw_usage) = raw_usage else {
         return Ok(());
@@ -485,7 +540,15 @@ pub(super) fn visit_codex_session_entry(
     // Equal deltas at one timestamp may be separate requests. Use the
     // position in the cumulative counter to distinguish them across copies.
     // Use the ending position so zero is reserved for an unknown position.
-    let position = total_usage.map_or(0, |usage| usage.total_tokens);
+    // A partial copy may infer a correction from its explicit turn while
+    // a complete log establishes a different reporting convention. Match
+    // those positions at least as far along as the recorded components.
+    // This key is private to deduplication, separate from the billed total.
+    let position = total_usage.map_or(0, |usage| {
+        usage
+            .total_tokens
+            .max(usage.input_tokens.saturating_add(usage.output_tokens))
+    });
     visit(
         CodexTokenUsageEvent {
             session_id: session_id.to_string(),
@@ -1188,6 +1251,294 @@ pub(super) fn file_modified_timestamp(path: &Path) -> String {
             ))
         })
         .unwrap_or_else(|| crate::format_rfc3339_millis(TimestampMs::UNIX_EPOCH))
+}
+
+// Exports may start at a later cumulative checkpoint. A headerless
+// fragment has no origin, so only an unambiguous match on the time and
+// every raw counter can supply the missing predecessor.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(super) struct Opening {
+    origin: Option<Origin>,
+    at: TimestampMs,
+    usage: CodexRawUsage,
+}
+
+impl Opening {
+    pub(super) fn unresolved(
+        origin: Option<Origin>,
+        value: &CodexSessionLogEntry<'_>,
+    ) -> Option<Box<Self>> {
+        let key = Self::new(origin, value)?;
+        let info = value.payload.as_ref()?.info.as_ref()?;
+        // A complete first turn is already its own baseline.
+        (info.last_token_usage != Some(key.usage)).then(|| Box::new(key))
+    }
+
+    pub(super) fn context<'a>(
+        &self,
+        plan: &'a CodexReplayPlan,
+        id: Option<&str>,
+    ) -> Option<&'a CopyContext> {
+        match plan.copy_starts(id)?.entries.get(self)? {
+            Evidence::Found(context) => Some(context),
+            _ => None,
+        }
+    }
+
+    fn new(origin: Option<Origin>, value: &CodexSessionLogEntry<'_>) -> Option<Self> {
+        let payload = value.payload.as_ref()?;
+        if value.entry_type.as_deref() != Some("event_msg")
+            || payload.payload_type.as_deref() != Some("token_count")
+        {
+            return None;
+        }
+        let info = payload.info.as_ref()?;
+        let usage = info.total_token_usage?;
+        let at = parse_ts_timestamp(&codex_session_timestamp(value.timestamp.as_ref())?)?;
+        Some(Self { origin, at, usage })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct CopyContext {
+    baseline: CodexBaseline,
+    model: Option<String>,
+    tier: Option<CodexServiceTier>,
+}
+
+impl CopyContext {
+    pub(super) fn restore(
+        &self,
+        model: &mut Option<String>,
+        fallback: &mut bool,
+        tier: &mut Option<CodexServiceTier>,
+    ) -> CodexBaseline {
+        if let Some(reliable) = &self.model {
+            *model = Some(reliable.clone());
+            *fallback = false;
+        }
+        if tier.is_none() {
+            *tier = self.tier;
+        }
+        self.baseline
+    }
+}
+
+#[derive(Default)]
+enum Evidence {
+    #[default]
+    Wanted,
+    Found(CopyContext),
+    Ambiguous,
+}
+
+#[derive(Default)]
+pub(super) struct CopyStarts {
+    anonymous: bool,
+    entries: crate::fast::FxHashMap<Opening, Evidence>,
+}
+
+impl CopyStarts {
+    // Keep at most one entry per opening. A partial copy can start on an
+    // ordinary turn, an idle checkpoint, or a reset. Restore the exact
+    // state from the source and let the usual parser distinguish them.
+    pub(super) fn collect<'a>(
+        files: impl Iterator<Item = (&'a Path, &'a Path, u64)> + Clone,
+        id: Option<&str>,
+    ) -> Self {
+        let mut starts = Self {
+            anonymous: id.is_none(),
+            ..Self::default()
+        };
+        for (path, _, offset) in files.clone() {
+            if let Some(opening) = file_opening(path, offset, id) {
+                starts.entries.entry(opening).or_default();
+            }
+        }
+        if !starts.entries.is_empty() {
+            for (path, dir, offset) in files {
+                let mode = match id {
+                    Some(id) => ReadMode::Parent {
+                        id,
+                        offset,
+                        starts: Some(&mut starts),
+                    },
+                    None => ReadMode::Anonymous(&mut starts),
+                };
+                let _ = visit_timed_file(dir, path, mode, |_, _, _| Ok(()));
+            }
+        }
+        starts
+    }
+
+    fn note(
+        &mut self,
+        key: Opening,
+        baseline: CodexBaseline,
+        model: Option<&str>,
+        tier: Option<CodexServiceTier>,
+    ) {
+        let key = if self.anonymous {
+            Opening {
+                origin: None,
+                ..key
+            }
+        } else {
+            key
+        };
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return;
+        };
+        let context = CopyContext {
+            baseline,
+            model: model.map(str::to_owned),
+            tier,
+        };
+        match entry {
+            Evidence::Wanted => *entry = Evidence::Found(context),
+            Evidence::Found(old) if old.baseline != context.baseline => {
+                *entry = Evidence::Ambiguous
+            }
+            Evidence::Found(old) => {
+                if old.model != context.model {
+                    old.model = None;
+                }
+                if old.tier != context.tier {
+                    old.tier = None;
+                }
+            }
+            Evidence::Ambiguous => {}
+        }
+    }
+}
+
+fn plan_filename_matches(path: &Path, id: &str) -> bool {
+    id.len() == 36
+        && path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|stem| stem.starts_with("rollout-") && stem.ends_with(id))
+}
+
+pub(super) fn opening_context<'a>(
+    path: &Path,
+    id: Option<&str>,
+    origin: Option<Origin>,
+    value: &CodexSessionLogEntry<'_>,
+    plan: impl FnOnce() -> &'a CodexReplayPlan,
+) -> Option<&'a CopyContext> {
+    let key = Opening::new(origin, value)?;
+    if value.payload.as_ref()?.info.as_ref()?.last_token_usage == Some(key.usage)
+        && id.is_some_and(|id| plan_filename_matches(path, id))
+    {
+        return None;
+    }
+    key.context(plan(), id)
+}
+
+fn file_opening(path: &Path, offset: u64, id: Option<&str>) -> Option<Opening> {
+    let mut file = fs::File::open(path).ok()?;
+    if offset != 0 {
+        file.seek(SeekFrom::Start(offset)).ok()?;
+    }
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut headers = HeaderTracker::default();
+    let mut origin = None;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if let Some(header) = headers.header(&line) {
+            if id.is_none() || header.session_id.as_deref() != id {
+                return None;
+            }
+            origin = header.origin;
+            continue;
+        }
+        if matches!(codex_line_usage_kind(&line), Some(CodexLineKind::Session))
+            && let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(&line)
+            && let Some(key) = Opening::new(origin, &value)
+        {
+            return Some(key);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CodexBaseline {
+    usage: CodexRawUsage,
+    // A partial copy can start on a turn that only appears to have fallen.
+    // Keep its original reading until the next distinct counter arrives.
+    initial_report: Option<u64>,
+}
+
+impl CodexBaseline {
+    fn before(&self, next: Option<&CodexRawUsage>) -> CodexRawUsage {
+        let mut prior = self.usage;
+        // A partial copy can start mid-session with a different reporting
+        // convention. Use the original baseline unless the next increase
+        // agrees with the inferred one.
+        if let (Some(raw), Some(next)) = (self.initial_report, next)
+            && next.total_tokens > raw
+            && next.input_tokens >= prior.input_tokens
+            && next.output_tokens >= prior.output_tokens
+            && (next.input_tokens - prior.input_tokens)
+                .checked_add(next.output_tokens - prior.output_tokens)
+                .and_then(|growth| prior.total_tokens.checked_add(growth))
+                != Some(next.total_tokens)
+        {
+            prior.total_tokens = raw;
+        }
+        prior
+    }
+}
+
+// A falling cumulative total can inflate the next delta. Repair both the
+// baseline and the counter position used to match copies of the same turn.
+fn reconcile_codex_total(
+    current: &mut CodexRawUsage,
+    previous: Option<&CodexRawUsage>,
+    last: Option<&CodexRawUsage>,
+) {
+    let components = current.input_tokens.saturating_add(current.output_tokens);
+    if current.total_tokens >= components {
+        return;
+    }
+    let Some(last) = last else {
+        if let Some(previous) = previous
+            && current.total_tokens < previous.total_tokens
+            && current.input_tokens >= previous.input_tokens
+            && current.output_tokens >= previous.output_tokens
+            && previous.total_tokens == previous.input_tokens.saturating_add(previous.output_tokens)
+        {
+            current.total_tokens = components;
+        }
+        return;
+    };
+
+    // An archived suffix may start on this very turn. Its explicit delta
+    // can recover the same prior position even without the preceding row.
+    // If the turn is a reset, it covers the full counter and starts at zero.
+    let (Some(input), Some(output)) = (
+        current.input_tokens.checked_sub(last.input_tokens),
+        current.output_tokens.checked_sub(last.output_tokens),
+    ) else {
+        return;
+    };
+    let start = input.saturating_add(output);
+    let end = start.saturating_add(last.total_tokens);
+    if current.total_tokens < start
+        && previous.is_none_or(|p| {
+            (p.input_tokens == input && p.output_tokens == output && p.total_tokens == start)
+                || (p.input_tokens == current.input_tokens
+                    && p.output_tokens == current.output_tokens
+                    && p.total_tokens == end)
+        })
+    {
+        current.total_tokens = end;
+    }
 }
 
 fn subtract_codex_raw_usage(
