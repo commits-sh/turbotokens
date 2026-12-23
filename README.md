@@ -188,16 +188,14 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 
 ## Chat exports
 
-Unzip your export and pass `conversations.json` for ChatGPT, Claude or DeepSeek, or `prod-grok-backend.json` for Grok. Turbo Tokens detects the format and estimates tokens for each assistant reply and the context that led to it.
+With v1.6.0 or later, unzip your ChatGPT, Claude or DeepSeek export and pass `conversations.json`. Use `prod-grok-backend.json` for Grok.
 
 ```sh
 turbotokens chat import conversations.json
 turbotokens chat import prod-grok-backend.json --json
 ```
 
-The summary covers the whole export. `--json` previews the upload payload, grouped by UTC day, app and model. It applies the upload limits and date window (the last 800 days including today, plus tomorrow).
-
-Only `--push` sends the aggregates to commits.sh. Set `COMMITS_SH_DEVICE_TOKEN` in your environment first. The payload excludes message text, chat titles and conversation IDs.
+The summary estimates usage for the whole export. `--json` previews daily totals by app and model within the upload window. Only [`--push`](docs/usage.md#import-chat-exports) sends aggregates to commits.sh. The payload excludes message text, titles and conversation IDs.
 
 ## Across devices
 

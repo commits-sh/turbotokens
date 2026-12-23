@@ -79,6 +79,25 @@ from a previous release. Omitting it resolves the current LiteLLM revision once;
 individual platform builds do not fetch a newer copy independently. This pins
 pricing input, not the entire toolchain or a bit-for-bit reproducible binary.
 
+### Pricing checked for 1.6.0
+
+Use `pricing_commit=932ccd5e583d6aef5c640d7fda337db2751ece28` for manual validation.
+The [LiteLLM file](https://raw.githubusercontent.com/BerriAI/litellm/932ccd5e583d6aef5c640d7fda337db2751ece28/model_prices_and_context_window.json)
+is 6,559,749 bytes with SHA-256
+`1c9071fe61c10344ce90349daa52d9da1c96deb077ca2a4385768ab9046f0d22`.
+A tag push resolves LiteLLM again. Check the published `release-inputs.json` and
+repeat the offline check if the digest differs.
+
+| Model | Input | Output | Cache read |
+| --- | ---: | ---: | ---: |
+| `claude-opus-5-6` | $4 | $20 | $0.20 |
+| `claude-sonnet-5-6` | $2 | $10 | $0.10 |
+
+Rates are USD per million tokens. For each model, use a synthetic Claude Code
+log with separate days for 100,000 input, output and cache-read tokens.
+With `turbotokens claude daily --offline --json --timezone UTC`, expect
+$0.40, $2.00 and $0.02 for Opus and $0.20, $1.00 and $0.01 for Sonnet.
+
 ## Longer native checks
 
 The release workflow tests synthetic reports and live log changes on all six
