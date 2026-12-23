@@ -6475,9 +6475,8 @@ fn sanitize_error_text(raw: &str, token: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
-        sync::{Arc, Mutex},
     };
 
     use serde_json::json;
@@ -6899,31 +6898,73 @@ mod tests {
         );
     }
 
+    // ureq can send headers and JSON in separate writes. A single TCP read
+    // may return just the headers, even for a small request on localhost.
+    fn read_push_request(mut reader: impl BufRead) -> (String, Vec<u8>) {
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(
+                reader.read_line(&mut headers).unwrap(),
+                0,
+                "truncated headers"
+            );
+        }
+        let length = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .expect("missing Content-Length")
+            .1
+            .trim()
+            .parse::<usize>()
+            .unwrap();
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (headers, body)
+    }
+
     #[test]
-    fn push_sends_bearer_auth_and_contract_json_over_http() {
+    fn capture_reads_fragmented_headers_and_exactly_the_declared_body() {
+        let request = b"POST / HTTP/1.1\r\ncontent-length: 7\r\n\r\n{\"v\":1}extra";
+        struct OneByte<'a>(&'a [u8]);
+        impl Read for OneByte<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let len = buf.len().min(1);
+                self.0.read(&mut buf[..len])
+            }
+        }
+        let mut bytes = OneByte(request);
+        let (_, body) = read_push_request(BufReader::new(&mut bytes));
+        assert_eq!(body, br#"{"v":1}"#);
+        assert_eq!(bytes.0, b"extra");
+    }
+
+    fn spawn_capture_server(
+        body: &'static str,
+    ) -> (String, thread::JoinHandle<(String, ChatUsagePayload)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let captured = Arc::new(Mutex::new(String::new()));
-        let captured_server = Arc::clone(&captured);
-
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            *captured_server.lock().unwrap() = req;
-            let body = r#"{"ok":true,"stored":1,"total":{"input":10,"output":5}}"#;
+            let (headers, json) = read_push_request(BufReader::new(&stream));
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
             stream.write_all(resp.as_bytes()).unwrap();
+            (headers, serde_json::from_slice(&json).unwrap())
         });
+        (format!("http://{addr}/api/usage/chat"), server)
+    }
 
+    #[test]
+    fn push_sends_bearer_auth_and_contract_json_over_http() {
+        let (endpoint, server) =
+            spawn_capture_server(r#"{"ok":true,"stored":1,"total":{"input":10,"output":5}}"#);
         let payload = build_payload(vec![ChatLedgerRow {
             day: "2026-12-08".to_string(),
             app: "claude".to_string(),
@@ -6933,23 +6974,19 @@ mod tests {
             messages: 1,
             conversations: 1,
         }]);
-        let endpoint = format!("http://{addr}/api/usage/chat");
         let summary = push_payload(&payload, &endpoint, "super-secret-device-token").unwrap();
-        server.join().unwrap();
+        let (req, parsed) = server.join().unwrap();
 
         assert_eq!(summary.batches, 1);
         assert_eq!(summary.rows_sent, 1);
         assert_eq!(summary.stored, Some(1));
         assert!(!summary.preview);
 
-        let req = captured.lock().unwrap();
         assert!(req.starts_with("POST /api/usage/chat HTTP/1.1"));
         assert!(
             req.to_ascii_lowercase()
                 .contains("authorization: bearer super-secret-device-token")
         );
-        let (_, json_body) = req.split_once("\r\n\r\n").unwrap();
-        let parsed: ChatUsagePayload = serde_json::from_str(json_body).unwrap();
         assert_eq!(parsed, payload);
     }
 
@@ -7260,31 +7297,7 @@ mod tests {
         );
 
         // 3) --push (human mode): filtered payload POSTed, skipped line on stderr, full summary on stdout.
-        let spawn_capture_server = || {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let captured = Arc::new(Mutex::new(String::new()));
-            let captured_server = Arc::clone(&captured);
-            let handle = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap();
-                *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
-                let body = r#"{"ok":true,"stored":2}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                stream.write_all(resp.as_bytes()).unwrap();
-            });
-            (format!("http://{addr}/api/usage/chat"), captured, handle)
-        };
-
-        let (endpoint, captured, server) = spawn_capture_server();
+        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":2}"#);
         let mut out = Vec::new();
         let mut err = Vec::new();
         run_with_io(
@@ -7300,11 +7313,7 @@ mod tests {
             &mut err,
         )
         .unwrap();
-        server.join().unwrap();
-
-        let req = captured.lock().unwrap().clone();
-        let (_, json_body) = req.split_once("\r\n\r\n").unwrap();
-        let pushed: ChatUsagePayload = serde_json::from_str(json_body).unwrap();
+        let (_, pushed) = server.join().unwrap();
         let pushed_days: Vec<&str> = pushed.rows.iter().map(|r| r.day.as_str()).collect();
         assert_eq!(pushed_days, vec!["2024-09-30", "2026-12-09"]);
 
@@ -7320,7 +7329,7 @@ mod tests {
         assert!(stdout.contains("Pushed 2 rows in 1 batch"));
 
         // 4) --push --json: filtered payload POSTed and on stdout; skipped line emitted ONCE on stderr.
-        let (endpoint, captured, server) = spawn_capture_server();
+        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":2}"#);
         let mut out = Vec::new();
         let mut err = Vec::new();
         run_with_io(
@@ -7336,11 +7345,7 @@ mod tests {
             &mut err,
         )
         .unwrap();
-        server.join().unwrap();
-
-        let req = captured.lock().unwrap().clone();
-        let (_, json_body) = req.split_once("\r\n\r\n").unwrap();
-        let pushed: ChatUsagePayload = serde_json::from_str(json_body).unwrap();
+        let (_, pushed) = server.join().unwrap();
         let stdout_payload: ChatUsagePayload = serde_json::from_slice(&out).unwrap();
         assert_eq!(pushed, stdout_payload);
         assert_eq!(pushed.rows.len(), 2);
