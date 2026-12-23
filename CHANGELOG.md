@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 · 2026-12-23
 
-- Add `turbotokens chat import <path> [--json] [--push] [--token <t>] [--endpoint <url>]` to estimate API-equivalent token usage from ChatGPT and Claude `conversations.json` exports (provider auto-detected; unzip export archives first) and optionally push aggregated `(day, app, model)` ledger rows to commits.sh (`POST /api/usage/chat`) in 2,000-row batches spaced 61 seconds apart.
-- Extend `turbotokens chat import` to auto-detect DeepSeek `conversations.json` exports (branching `mapping`, `THINK`/`RESPONSE` output, `SEARCH` context, per-message model) and Grok `prod-grok-backend.json` exports (branching responses, thinking traces as output, web/tool cards as context, per-response model), reporting apps `deepseek` and `grok`.
+- [Estimate chat usage](README.md#chat-exports) from ChatGPT, Claude, DeepSeek and Grok exports with `turbotokens chat import`. Review daily totals by app and model with `--json`. Upload aggregates to commits.sh only with `--push`.
+- Count matching Codex counters once when a partial copy appears before the full session log in a report or live stream.
+- Price untagged Codex turns using the top-level service tier of the home that recorded them. Recorded tiers take precedence across copies.
+- Read a consistent Antigravity snapshot during concurrent saves. Full reports wait up to 500 ms for a busy database.
+- Include [offline rates](packaging/README.md#pricing-checked-for-160) for `claude-opus-5-6` and `claude-sonnet-5-6`.
 
 ## 1.5.0 · 2026-12-18
 
