@@ -124,7 +124,7 @@ brew tap commits-sh/tap https://github.com/commits-sh/turbotokens.git
 brew install commits-sh/tap/turbotokens
 ```
 
-[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.5.0](CHANGELOG.md) counts matching Codex usage records separately when the sessions have distinct IDs and start times. Use [`models`](docs/usage.md#find-a-model) to rank models across agents.
+[npm](https://www.npmjs.com/package/turbotokens) and Homebrew install the same [native binaries](https://github.com/commits-sh/turbotokens/releases/latest). Run `turbotokens --version` to check yours. [v1.6.0](CHANGELOG.md) adds estimated chat usage from [exports](#chat-exports) and keeps reading while Antigravity saves. Use [`models`](docs/usage.md#find-a-model) to rank models across agents.
 
 <a id="eighteen-agents-one-daily-report"></a>
 
