@@ -16,6 +16,7 @@ Moving an existing app or script? See [migrating from ccusage](migrating-from-cc
 | `blocks` | Claude usage in five-hour billing blocks |
 | `limits` | Available Claude, Codex, Antigravity, and Gemini CLI subscription windows and reset times |
 | `doctor` | Detected data, cache health, and pricing diagnostics |
+| [`chat import`](#import-chat-exports) | Estimate tokens in a chat export by UTC day, app and model (v1.6.0+) |
 
 ```sh
 turbotokens daily --since 20260901 --until 20260930
@@ -130,6 +131,21 @@ turbotokens models --sort output --last 7 --offline --json
 Ranks start at 1. Ties use the model ID. Cost ranking compares known amounts to 12 decimal places. `--order asc` reverses the display and keeps ranks fixed. A partial cost can understate spend. [Require complete pricing](#checking-estimates-before-publication) to reject incomplete JSON before writing it.
 
 Keep exports private. Model names and usage dates can identify local work, even with `--no-cost`.
+
+## Import chat exports
+
+In v1.6.0 and later, extract `conversations.json` from a ChatGPT, Claude or DeepSeek export, or `prod-grok-backend.json` from a Grok export. Pass the extracted file directly. This command reads one export and keeps its estimates separate from agent reports.
+
+```sh
+turbotokens chat import conversations.json
+turbotokens chat import prod-grok-backend.json --json
+```
+
+Each assistant reply counts the context leading to it, so two branches can share input. The estimates include thinking and tool context where available and use 1,000 input tokens per image.
+
+The summary includes the entire export. Use `--json` to preview the rows eligible for upload. The window runs from 799 days before today through tomorrow, inclusive, in UTC. Warnings about skipped or capped rows go to stderr.
+
+To upload, set `COMMITS_SH_DEVICE_TOKEN` in your environment and add `--push`. Turbo Tokens sends aggregates to commits.sh in batches of up to 2,000 rows, waiting 61 seconds between batches. The payload omits messages, titles and conversation IDs. Only use `--endpoint` with a service you trust to receive your device token.
 
 ## Offline dashboard
 

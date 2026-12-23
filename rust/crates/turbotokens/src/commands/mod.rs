@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod chat_import;
 mod completions;
 mod daemon;
 mod daemon_client;
@@ -32,9 +33,9 @@ use crate::{
     MILLIS_PER_DAY, MILLIS_PER_MINUTE, Result, SessionAccumulator, TimestampMs, block_json,
     calculate_burn_rate,
     cli::{
-        BlocksArgs, CompletionsArgs, CostSource, DaemonArgs, DailyArgs, HeatmapArgs, ImportArgs,
-        LimitsArgs, LiveAgent, LiveArgs, SessionArgs, SharedArgs, SortOrder, StatuslineArgs,
-        VisualBurnRate, WeekDay, WrappedArgs,
+        BlocksArgs, ChatImportArgs, CompletionsArgs, CostSource, DaemonArgs, DailyArgs,
+        HeatmapArgs, ImportArgs, LimitsArgs, LiveAgent, LiveArgs, SessionArgs, SharedArgs,
+        SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WrappedArgs,
     },
     color,
     fast::FxHashMap,
@@ -396,6 +397,10 @@ pub(crate) fn run_limits(args: LimitsArgs) -> Result<()> {
 
 pub(crate) fn run_import(args: ImportArgs) -> Result<()> {
     import::run(&args)
+}
+
+pub(crate) fn run_chat_import(args: ChatImportArgs) -> Result<()> {
+    chat_import::run(&args)
 }
 
 pub(crate) fn run_heatmap(args: HeatmapArgs) -> Result<()> {

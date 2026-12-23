@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 · 2026-12-23
+
+- [Estimate chat usage](README.md#chat-exports) from ChatGPT, Claude, DeepSeek and Grok exports with `turbotokens chat import`. Review daily totals by app and model with `--json`. Upload aggregates to commits.sh only with `--push`.
+- Count matching Codex counters once when a partial copy appears before the full session log in a report or live stream.
+- Price untagged Codex turns using the top-level service tier of the home that recorded them. Recorded tiers take precedence across copies.
+- Read a consistent Antigravity snapshot during concurrent saves. Full reports wait up to 500 ms for a busy database.
+- Include [offline rates](packaging/README.md#pricing-checked-for-160) for `claude-opus-5-6` and `claude-sonnet-5-6`.
+
 ## 1.5.0 · 2026-12-18
 
 - On macOS, add `--on-write` to `stream` or `live` to wake the reader when Claude Code or Codex writes to an active log. The normal interval still covers discovery and missed notifications.

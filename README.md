@@ -186,6 +186,17 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 
 [Live commands and limits for each source →](docs/usage.md#choose-a-local-source)
 
+## Chat exports
+
+With v1.6.0 or later, unzip your ChatGPT, Claude or DeepSeek export and pass `conversations.json`. Use `prod-grok-backend.json` for Grok.
+
+```sh
+turbotokens chat import conversations.json
+turbotokens chat import prod-grok-backend.json --json
+```
+
+The summary estimates usage for the whole export. `--json` previews daily totals by app and model within the upload window. Only [`--push`](docs/usage.md#import-chat-exports) sends aggregates to commits.sh. The payload excludes message text, titles and conversation IDs.
+
 ## Across devices
 
 **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.

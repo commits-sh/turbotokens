@@ -25,8 +25,9 @@ use crate::{
 };
 
 use super::parser::{
-    CodexLineKind, CodexReplayState, add_codex_exec_event, add_codex_exec_event_from_value,
-    codex_line_usage_kind, codex_session_id, file_modified_timestamp, visit_codex_session_entry,
+    CodexBaseline, CodexLineKind, CodexReplayState, Opening, add_codex_exec_event,
+    add_codex_exec_event_from_value, codex_line_usage_kind, codex_session_id,
+    file_modified_timestamp, visit_codex_session_entry,
 };
 use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
@@ -35,7 +36,7 @@ use super::positions::{Origin, Position};
 use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderCache, HeaderTracker};
 use super::types::{CodexLogEntry, CodexSessionLogEntry};
 use super::{
-    CodexModelUsage, CodexRawUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
+    CodexModelUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
     aggregate::{CodexEventKey, add_model_usage, codex_event_key},
     calculate_codex_model_cost, resolve_codex_speed,
 };
@@ -60,6 +61,7 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
     state.wake = turbotokens_adapter_common::live::WriteWake::new(args.on_write);
     if args.insights {
         state.book.enable_insights();
+        state.insights = true;
     }
     let output_mode = detect_output(shared.json);
     let metrics_server = match &args.serve {
@@ -265,7 +267,12 @@ struct LiveScan<'a> {
     replay_headers: RefCell<HeaderCache>,
 }
 
-type ParsedEvent = (CodexTokenUsageEvent, Option<Position>, bool);
+type ParsedEvent = (
+    CodexTokenUsageEvent,
+    Option<Position>,
+    bool,
+    Option<Box<Opening>>,
+);
 
 // A notification can split a replay burst after its first row. Keep only that
 // row until the next usage, session boundary or quiet scan. Resolve the parent
@@ -302,8 +309,8 @@ impl ForkStart {
 }
 
 impl LiveScan<'_> {
-    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
-        let plan = self.replay.get_or_init(|| {
+    fn plan(&self) -> &CodexReplayPlan {
+        self.replay.get_or_init(|| {
             CodexReplayPlan::new(
                 self.groups
                     .iter()
@@ -311,8 +318,11 @@ impl LiveScan<'_> {
                 self.single_thread,
             )
             .with_cache(&mut self.replay_headers.borrow_mut())
-        });
-        CodexReplayState::for_session(plan, header, |prefix| Cow::Owned(prefix.to_vec()))
+        })
+    }
+
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
+        CodexReplayState::for_session(self.plan(), header, |prefix| Cow::Owned(prefix.to_vec()))
     }
 }
 
@@ -327,7 +337,7 @@ struct CodexFileState {
     fork: CodexReplayState<'static>,
     fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
-    previous_totals: Option<CodexRawUsage>,
+    previous_totals: Option<CodexBaseline>,
     current_model: Option<String>,
     current_model_is_fallback: bool,
     current_service_tier: Option<CodexServiceTier>,
@@ -420,6 +430,8 @@ struct CodexLiveState {
     pricing: Option<PricingMap>,
     cursors: crate::fast::FxHashMap<PathBuf, CodexFileState>,
     replay_headers: HeaderCache,
+    provisional: Vec<(Box<Opening>, Option<String>)>,
+    insights: bool,
     /// Every accepted event, kept so the "today" bucket can be rebuilt at
     /// midnight in the configured timezone.
     accepted: Vec<LiveEvent>,
@@ -448,6 +460,8 @@ impl CodexLiveState {
         let today = format_date_tz(utc_now(), tz.as_ref());
         Self {
             replay_headers: HeaderCache::default(),
+            provisional: Vec::new(),
+            insights: false,
             tz,
             wake: Default::default(),
             totals_only: false,
@@ -479,14 +493,182 @@ impl CodexLiveState {
             replay: OnceCell::new(),
             replay_headers: RefCell::new(std::mem::take(&mut self.replay_headers)),
         };
-        for group in &groups {
+        let discovered = self.live
+            && !self.provisional.is_empty()
+            && groups
+                .iter()
+                .flat_map(|group| &group.files)
+                .any(|path| !self.cursors.contains_key(path));
+        if !discovered || !self.restore_copies(&scan, events) {
+            self.read_groups(&scan, events);
+        }
+        self.replay_headers = scan.replay_headers.into_inner();
+    }
+
+    fn read_groups(&mut self, scan: &LiveScan<'_>, events: &mut Vec<LiveEvent>) {
+        for group in scan.groups {
             for path in &group.files {
                 if let Ok(metadata) = fs::metadata(path) {
-                    self.poll_scan_file(&scan, &group.dir, path, &metadata, events);
+                    self.poll_scan_file(scan, &group.dir, path, &metadata, events);
                 }
             }
         }
-        self.replay_headers = scan.replay_headers.into_inner();
+    }
+
+    // A fragment may be the only available copy when the stream starts.
+    // Only a newly discovered log with an exact match *after* an earlier
+    // counter can change that payment. Never replay a prefix into the rate.
+    fn restore_copies(&mut self, scan: &LiveScan<'_>, events: &mut Vec<LiveEvent>) -> bool {
+        if !self
+            .provisional
+            .iter()
+            .any(|(key, id)| key.context(scan.plan(), id.as_deref()).is_some())
+        {
+            return false;
+        }
+        let mut fresh = Self::new(
+            &SharedArgs {
+                mode: CostMode::Display,
+                offline: true,
+                ..SharedArgs::default()
+            },
+            AlertThresholds::default(),
+        );
+        fresh.book.today.clone_from(&self.book.today);
+        if self.insights {
+            fresh.book.enable_insights();
+        }
+        fresh.totals_only = true;
+        fresh.tz.clone_from(&self.tz);
+        fresh.speed = self.speed;
+        fresh.pricing = self.pricing.take();
+        fresh.read_groups(scan, &mut Vec::new());
+        self.pricing = fresh.pricing;
+        // A missing, truncated or replaced input cannot invalidate usage
+        // the stream has already observed.
+        if !self.cursors.iter().all(|(path, old)| {
+            fresh.cursors.get(path).is_some_and(|new| {
+                old.identity == new.identity && new.cursor.position() >= old.cursor.position()
+            })
+        }) {
+            return false;
+        }
+        let total = |rows: &[LiveEvent]| {
+            rows.iter()
+                .fold(0u64, |sum, event| sum.saturating_add(event.total_tokens()))
+        };
+        let Some(mut added) = total(&fresh.accepted).checked_sub(total(&self.accepted)) else {
+            return false;
+        };
+        // Reassigning usage to a model is not a new turn. Match multiplicity
+        // before budgeting for a prefix that had been charged in one piece.
+        let key = |row: &LiveEvent| (row.timestamp_ms, row.total_tokens());
+        let mut paid = crate::fast::FxHashMap::<_, usize>::default();
+        for row in &self.accepted {
+            *paid.entry(key(row)).or_default() += 1;
+        }
+        // New turns take the budget first, so a replayed prefix cannot crowd
+        // them out of the events and the rate. Older rows only fill what
+        // remains. A row is replayed when it does not follow everything
+        // already paid for its logical session (timestamps rise within one
+        // session). A session also inherits the latest paid row it repeats:
+        // a headerless copy cannot name its session, but its rows reappear in
+        // the full log. A session that repeats nothing paid is new.
+        let logical = |files: &crate::fast::FxHashMap<PathBuf, CodexFileState>| {
+            files
+                .values()
+                .map(|file| {
+                    let id = file.logical_session_id.as_ref().unwrap_or(&file.session_id);
+                    (file.session_id.clone(), id.clone())
+                })
+                .collect::<crate::fast::FxHashMap<_, _>>()
+        };
+        let (paid_ids, fresh_ids) = (logical(&self.cursors), logical(&fresh.cursors));
+        let fresh_id = |row: &LiveEvent| {
+            fresh_ids
+                .get(row.session_id.as_ref())
+                .map_or(row.session_id.as_ref(), String::as_str)
+                .to_owned()
+        };
+        let mut frontiers = crate::fast::FxHashMap::<String, i64>::default();
+        let mut advance = |id: String, at: i64| {
+            let latest = frontiers.entry(id).or_insert(at);
+            *latest = (*latest).max(at);
+        };
+        for row in &self.accepted {
+            let id = paid_ids
+                .get(row.session_id.as_ref())
+                .map_or(row.session_id.as_ref(), String::as_str);
+            advance(id.to_owned(), row.timestamp_ms);
+        }
+        let mut arrivals = Vec::new();
+        for row in &fresh.accepted {
+            if let Some(count) = paid.get_mut(&key(row))
+                && *count > 0
+            {
+                *count -= 1;
+                advance(fresh_id(row), row.timestamp_ms);
+            } else {
+                arrivals.push(row);
+            }
+        }
+        // A paid row can match nothing when a copy's first cumulative
+        // counter folded in usage the full log spreads over earlier turns.
+        // The session whose rows up to that time add up to the paid counter
+        // is the one the copy had paid for, up to that time.
+        let unmatched = paid
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        if !unmatched.is_empty() {
+            let mut sessions = crate::fast::FxHashMap::<String, Vec<(i64, u64)>>::default();
+            for row in &fresh.accepted {
+                sessions
+                    .entry(fresh_id(row))
+                    .or_default()
+                    .push((row.timestamp_ms, row.total_tokens()));
+            }
+            for (id, mut rows) in sessions {
+                rows.sort_unstable();
+                let mut sum = 0u64;
+                let prefix = rows
+                    .iter()
+                    .map(|&(at, tokens)| {
+                        sum = sum.saturating_add(tokens);
+                        (at, sum)
+                    })
+                    .collect::<Vec<_>>();
+                for &(at, tokens) in &unmatched {
+                    let end = prefix.partition_point(|&(row_at, _)| row_at <= at);
+                    if end > 0 && prefix[end - 1].1 == tokens {
+                        advance(id.clone(), at);
+                    }
+                }
+            }
+        }
+        let replayed = |row: &LiveEvent| {
+            frontiers
+                .get(&fresh_id(row))
+                .is_some_and(|&latest| row.timestamp_ms <= latest)
+        };
+        arrivals.sort_by_key(|row| (replayed(row), row.timestamp_ms));
+        for row in arrivals {
+            let tokens = row.total_tokens();
+            if tokens <= added {
+                added -= tokens;
+                self.burn.record(row.timestamp_ms, tokens);
+                if !self.totals_only {
+                    events.push(row.clone());
+                }
+            }
+        }
+        self.provisional = fresh.provisional;
+        self.book = fresh.book;
+        self.cursors = fresh.cursors;
+        self.accepted = fresh.accepted;
+        self.sources_by_event = fresh.sources_by_event;
+        true
     }
 
     fn feed_scan_bytes(
@@ -508,9 +690,16 @@ impl CodexLiveState {
             (Arc::clone(&file.project), file.file_id)
         };
         let home_tier = self.home_tiers.for_directory(dir);
-        for (mut event, position, timed) in parsed {
+        for (mut event, position, timed, opening) in parsed {
             event.service_tier = event.service_tier.or(home_tier);
+            let before = self.accepted.len();
             self.accept_event(event, position, timed, &project, file_id, events);
+            if let Some(start) = opening
+                && self.accepted.len() != before
+            {
+                self.provisional
+                    .push((start, self.cursors[path].logical_session_id.clone()));
+            }
         }
     }
 
@@ -617,6 +806,11 @@ impl CodexLiveState {
             && let Cow::Owned(name) = crate::model_aliases::resolve_model_name(model)
         {
             *model = name;
+        }
+        // The live book meters input and output directly. A different
+        // total convention on a partial copy cannot change that usage.
+        if position.is_some_and(|p| p.counter != 0) {
+            event.total_tokens = event.input_tokens.saturating_add(event.output_tokens);
         }
         let key = codex_event_key(
             &event,
@@ -903,6 +1097,31 @@ fn feed_file(
                         );
                         return;
                     }
+                    if previous_totals.is_none()
+                        && (scan.groups.len() > 1
+                            || scan.groups.first().is_some_and(|g| g.files.len() > 1))
+                        && let Some(context) = super::parser::opening_context(
+                            path,
+                            logical_session_id.as_deref(),
+                            *origin,
+                            &value,
+                            || scan.plan(),
+                        )
+                    {
+                        *previous_totals = Some(context.restore(
+                            current_model,
+                            current_model_is_fallback,
+                            current_service_tier,
+                        ));
+                    }
+                    let mut opening = if previous_totals.is_none()
+                        && fork_start.is_none()
+                        && matches!(fork, CodexReplayState::Done)
+                    {
+                        Opening::unresolved(*origin, &value)
+                    } else {
+                        None
+                    };
                     let _ = visit_codex_session_entry(
                         session_id,
                         value,
@@ -918,10 +1137,12 @@ fn feed_file(
                             if let Some(start) = fork_start
                                 && start.first.is_none()
                             {
-                                start.first =
-                                    Some((std::time::Instant::now(), (event, position, true)));
+                                start.first = Some((
+                                    std::time::Instant::now(),
+                                    (event, position, true, None),
+                                ));
                             } else if !fork.skip(path, &event) {
-                                parsed.push((event, position, true));
+                                parsed.push((event, position, true, opening.take()));
                             }
                             Ok(())
                         },
@@ -953,7 +1174,7 @@ fn feed_file(
                         start.resolve(scan, path, fork, parsed);
                     }
                     if !fork.skip(path, &event) {
-                        parsed.push((event, None, timed));
+                        parsed.push((event, None, timed, None));
                     }
                     Ok(())
                 };
@@ -1804,6 +2025,225 @@ mod tests {
                 assert_eq!(events.len(), 3);
                 assert_eq!(state.book.today_totals.output_tokens, 30);
             }
+        }
+    }
+
+    #[test]
+    fn a_partial_copy_read_before_its_full_log_counts_the_session_once() {
+        let line = |t: u32, kind: &str, payload: serde_json::Value| {
+            format!(
+                "{}\n",
+                json!({"timestamp": format!("2026-07-27T01:00:0{t}.000Z"), "type": kind, "payload": payload})
+            )
+        };
+        let count = |j: u64| {
+            json!({"input_tokens":100*j, "cached_input_tokens":20*j,
+            "output_tokens":10*j, "reasoning_output_tokens":2*j, "total_tokens":110*j})
+        };
+        let head = line(
+            0,
+            "session_meta",
+            json!({"id":"0198a8bb-9167-72e4-b71b-c6c2f03b3ac7",
+                "timestamp":"2026-07-27T01:00:00.000Z", "cwd":"/synthetic"}),
+        ) + &line(0, "turn_context", json!({"model":"gpt-5"}));
+        // Cumulative counters 15, 18, 18 (a repeated counter at a new time) and 21.
+        for with_last in [false, true] {
+            let rows: Vec<String> = [(1, 15, 15), (2, 18, 3), (3, 18, 3), (4, 21, 3)]
+                .into_iter()
+                .map(|(t, total, last)| {
+                    let mut info = json!({"model":"gpt-5", "total_token_usage": count(total)});
+                    if with_last {
+                        info["last_token_usage"] = count(last);
+                    }
+                    line(t, "event_msg", json!({"type":"token_count", "info": info}))
+                })
+                .collect();
+            let full = head.clone() + &rows.concat();
+            let copy = head.clone() + &rows[2..].concat();
+            let fixture = fs_fixture!({"sessions/a.jsonl": &full, "sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let shared = SharedArgs {
+                timezone: Some("UTC".to_string()),
+                ..SharedArgs::default()
+            };
+            let groups =
+                crate::aggregate::load_groups_from_directory(&dir, &shared, AgentReportKind::Daily)
+                    .unwrap();
+            let report = groups["2026-07-27"].models["gpt-5"].output_tokens;
+            assert_eq!(report, 210, "with_last={with_last}");
+
+            for copy_first in [true, false] {
+                let order = if copy_first {
+                    [("b.jsonl", &copy), ("a.jsonl", &full)]
+                } else {
+                    [("a.jsonl", &full), ("b.jsonl", &copy)]
+                };
+                // The stream starts with one file and discovers the other later.
+                let fixture = fs_fixture!({"sessions/.keep": ""});
+                let dir = fixture.path("sessions");
+                let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+                let mut state = live_state();
+                let mut events = Vec::new();
+                for (name, body) in order {
+                    fs::write(dir.join(name), body).unwrap();
+                    state.scan_sources(&sources, false, &mut events);
+                    state.live = true;
+                }
+                assert_eq!(
+                    state.book.today_totals.output_tokens, report,
+                    "with_last={with_last} copy_first={copy_first}"
+                );
+            }
+
+            // The full log can arrive already holding a new turn. Only that
+            // turn is new spend: the replayed prefix must not take its place.
+            let mut info = json!({"model":"gpt-5", "total_token_usage": count(24)});
+            if with_last {
+                info["last_token_usage"] = count(3);
+            }
+            let grown =
+                full.clone() + &line(5, "event_msg", json!({"type":"token_count", "info": info}));
+            let fixture = fs_fixture!({"sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            fs::write(dir.join("a.jsonl"), &grown).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 240,
+                "with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            // The new turn comes first. With last-turn counters the copy never
+            // paid for t1, so t1 follows as late history; a cumulative copy's
+            // first counter already covered it.
+            let expected: &[(i64, u64)] = if with_last {
+                &[(5, 330), (1, 1650)]
+            } else {
+                &[(5, 330)]
+            };
+            assert_eq!(emitted, expected, "with_last={with_last}");
+
+            // Another session can appear in the same scan with an earlier
+            // clock. Its turn is new spend even though older than paid rows.
+            let other = line(
+                0,
+                "session_meta",
+                json!({"id":"0198a8bb-9167-72e4-b71b-c6c2f03b3ac8",
+                    "timestamp":"2026-07-27T01:00:00.000Z", "cwd":"/synthetic"}),
+            ) + &line(0, "turn_context", json!({"model":"gpt-5"}))
+                + &line(
+                    2,
+                    "event_msg",
+                    json!({"type":"token_count", "info": {"model":"gpt-5",
+                        "total_token_usage": count(5), "last_token_usage": count(5)}}),
+                );
+            let fixture = fs_fixture!({"sessions/b.jsonl": &copy});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            fs::write(dir.join("a.jsonl"), &full).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 260,
+                "with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            let expected: &[(i64, u64)] = if with_last {
+                &[(2, 550), (1, 1650)]
+            } else {
+                &[(2, 550)]
+            };
+            assert_eq!(emitted, expected, "other session, with_last={with_last}");
+
+            // A headerless copy cannot name its session. Its full log still
+            // repeats the copy's rows, so only that log's prefix is replayed;
+            // the unrelated session keeps its place.
+            let bare = rows[2..].concat();
+            let fixture = fs_fixture!({"sessions/b.jsonl": &bare});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            let before = state.book.today_totals.total();
+            fs::write(dir.join("a.jsonl"), &full).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 260,
+                "headerless, with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            assert_eq!(
+                emitted.first(),
+                Some(&(2, 550)),
+                "headerless, with_last={with_last}"
+            );
+            assert_eq!(
+                emitted.iter().map(|(_, tokens)| tokens).sum::<u64>(),
+                state.book.today_totals.total() - before,
+                "headerless, with_last={with_last}: {emitted:?}"
+            );
+
+            // A one-row cumulative copy pays its whole counter at once, so the
+            // full log repeats none of its rows. The full log's rows up to the
+            // paid time add up to that counter, which marks its prefix; an
+            // unrelated session with a row at the same millisecond does not.
+            let collide = other
+                .replace("3ac8", "3ac9")
+                .replace(":02.000Z", ":04.000Z");
+            let fixture = fs_fixture!({"sessions/b.jsonl": &rows[3]});
+            let dir = fixture.path("sessions");
+            let sources = [CodexUsageSource::new_for_test(dir.clone(), dir.clone())];
+            let mut state = live_state();
+            let mut events = Vec::new();
+            state.scan_sources(&sources, false, &mut events);
+            state.live = true;
+            events.clear();
+            let before = state.book.today_totals.total();
+            fs::write(dir.join("a.jsonl"), &grown).unwrap();
+            fs::write(dir.join("c.jsonl"), &other).unwrap();
+            fs::write(dir.join("d.jsonl"), &collide).unwrap();
+            state.scan_sources(&sources, false, &mut events);
+            assert_eq!(
+                state.book.today_totals.output_tokens, 340,
+                "one row, with_last={with_last}"
+            );
+            let emitted: Vec<(i64, u64)> = events
+                .iter()
+                .map(|e| (e.timestamp_ms % 60_000 / 1000, e.total_tokens()))
+                .collect();
+            assert_eq!(
+                emitted.get(..3),
+                Some(&[(2, 550), (4, 550), (5, 330)][..]),
+                "one row, with_last={with_last}"
+            );
+            assert_eq!(
+                emitted.iter().map(|(_, tokens)| tokens).sum::<u64>(),
+                state.book.today_totals.total() - before,
+                "one row, with_last={with_last}: {emitted:?}"
+            );
         }
     }
 

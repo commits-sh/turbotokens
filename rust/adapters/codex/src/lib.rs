@@ -198,6 +198,137 @@ mod tests {
         }
     }
 
+    fn codex_counter_lines(rows: &[Value]) -> Vec<String> {
+        use serde_json::json;
+
+        rows.iter()
+            .enumerate()
+            .map(|(second, info)| {
+                json!({
+                    "timestamp": format!("2026-01-02T00:00:0{second}Z"),
+                    "type": "event_msg",
+                    "payload": {"type": "token_count", "info": info}
+                })
+                .to_string()
+            })
+            .collect()
+    }
+
+    fn check_codex_counter_deltas(rows: &[Value], expected: &[u64]) {
+        let fixture = fs_fixture!({ "session.jsonl": codex_counter_lines(rows).join("\n") });
+        check_codex_counter_files(fixture.root(), expected);
+    }
+
+    fn check_codex_counter_files(dir: &std::path::Path, expected: &[u64]) {
+        for single_thread in [true, false] {
+            let mut events = load_codex_events_from_directory(dir, single_thread).unwrap();
+            events.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+            let deltas: Vec<_> = events.iter().map(|event| event.total_tokens).collect();
+            assert_eq!(deltas, expected);
+            let shared = SharedArgs {
+                timezone: Some("UTC".to_string()),
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let groups = load_groups_from_directory(dir, &shared, AgentReportKind::Daily).unwrap();
+            assert_eq!(
+                groups["2026-01-02"].total_tokens,
+                expected.iter().sum::<u64>()
+            );
+        }
+    }
+
+    #[test]
+    fn falling_codex_total_cannot_recount_growth_on_the_next_row() {
+        use serde_json::json;
+        let rows = [
+            json!({"total_token_usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":20}}),
+            json!({"total_token_usage":{"input_tokens":110,"cached_input_tokens":85,"output_tokens":25,"total_tokens":100}}),
+            json!({"total_token_usage":{"input_tokens":120,"cached_input_tokens":95,"output_tokens":30,"total_tokens":150}}),
+        ];
+        check_codex_counter_deltas(&rows, &[120, 15, 15]);
+    }
+
+    #[test]
+    fn codex_reconciles_the_same_turn_at_the_start_of_a_partial_copy() {
+        use serde_json::json;
+
+        let header =
+            r#"{"type":"session_meta","payload":{"id":"a","timestamp":"2026-01-01T23:59:00Z"}}"#;
+        for total in [15, 16] {
+            let rows = codex_counter_lines(&[
+                json!({"total_token_usage":{"input_tokens":100,"output_tokens":20}}),
+                json!({
+                    "total_token_usage":{"input_tokens":110,"output_tokens":25,"total_tokens":100},
+                    "last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":total}
+                }),
+                json!({"total_token_usage":{"input_tokens":120,"output_tokens":30,"total_tokens":135 + total}}),
+            ]);
+            let full = format!("{header}\n{}", rows.join("\n"));
+            for prefix in ["", header] {
+                let copy = format!("{prefix}\n{}", rows[1..].join("\n"));
+                for (a, b) in [(&full, &copy), (&copy, &full)] {
+                    let fixture = fs_fixture!({ "a.jsonl": a, "b.jsonl": b });
+                    check_codex_counter_files(fixture.root(), &[120, total, 15]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_copy_cannot_add_to_a_consistent_alternate_total() {
+        use serde_json::json;
+
+        // The first turn in a suffix does not prove the previous baseline.
+        // Keep the original total when the next turn does not corroborate
+        // the inferred one.
+        for (input, output, delta) in [(120, 30, 15), (150, 40, 55), (150, 40, 54), (150, 40, 56)] {
+            let rows = [
+                json!({"total_token_usage":{"input_tokens":100,"output_tokens":20,"total_tokens":85}}),
+                json!({
+                    "total_token_usage":{"input_tokens":110,"output_tokens":25,"total_tokens":100},
+                    "last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+                }),
+                json!({"total_token_usage":{"input_tokens":input,"output_tokens":output,"total_tokens":100 + delta}}),
+            ];
+            check_codex_counter_deltas(&rows[1..], &[15, delta]);
+            let lines = codex_counter_lines(&rows);
+            let full = lines.join("\n");
+            let suffix = lines[1..].join("\n");
+            for (a, b) in [(&full, &suffix), (&suffix, &full)] {
+                let fixture = fs_fixture!({ "a.jsonl": a, "b.jsonl": b });
+                check_codex_counter_files(fixture.root(), &[85, 15, delta]);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_preserves_reported_turn_totals_and_real_resets() {
+        use serde_json::json;
+        let usage = |input, output, total| json!({"input_tokens": input, "output_tokens": output, "total_tokens": total});
+        let reset = usage(10, 2, 13);
+        let rows = [
+            json!({"total_token_usage": usage(100, 20, 120)}),
+            json!({"total_token_usage": usage(110, 25, 136)}),
+            json!({"total_token_usage": usage(120, 30, 150)}),
+            json!({"total_token_usage": reset, "last_token_usage": reset}),
+            json!({"total_token_usage": usage(20, 5, 26)}),
+        ];
+        check_codex_counter_deltas(&rows, &[120, 16, 14, 13, 13]);
+
+        // A turn that supplies the entire cumulative count can be a reset
+        // even if its components are as large as the previous observation.
+        for (input, output) in [(100, 20), (110, 25)] {
+            let reset = usage(input, output, 115);
+            let rows = [
+                json!({"total_token_usage": usage(100, 20, 120)}),
+                json!({"total_token_usage": reset, "last_token_usage": reset}),
+                json!({"total_token_usage": usage(input + 10, output + 5, 130)}),
+            ];
+            check_codex_counter_deltas(&rows, &[120, 115, 15]);
+        }
+    }
+
     #[test]
     fn loads_directory_groups_with_date_filter_without_global_event_vector() {
         let fixture = fs_fixture!({

@@ -74,6 +74,10 @@
 				"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report"
 			},
 			{
+				"name": "chat",
+				"description": "Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports"
+			},
+			{
 				"name": "dashboard",
 				"description": "Explore token usage and estimated cost in a local HTML file"
 			},
@@ -257,6 +261,23 @@
 			"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report",
 			"usage": "turbotokens import <FILE> <OPTIONS>",
 			"options": "import_options"
+		},
+		{
+			"path": ["chat"],
+			"description": "Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports.",
+			"usage": "turbotokens chat <COMMANDS>",
+			"commands": [
+				{
+					"name": "import",
+					"description": "Estimate tokens from an extracted JSON export"
+				}
+			]
+		},
+		{
+			"path": ["chat", "import"],
+			"description": "Extract conversations.json for ChatGPT, Claude or DeepSeek, or prod-grok-backend.json for Grok. Estimates stay local unless you use --push.",
+			"usage": "turbotokens chat import <PATH> <OPTIONS>",
+			"options": "chat_import_options"
 		},
 		{
 			"path": ["dashboard"],
