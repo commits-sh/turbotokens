@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `turbotokens chat import <path> [--json] [--push] [--token <t>] [--endpoint <url>]` to estimate API-equivalent token usage from ChatGPT and Claude `conversations.json` exports (provider auto-detected; unzip export archives first) and optionally push aggregated `(day, app, model)` ledger rows to commits.sh (`POST /api/usage/chat`) in 2,000-row batches spaced 61 seconds apart.
+
 ## 1.5.0 · 2026-12-18
 
 - On macOS, add `--on-write` to `stream` or `live` to wake the reader when Claude Code or Codex writes to an active log. The normal interval still covers discovery and missed notifications.

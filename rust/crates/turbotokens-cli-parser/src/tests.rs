@@ -253,6 +253,14 @@ fn command_snapshot(command: Option<Command>) -> Value {
             "shared": shared_snapshot(&args.shared),
             "file": args.file.to_string_lossy().to_string(),
         }),
+        Some(Command::ChatImport(args)) => json!({
+            "type": "chat_import",
+            "path": args.path.to_string_lossy().to_string(),
+            "json": args.json,
+            "push": args.push,
+            "hasToken": args.token.is_some(),
+            "endpoint": args.endpoint,
+        }),
         Some(Command::Dashboard(args)) => json!({
             "type": "dashboard",
             "shared": shared_snapshot(&args.shared),
@@ -1969,4 +1977,132 @@ fn rejects_last_periods_on_visual_commands() {
             "Use --last with daily, weekly, monthly, dashboard, or models."
         );
     }
+}
+
+#[test]
+fn parses_chat_import_command_and_flags() {
+    let cli = parse(&["turbotokens", "chat", "import", "conversations.json"]);
+    let Some(Command::ChatImport(args)) = cli.command else {
+        panic!("expected chat import command");
+    };
+    assert_eq!(args.path, std::path::PathBuf::from("conversations.json"));
+    assert!(!args.json);
+    assert!(!args.push);
+    assert_eq!(args.token, None);
+    assert_eq!(args.endpoint, None);
+
+    let cli = parse(&[
+        "turbotokens",
+        "chat",
+        "import",
+        "--json",
+        "--push",
+        "--token",
+        "secret-tok",
+        "--endpoint=https://example.test/api/usage/chat",
+        "/tmp/conversations.json",
+    ]);
+    let Some(Command::ChatImport(args)) = cli.command else {
+        panic!("expected chat import command");
+    };
+    assert_eq!(
+        args.path,
+        std::path::PathBuf::from("/tmp/conversations.json")
+    );
+    assert!(args.json);
+    assert!(args.push);
+    assert_eq!(args.token.as_deref(), Some("secret-tok"));
+    assert_eq!(
+        args.endpoint.as_deref(),
+        Some("https://example.test/api/usage/chat")
+    );
+    // Debug formatting must never leak the token.
+    assert!(!format!("{args:?}").contains("secret-tok"));
+}
+
+#[test]
+fn chat_import_validates_arguments_and_renders_help() {
+    assert!(parse_error(&["turbotokens", "chat"]).contains("turbotokens chat import <PATH>"));
+    assert_eq!(
+        parse_error(&["turbotokens", "chat", "bogus"]),
+        "Unknown chat command 'bogus'"
+    );
+    assert!(
+        parse_error(&["turbotokens", "chat", "import"]).contains("turbotokens chat import <PATH>")
+    );
+    assert_eq!(
+        parse_error(&["turbotokens", "chat", "import", "a.json", "b.json"]),
+        "Unexpected argument 'b.json'"
+    );
+    assert_eq!(
+        parse_error(&["turbotokens", "chat", "import", "a.json", "--bogus"]),
+        "Unknown chat import option '--bogus'"
+    );
+
+    let chat_help = help_text_for_args(&["chat".into(), "--help".into()]);
+    assert!(chat_help.contains("turbotokens chat <COMMANDS>"));
+    assert!(chat_help.contains("import"));
+
+    let import_help = help_text_for_args(&[
+        "chat".into(),
+        "import".into(),
+        "--token".into(),
+        "tok".into(),
+        "--help".into(),
+    ]);
+    assert!(import_help.contains("turbotokens chat import <PATH> <OPTIONS>"));
+    assert!(import_help.contains("--push"));
+    assert!(import_help.contains("--endpoint"));
+}
+
+#[test]
+fn chat_command_errors_never_leak_token_values() {
+    let secret = "super-secret-device-token-xyz";
+    let inline_token = format!("--token={secret}");
+    let inline_bogus = format!("--bogus={secret}");
+    let cases: &[&[&str]] = &[
+        &["turbotokens", "chat", &inline_token],
+        &["turbotokens", "chat", &inline_token, "import", "a.json"],
+        &["turbotokens", "chat", "--token", secret, "import", "a.json"],
+        &["turbotokens", &inline_token, "chat", "import", "a.json"],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            &inline_token,
+            "b.json",
+        ],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            "--token",
+            secret,
+            secret,
+        ],
+        &[
+            "turbotokens",
+            "chat",
+            "import",
+            "a.json",
+            &inline_token,
+            "--bogus",
+        ],
+        &["turbotokens", "chat", &inline_bogus],
+    ];
+
+    for args in cases {
+        let err = parse_error(args);
+        assert!(
+            !err.contains(secret),
+            "error for {args:?} leaked secret: {err}"
+        );
+    }
+
+    assert_eq!(
+        parse_error(&["turbotokens", "chat", &inline_token]),
+        "Unknown chat option '--token=<redacted>'"
+    );
 }

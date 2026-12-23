@@ -186,6 +186,18 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 
 [Live commands and limits for each source →](docs/usage.md#choose-a-local-source)
 
+## Chat exports
+
+Estimate API-equivalent token usage from ChatGPT or Claude data exports (unzip the export and pass its `conversations.json`):
+
+```sh
+turbotokens chat import conversations.json                 # Human summary (≈ estimated)
+turbotokens chat import conversations.json --json          # commits.sh ledger JSON
+COMMITS_SH_DEVICE_TOKEN=... turbotokens chat import conversations.json --push
+```
+
+Counts every assistant message against its own ancestor chain (including thinking, tool calls/results, extracted attachment text, and a flat 1,000 input tokens per image), grouped by UTC day, app, and model. No message text, titles, or IDs leave your machine—only aggregated ledger rows.
+
 ## Across devices
 
 **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.
