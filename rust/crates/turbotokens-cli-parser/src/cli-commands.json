@@ -75,7 +75,7 @@
 			},
 			{
 				"name": "chat",
-				"description": "Import estimated token usage from ChatGPT and Claude chat exports"
+				"description": "Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports"
 			},
 			{
 				"name": "dashboard",
@@ -264,18 +264,18 @@
 		},
 		{
 			"path": ["chat"],
-			"description": "Estimated token usage from chat frontend data exports (ChatGPT and Claude).",
+			"description": "Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports.",
 			"usage": "turbotokens chat <COMMANDS>",
 			"commands": [
 				{
 					"name": "import",
-					"description": "Count estimated tokens from a ChatGPT or Claude conversations.json export"
+					"description": "Estimate tokens from an extracted JSON export"
 				}
 			]
 		},
 		{
 			"path": ["chat", "import"],
-			"description": "Count estimated tokens from a ChatGPT or Claude conversations.json export (extract conversations.json from the export .zip first).",
+			"description": "Extract conversations.json for ChatGPT, Claude or DeepSeek, or prod-grok-backend.json for Grok. Estimates stay local unless you use --push.",
 			"usage": "turbotokens chat import <PATH> <OPTIONS>",
 			"options": "chat_import_options"
 		},

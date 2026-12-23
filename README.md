@@ -188,15 +188,16 @@ Run this from the repository root with `turbotokens` on your PATH. No account is
 
 ## Chat exports
 
-Estimate API-equivalent token usage from ChatGPT or Claude data exports (unzip the export and pass its `conversations.json`):
+Unzip your export and pass `conversations.json` for ChatGPT, Claude or DeepSeek, or `prod-grok-backend.json` for Grok. Turbo Tokens detects the format and estimates tokens for each assistant reply and the context that led to it.
 
 ```sh
-turbotokens chat import conversations.json                 # Human summary (≈ estimated)
-turbotokens chat import conversations.json --json          # commits.sh ledger JSON
-COMMITS_SH_DEVICE_TOKEN=... turbotokens chat import conversations.json --push
+turbotokens chat import conversations.json
+turbotokens chat import prod-grok-backend.json --json
 ```
 
-Counts every assistant message against its own ancestor chain (including thinking, tool calls/results, extracted attachment text, and a flat 1,000 input tokens per image), grouped by UTC day, app, and model. No message text, titles, or IDs leave your machine—only aggregated ledger rows.
+The summary covers the whole export. `--json` previews the upload payload, grouped by UTC day, app and model. It applies the upload limits and date window (the last 800 days including today, plus tomorrow).
+
+Only `--push` sends the aggregates to commits.sh. Set `COMMITS_SH_DEVICE_TOKEN` in your environment first. The payload excludes message text, chat titles and conversation IDs.
 
 ## Across devices
 

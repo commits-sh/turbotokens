@@ -20,7 +20,7 @@ COMMANDS:
   doctor                     Diagnose data directories, cache health, and pricing setup
   limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex, Gemini CLI, Antigravity)
   import                     Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report
-  chat                       Import estimated token usage from ChatGPT and Claude chat exports
+  chat                       Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports
   dashboard                  Explore token usage and estimated cost in a local HTML file
   heatmap                    Show a GitHub-style token usage heatmap for the last year
   wrapped                    Show a year-in-review summary of your agent usage

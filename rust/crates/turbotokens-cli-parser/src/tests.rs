@@ -2051,6 +2051,8 @@ fn chat_import_validates_arguments_and_renders_help() {
         "--help".into(),
     ]);
     assert!(import_help.contains("turbotokens chat import <PATH> <OPTIONS>"));
+    assert!(import_help.contains("DeepSeek"));
+    assert!(import_help.contains("prod-grok-backend.json"));
     assert!(import_help.contains("--push"));
     assert!(import_help.contains("--endpoint"));
 }
