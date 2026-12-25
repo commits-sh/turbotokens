@@ -4,6 +4,7 @@
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const { cachedBinary, verify } = require("./download");
 const pkg = require("../package.json");
 const pins = require("../binary-checksums.json");
@@ -52,8 +53,10 @@ async function launch() {
   child.on("error", fail);
   child.on("exit", (status, signal) => {
     for (const [name, handler] of handlers) process.removeListener(name, handler);
-    if (signal) process.kill(process.pid, signal);
-    else process.exit(status === null ? 1 : status);
+    if (!signal) return process.exit(status === null ? 1 : status);
+    // Node ignores some signals, such as SIGPIPE from `turbotokens | head`.
+    process.exitCode = 128 + (os.constants.signals[signal] || 0);
+    process.kill(process.pid, signal);
   });
 }
 

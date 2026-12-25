@@ -272,3 +272,72 @@ test("rejects symlinks and writable shared cache directories", unix, t => {
   fs.chmodSync(root, 0o777);
   assert.match(invoke().stderr, /unsafe cache entry/);
 });
+
+test("never runs another program to unpack, and works without one on PATH", unix, t => {
+  const { invoke, prepare } = downloadFixture(t);
+  prepare();
+  const planted = path.join(path.dirname(runtime), "none");
+  const shadow = fs.mkdtempSync(path.join(os.tmpdir(), "turbotokens shadow "));
+  t.after(() => fs.rmSync(shadow, { recursive: true, force: true }));
+  for (const tool of ["tar", "gzip", "unzip"]) {
+    fs.writeFileSync(path.join(shadow, tool), `#!/bin/sh\ntouch "${shadow}/ran"\nexit 1\n`, { mode: 0o755 });
+  }
+  const result = invoke({ PATH: [shadow, planted].join(path.delimiter), TAR_OPTIONS: "--checkpoint=1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true });
+  assert.equal(fs.existsSync(path.join(shadow, "ran")), false);
+});
+
+test("an empty home never puts the cache in the current project", unix, t => {
+  const { args, env, prepare, root } = downloadFixture(t);
+  prepare();
+  const cwd = path.dirname(root);
+  const result = spawnSync(runtime, args, { encoding: "utf8", timeout, cwd, env: { ...env, HOME: "" } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot find your home directory/);
+  assert.equal(fs.existsSync(root), false);
+});
+
+test("retries a busy server and gives up after three attempts", t => {
+  const { invoke } = downloadFixture(t);
+  const started = Date.now();
+  const result = invoke({ FAIL: "503" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /unavailable \(HTTP 503\)/);
+  assert.ok(Date.now() - started >= 1500);
+});
+
+test("names the proxy setting when a download fails behind a proxy", t => {
+  const { invoke } = downloadFixture(t);
+  assert.match(invoke({ FAIL: "network", HTTPS_PROXY: "http://proxy.invalid:8080" }).stderr, /NODE_USE_ENV_PROXY=1/);
+});
+
+test("a closed pipe is reported as a signal, not as success", unix, t => {
+  const { launcher, binary, pin } = fixture(t);
+  fs.unlinkSync(binary);
+  fs.writeFileSync(binary, "#!/bin/sh\nkill -PIPE $$\n", { mode: 0o755 });
+  pin(binary);
+  assert.equal(run(launcher, []).status, 141);
+});
+
+test("reads only a plain file with the exact name from an archive", t => {
+  const { member } = require("../bin/download.js");
+  const zlib = require("node:zlib");
+  if (process.platform === "win32") {
+    assert.throws(() => member(Buffer.from("not a zip archive at all"), "turbotokens.exe"), /not found/);
+    return;
+  }
+  const entry = (name, type, body) => {
+    const head = Buffer.alloc(512);
+    head.write(name, 0); head.write(body.length.toString(8).padStart(11, "0"), 124); head.write(type, 156);
+    return Buffer.concat([head, Buffer.from(body), Buffer.alloc((512 - body.length % 512) % 512)]);
+  };
+  const pack = (...entries) => zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+  const good = entry("turbotokens", "0", "real");
+  assert.equal(String(member(pack(entry("LICENSE", "0", "x".repeat(700)), entry("turbotokens", "2", ""), good), "turbotokens")), "real");
+  assert.equal(String(member(pack(entry("./turbotokens", "0", "real")), "turbotokens")), "real");
+  for (const bad of [pack(entry("../turbotokens", "0", "x")), pack(entry("bin/turbotokens", "0", "x")), pack(entry("turbotokens", "1", "")), pack()]) {
+    assert.throws(() => member(bad, "turbotokens"), /not found/);
+  }
+  assert.throws(() => member(Buffer.from("plain text"), "turbotokens"));
+});

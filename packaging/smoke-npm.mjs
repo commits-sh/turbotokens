@@ -36,7 +36,9 @@ try {
     // cmd.exe gives a quoted name found on PATH the wrong %~dp0, so npm.cmd
     // looks for itself in the working directory. Quote full paths only.
     const shim = /[\\/]/.test(command) ? `"${command}.cmd"` : `${command}.cmd`;
-    const { stdout, stderr } = await promisify(execFile)(windows ? shim : command, args,
+    // cmd.exe splits an unquoted path at its spaces.
+    const quoted = args.map(arg => /\s/.test(arg) ? `"${arg}"` : arg);
+    const { stdout, stderr } = await promisify(execFile)(windows ? shim : command, windows ? quoted : args,
       { env, cwd: temporary, shell: windows, timeout: 120_000 });
     if (env.TURBOTOKENS_NO_DOWNLOAD === '1') assert.doesNotMatch(stderr, /turbotokens: downloading/);
     return stdout.trim();
