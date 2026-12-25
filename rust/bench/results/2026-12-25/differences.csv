@@ -1,0 +1,84 @@
+Fixture,Output,1.6.0 tokens,1.6.2 tokens,Reason
+Claude across UTC midnight,tty120,5000,5000,date wrap
+Claude across UTC midnight,tty80,compact,compact,date wrap
+Claude end December 24 UTC,claude.json,0,2000,turn dates
+Claude end December 24 UTC,id.json,5000,2000,turn dates
+Claude end December 24 UTC,session.json,0,2000,turn dates
+Claude end December 24 UTC,session.pipe,empty,2000,turn dates
+Claude end December 24 UTC,tty120,2000,2000,date wrap
+Claude end December 24 UTC,tty80,compact,compact,date wrap
+Claude start December 25 UTC,claude.json,5000,3000,turn dates
+Claude start December 25 UTC,id.json,5000,3000,turn dates
+Claude start December 25 UTC,session.json,5000,3000,turn dates
+Claude start December 25 UTC,session.pipe,5000,3000,turn dates
+Claude start December 25 UTC,tty120,3000,3000,date wrap
+Claude start December 25 UTC,tty80,compact,compact,date wrap
+Claude December 24 Los Angeles,claude.json,0,5000,turn dates
+Claude December 24 Los Angeles,tty120,5000,5000,date wrap
+Claude December 24 Los Angeles,tty80,compact,compact,date wrap
+Seven days of Claude,tty120,14000,14000,date wrap
+Seven days of Claude,tty80,compact,compact,date wrap
+Claude without model or charge,models.json,2000,2000,partial cost
+Claude without model or charge,strict,2000,blocked,partial cost
+Claude without model or charge,tty120,2000,2000,date wrap
+Claude without model and recorded zero,tty120,2000,2000,date wrap
+Pi replies A B A,daily.csv,450,900,distinct replies
+Pi replies A B A,daily.json,450,900,distinct replies
+Pi replies A B A,daily.pipe,450,900,distinct replies
+Pi replies A B A,dashboard,450,900,distinct replies
+Pi replies A B A,dashboard.csv,450,900,distinct replies
+Pi replies A B A,models.json,450,900,distinct replies
+Pi replies A B A,monthly.json,450,900,distinct replies
+Pi replies A B A,monthly.pipe,450,900,distinct replies
+Pi replies A B A,pi.json,450,900,distinct replies
+Pi replies A B A,pisession.json,450,900,distinct replies
+Pi replies A B A,session.json,450,900,distinct replies
+Pi replies A B A,session.pipe,450,900,distinct replies
+Pi replies A B A,tty120,450,900,date wrap and distinct replies
+Pi replies A B A,tty80,compact,compact,date wrap and distinct replies
+Pi replies A B A,weekly.json,450,900,distinct replies
+Pi repeats with same ID,tty120,450,450,date wrap
+Pi repeats with same ID,tty80,compact,compact,date wrap
+Pi repeats without ID,tty120,450,450,date wrap
+Pi repeats without ID,tty80,compact,compact,date wrap
+Pi named with 150 extra,daily.pipe,450,600,reported extras
+Pi named with 150 extra,monthly.pipe,450,600,reported extras
+Pi named with 150 extra,session.pipe,450,600,reported extras
+Pi named with 150 extra,tty120,450,600,date wrap and reported extras
+Pi named with 150 extra,tty80,compact,compact,date wrap
+Pi unnamed with 150 extra,daily.pipe,450,600,reported extras
+Pi unnamed with 150 extra,monthly.pipe,450,600,reported extras
+Pi unnamed with 150 extra,session.pipe,450,600,reported extras
+Pi unnamed with 150 extra,tty120,450,600,date wrap and reported extras
+Pi named and unnamed with 300 extra,daily.pipe,900,1200,reported extras
+Pi named and unnamed with 300 extra,monthly.pipe,900,1200,reported extras
+Pi named and unnamed with 300 extra,session.pipe,900,1200,reported extras
+Pi named and unnamed with 300 extra,tty120,900,1200,date wrap and reported extras
+Pi named and unnamed with 300 extra,tty80,compact,compact,date wrap
+Grok separate reasoning,daily.pipe,1200,2000,reasoning
+Grok separate reasoning,monthly.pipe,1200,2000,reasoning
+Grok separate reasoning,session.pipe,1200,2000,reasoning
+Grok separate reasoning,tty120,1200,2000,date wrap and reasoning
+Grok separate reasoning,tty80,compact,compact,date wrap
+Codex delayed replay,tty120,600,600,date wrap
+Codex equivalent time replay,tty120,600,600,date wrap
+Codex reset with new model,tty120,500,500,date wrap
+Codex archive without header,tty120,100,100,date wrap
+Codex archive with changed ID,tty120,100,100,date wrap
+Codex archive with 200 extra,tty120,300,300,date wrap
+Codex reasoning in output,tty120,1200,1200,date wrap
+Claude Codex Grok and Pi A B A,daily.csv,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,daily.json,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,daily.pipe,6750,8000,distinct replies and reasoning
+Claude Codex Grok and Pi A B A,dashboard,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,dashboard.csv,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,models.json,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,monthly.json,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,monthly.pipe,6750,8000,distinct replies and reasoning
+Claude Codex Grok and Pi A B A,session.json,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,session.pipe,6750,8000,distinct replies and reasoning
+Claude Codex Grok and Pi A B A,tty120,6750,8000,date wrap and distinct replies and reasoning
+Claude Codex Grok and Pi A B A,tty80,compact,compact,date wrap and distinct replies
+Claude Codex Grok and Pi A B A,weekly.json,7550,8000,distinct replies
+Claude 1531 records,tty120,48019548,48019548,date wrap
+Claude 1531 records,tty80,compact,compact,date wrap
