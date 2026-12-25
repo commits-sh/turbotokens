@@ -1,6 +1,6 @@
 {
   "name": "turbotokens",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Track token usage and estimated costs from local Claude Code, Codex and Gemini CLI logs. Watch live in the terminal or export JSON.",
   "keywords": [
     "claude-code",
