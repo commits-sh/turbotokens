@@ -21,6 +21,15 @@ The timer runs from launching a native process until the first complete line of 
 
 In a separate [accounting replay](live-replay.md), the [release](results/2026-12-12/release-live.json) failed 3 of 114 checks on growing Claude responses. The [source build](results/2026-12-12/source-live.json) passed all 114. With a running stream, 20 small synthetic Claude writes took **18 ms median, 103 ms p95** from append to matching event at the default 100 ms check interval. Model generation, agent buffering, SSH, UI rendering and external services are outside that timer.
 
+## Report cache parity
+
+Run `python3 bench/scan-replay.py /path/to/1.6.0 /path/to/candidate` from
+`rust/` with two builds using the same pricing snapshot. The script creates
+an isolated home and cache, seeds the cache with the baseline, and compares
+both `models` and `session` JSON against an uncached baseline after each
+synthetic edit. It exercises copies, forks, growing and replaced logs,
+unterminated tails, renames and corrupt cache entries.
+
 ## Repeated reports
 
 All numbers below are milliseconds, lower is faster. The release (`baseline` in the raw files) and source build (`turbotokens`) ran alongside the other tools. Each had its own cache.
