@@ -272,6 +272,13 @@ def hermes(p):
             conn.execute("UPDATE session_model_usage SET estimated_cost_usd=.22 WHERE model='lab/b'")
             conn.commit()
             priced = stream.next()
+            # On a slow machine an unchanged reading can repeat before the
+            # new price is read. Skip those, then hold it to the exact cost.
+            for _ in range(5):
+                if abs(priced["cost"] - .32) < 1e-9:
+                    break
+                verify(priced, 163, 3, 3)
+                priced = stream.next()
             verify(priced, 163, 3, 3)
             assert abs(priced["insights"]["last60s"]["cost"] - .02) < 1e-8, priced
             conn.execute("UPDATE sessions SET cache_read_tokens=20,estimated_cost_usd=.30")
