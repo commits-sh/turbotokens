@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { packPlatform, packWrapper, pkg, targets } from './npm-packages.mjs';
+import { packPlatform, packWrapper, pkg, targets, releaseTargets } from './npm-packages.mjs';
 import { readPackages, registry } from './npm-registry.mjs';
 
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'turbotokens-npm-')));
@@ -19,19 +19,23 @@ try {
   const arch = execFileSync('node', ['-p', 'process.arch'], { encoding: 'utf8' }).trim();
   const target = targets.find(t => t.id === `${process.platform}-${arch}`);
   assert.ok(target, `Unsupported test target ${process.platform}-${arch}`);
+  const scoped = releaseTargets().length > 0;
   const packages = process.argv[2] ? readPackages(process.argv[2])
-    : [packWrapper(temporary), await packPlatform(temporary, target)];
+    : [packWrapper(temporary)];
+  if (scoped && !process.argv[2]) packages.push(await packPlatform(temporary, target));
   local = await registry(packages);
   const env = {
     ...process.env, HOME: temporary, USERPROFILE: temporary,
-    npm_config_userconfig: join(temporary, '.npmrc'),
+    TURBOTOKENS_NO_DOWNLOAD: scoped ? '1' : '0',
+    npm_config_yes: 'true', npm_config_userconfig: join(temporary, '.npmrc'),
     npm_config_registry: local.url, npm_config_ignore_scripts: 'true',
     npm_config_cache: join(temporary, 'cache'), npm_config_prefix: prefix,
     npm_config_update_notifier: 'false', npm_config_fund: 'false', npm_config_audit: 'false',
   };
   const run = async (command, ...args) => {
-    const { stdout } = await promisify(execFile)(windows ? `"${command}.cmd"` : command, args,
+    const { stdout, stderr } = await promisify(execFile)(windows ? `"${command}.cmd"` : command, args,
       { env, cwd: temporary, shell: windows, timeout: 120_000 });
+    if (env.TURBOTOKENS_NO_DOWNLOAD === '1') assert.doesNotMatch(stderr, /turbotokens: downloading/);
     return stdout.trim();
   };
 
@@ -42,7 +46,19 @@ try {
   // npm 6 ships the old standalone npx. Its local and global shims are covered below.
   if (parseInt(npm, 10) >= 7) {
     assert.equal(await run('npx', 'turbotokens', '--version'), version);
-    console.log(`npm ${npm} • npx turbotokens --version → ${version}`);
+    env.TURBOTOKENS_NO_DOWNLOAD = '1';
+    assert.equal(await run('npx', 'turbotokens', '--version'), version);
+    assert.equal(await run('npx', '--offline', 'turbotokens', '--version'), version);
+    console.log(`npm ${npm} • cold, warm and offline npx turbotokens --version → ${version}`);
+
+    // npm reuses the same incomplete npx tree even after --include=optional.
+    // A fresh manager cache and a missing optional package must still work.
+    const fresh = join(temporary, 'fresh');
+    env.TURBOTOKENS_NO_DOWNLOAD = '0';
+    assert.equal(await run('npx', '--cache', fresh, '--omit=optional', 'turbotokens', '--version'), version);
+    env.TURBOTOKENS_NO_DOWNLOAD = '1';
+    assert.equal(await run('npx', '--cache', fresh, '--include=optional', 'turbotokens', '--version'), version);
+    assert.equal(await run('npx', '--cache', fresh, 'turbotokens', '--version'), version);
   }
   await run('npm', 'install', '-g', 'turbotokens');
   const global = join(prefix, windows ? '' : 'bin', 'turbotokens');
@@ -62,12 +78,19 @@ try {
   assert.match(await run(executable, 'limits', '--help'), /plan-limit/);
   assert.match(await run(executable, 'completions', '--help'), /bash\|zsh\|fish/);
   console.log(`npm ${npm} • local and global shims passed for ${target.id}`);
-  const installed = join(temporary, 'node_modules', target.name);
+  const installed = scoped ? join(temporary, 'node_modules', target.name)
+    : join(temporary, '.turbotokens-npm', pkg.version, target.id);
+  env.TURBOTOKENS_NO_DOWNLOAD = '1';
   writeFileSync(join(installed, target.binary), 'tampered');
   await assert.rejects(run(executable, '--version'), /checksum mismatch/);
   rmSync(installed, { recursive: true });
-  await assert.rejects(run(executable, '--version'), /optional dependencies/);
-  console.log('Rejected a modified executable and a missing platform package');
+  if (scoped && parseInt(npm, 10) >= 7) {
+    // The --omit=optional run above populated the fallback.
+    assert.equal(await run(executable, '--version'), version);
+  } else {
+    await assert.rejects(run(executable, '--version'), /TURBOTOKENS_NO_DOWNLOAD/);
+  }
+  console.log('Rejected modified bytes and checked missing-package behavior');
 } finally {
   local?.close();
   rmSync(temporary, { recursive: true, force: true });

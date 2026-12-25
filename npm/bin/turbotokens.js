@@ -4,7 +4,7 @@
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
-const { createHash } = require("crypto");
+const { cachedBinary, verify } = require("./download");
 const pkg = require("../package.json");
 const pins = require("../binary-checksums.json");
 
@@ -17,44 +17,44 @@ function resolveBinary() {
 
   // Resolve through Node (including pnpm and Yarn PnP), without loading any
   // code from the platform package or searching PATH for a different version.
+  const filename = process.platform === "win32" ? "turbotokens.exe" : "turbotokens";
   let manifest;
   try {
     manifest = require.resolve(`${name}/package.json`);
-  } catch {
-    throw new Error(`missing ${name}@${pkg.version}. Reinstall turbotokens with optional dependencies enabled and check your registry mirror.`);
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return cachedBinary(target, filename);
   }
   const installed = JSON.parse(fs.readFileSync(manifest, "utf8"));
-  if (installed.name !== name || installed.version !== pkg.version || pkg.optionalDependencies[name] !== pkg.version) {
+  if (installed.name !== name || installed.version !== pkg.version) {
     throw new Error(`expected ${name}@${pkg.version}. Reinstall turbotokens.`);
   }
-  const filename = process.platform === "win32" ? "turbotokens.exe" : "turbotokens";
   const binary = path.join(path.dirname(manifest), filename);
-  const digest = createHash("sha256").update(fs.readFileSync(binary)).digest("hex");
-  if (digest !== pins[target]) throw new Error(`checksum mismatch for ${name}@${pkg.version}. Reinstall turbotokens.`);
+  verify(fs.readFileSync(binary), pins[target], `${name}@${pkg.version}`);
   return binary;
 }
 
-let binary;
-try {
-  binary = resolveBinary();
-} catch (error) {
-  console.error(`turbotokens: ${error.message}`);
-  console.error(`Native downloads: https://github.com/commits-sh/turbotokens/releases/tag/v${pkg.version}`);
-  process.exit(1);
+function fail(error) {
+  const message = error.message.split(/[\r\n]/, 1)[0];
+  console.error(`turbotokens: ${message}. Native downloads: https://github.com/commits-sh/turbotokens/releases/tag/v${pkg.version}`);
+  process.exitCode = 1;
 }
-const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
-const handlers = new Map();
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  const handler = () => child.kill(signal);
-  handlers.set(signal, handler);
-  process.on(signal, handler);
+
+async function launch() {
+  const binary = await resolveBinary();
+  const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
+  const handlers = new Map();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const handler = () => child.kill(signal);
+    handlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+  child.on("error", fail);
+  child.on("exit", (status, signal) => {
+    for (const [name, handler] of handlers) process.removeListener(name, handler);
+    if (signal) process.kill(process.pid, signal);
+    else process.exit(status === null ? 1 : status);
+  });
 }
-child.on("error", (error) => {
-  console.error(`turbotokens: ${error.message}`);
-  process.exit(1);
-});
-child.on("exit", (status, signal) => {
-  for (const [name, handler] of handlers) process.removeListener(name, handler);
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(status === null ? 1 : status);
-});
+
+launch().catch(fail);

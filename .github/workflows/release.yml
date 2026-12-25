@@ -232,6 +232,7 @@ jobs:
 
   publish:
     needs: build
+    concurrency: native-release-${{ github.ref }}
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -250,7 +251,7 @@ jobs:
           assets=(turbotokens-*.tar.gz turbotokens-*.zip)
           test "${#assets[@]}" -eq 6
           sha256sum "${assets[@]}" > SHA256SUMS
-          # npm ships the executable itself. Pin those bytes independently
+          # npm verifies the executable itself. Pin those bytes independently
           # so the launcher can verify them after installation, even offline.
           for cpu in arm64 x64; do
             for os in macos linux; do
@@ -261,13 +262,19 @@ jobs:
             echo "win32-$cpu ${digest%% *}"
           done | jq -RnS '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' > binary-checksums.json
 
-      - name: Publish the validated release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/turbotokens-*.tar.gz
-            artifacts/turbotokens-*.zip
-            artifacts/SHA256SUMS
-            artifacts/binary-checksums.json
-            artifacts/release-inputs.json
-          fail_on_unmatched_files: true
+      # Create only. A failed upload can leave a draft for manual inspection.
+      # A retry must never update a public release or replace a pinned asset.
+      - name: Create a new release with the validated assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            echo "Release already exists. Refusing to replace assets." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "" \
+            artifacts/turbotokens-*.tar.gz artifacts/turbotokens-*.zip \
+            artifacts/SHA256SUMS artifacts/binary-checksums.json artifacts/release-inputs.json

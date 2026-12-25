@@ -23,6 +23,8 @@ function fixture(t, installBinary = true) {
   fs.mkdirSync(path.join(directory, "bin"));
   const launcher = path.join(directory, "bin", "turbotokens.js");
   fs.copyFileSync(path.join(__dirname, "../bin/turbotokens.js"), launcher);
+  fs.copyFileSync(path.join(__dirname, "../bin/download.js"), path.join(directory, "bin/download.js"));
+  fs.copyFileSync(path.join(__dirname, "../checksums.json"), path.join(directory, "checksums.json"));
   fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(pkg));
   const platform = path.join(directory, "node_modules", name);
   const binary = path.join(platform, process.platform === "win32" ? "turbotokens.exe" : "turbotokens");
@@ -49,6 +51,7 @@ function fixture(t, installBinary = true) {
 function run(launcher, args, options = {}) {
   return spawnSync(runtime, [launcher, ...args], {
     encoding: "utf8", timeout, ...options,
+    env: { ...process.env, HOME: path.dirname(launcher), USERPROFILE: path.dirname(launcher), ...options.env },
   });
 }
 
@@ -69,14 +72,15 @@ test("preserves a nonzero native exit status", (t) => {
   assert.equal(result.stderr, "");
 });
 
-test("a missing optional dependency gives recovery advice and ignores legacy vendor files", (t) => {
+test("disabled downloads ignore legacy vendor files and leave an empty cache alone", (t) => {
   const { directory, launcher } = fixture(t, false);
   fs.mkdirSync(path.join(directory, "vendor"));
   fs.copyFileSync(runtime, path.join(directory, "vendor", process.platform === "win32" ? "turbotokens.exe" : "turbotokens"));
-  const result = run(launcher, ["--version"]);
+  const result = run(launcher, ["--version"], { env: { TURBOTOKENS_NO_DOWNLOAD: "1" } });
   assert.equal(result.status, 1);
-  assert.ok(result.stderr.includes(`${name}@${pkg.version}`));
-  assert.match(result.stderr, /optional dependencies/);
+  assert.match(result.stderr, /TURBOTOKENS_NO_DOWNLOAD=1/);
+  assert.equal(result.stderr.trim().split("\n").length, 1);
+  assert.equal(fs.existsSync(path.join(directory, "bin", ".turbotokens-npm")), false);
   assert.ok(result.stderr.includes(`releases/tag/v${pkg.version}`));
   assert.doesNotMatch(result.stderr, /allow-scripts/);
 });
@@ -171,3 +175,100 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     finished = true;
   });
 }
+
+// Substitute just the HTTPS transport in a child, never the cache or verifier.
+function downloadFixture(t) {
+  const { directory, launcher, pin } = fixture(t, false);
+  const mock = path.join(directory, "https.cjs");
+  const archive = path.join(directory, "release");
+  fs.writeFileSync(mock, `
+    const {PassThrough} = require("stream");
+    require("https").get = (url, callback) => {
+      const request = new PassThrough();
+      process.nextTick(() => {
+        if (process.env.FAIL === "network") return request.destroy(Object.assign(new Error(), {code:"ENOTFOUND"}));
+        const response = new PassThrough();
+        response.statusCode = Number(process.env.FAIL || 200);
+        response.headers = {location: "http://example.invalid"};
+        callback(response);
+        response.end(require("fs").readFileSync(require("path").join(__dirname, "release")));
+        request.destroy();
+      });
+      return request;
+    };
+  `);
+  fs.writeFileSync(archive, "unverified archive");
+  const args = ["-r", mock, launcher];
+  const env = { ...process.env, HOME: directory, USERPROFILE: directory, TURBOTOKENS_NO_DOWNLOAD: "0" };
+  const invoke = (extra = {}) => spawnSync(runtime, args, { encoding: "utf8", timeout, env: { ...env, ...extra } });
+  const root = path.join(directory, ".turbotokens-npm");
+  const cache = path.join(root, pkg.version, target, "turbotokens");
+  function prepare() {
+    const file = path.join(directory, "turbotokens");
+    fs.writeFileSync(file, '#!/bin/sh\necho \'{"ok":true}\'\n');
+    pin(file);
+    execFileSync("tar", ["-czf", archive, "-C", directory, "turbotokens"]);
+    const digest = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
+    const asset = `turbotokens-${process.platform === "darwin" ? "macos" : "linux"}-${arch}.tar.gz`;
+    fs.writeFileSync(path.join(directory, "checksums.json"), JSON.stringify({ [asset]: digest }));
+  }
+  return { args, env, invoke, prepare, root, cache, pin, archive };
+}
+
+for (const [failure, reason] of [
+  ["network", /cannot reach GitHub.*ENOTFOUND/], ["403", /blocked.*403/],
+  ["302", /unsafe download redirect/], ["200", /checksum mismatch for turbotokens-/],
+]) {
+  test(`download failure ${failure} keeps stdout clean and gives one-line recovery`, t => {
+    const { invoke } = downloadFixture(t);
+    const result = invoke({ FAIL: failure });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    const lines = result.stderr.trim().split(/\r?\n/);
+    assert.equal(lines.length, 2, result.stderr);
+    assert.match(lines[0], /downloading/);
+    assert.match(lines[1], reason);
+    assert.ok(lines[1].endsWith(`/releases/tag/v${pkg.version}`));
+  });
+}
+
+const unix = { skip: process.platform === "win32" };
+test("a valid archive with the wrong executable cannot populate the cache", unix, t => {
+  const { invoke, prepare, cache, pin, archive } = downloadFixture(t);
+  prepare();
+  pin(archive);
+  const result = invoke();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /checksum mismatch for turbotokens\./);
+  assert.equal(fs.existsSync(cache), false);
+});
+
+test("two cold starts publish one private executable and recheck it offline", unix, async t => {
+  const { args, env, invoke, prepare, cache } = downloadFixture(t);
+  prepare();
+  const exec = require("node:util").promisify(require("node:child_process").execFile);
+  const results = await Promise.all([1, 2].map(() => exec(runtime, args, { timeout, env })));
+  for (const result of results) assert.deepEqual(JSON.parse(result.stdout), { ok: true });
+  assert.ok(results.some(r => r.stderr.includes("downloading")));
+  assert.equal(fs.statSync(cache).mode & 0o777, 0o700);
+  const parent = path.dirname(path.dirname(cache));
+  assert.deepEqual(fs.readdirSync(parent), [target]);
+  const offline = invoke({ TURBOTOKENS_NO_DOWNLOAD: "1" });
+  assert.equal(offline.stderr, "");
+  assert.equal(offline.stdout, results[0].stdout);
+  fs.writeFileSync(cache, "changed");
+  const tampered = invoke();
+  assert.equal(tampered.status, 1);
+  assert.match(tampered.stderr, /checksum mismatch/);
+  assert.doesNotMatch(tampered.stderr, /downloading/);
+});
+
+test("rejects symlinks and writable shared cache directories", unix, t => {
+  const { invoke, root } = downloadFixture(t);
+  fs.symlinkSync(path.dirname(root), root);
+  assert.match(invoke().stderr, /unsafe cache entry/);
+  fs.unlinkSync(root);
+  fs.mkdirSync(root);
+  fs.chmodSync(root, 0o777);
+  assert.match(invoke().stderr, /unsafe cache entry/);
+});

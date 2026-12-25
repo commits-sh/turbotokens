@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import { pkg, sha256, tarballName, targets } from './npm-packages.mjs';
+import { pkg, sha256, tarballName, releaseTargets } from './npm-packages.mjs';
 
 export async function registry(packages) {
   const files = new Map();
@@ -46,7 +46,7 @@ export async function registry(packages) {
 // Read metadata from the exact reviewed tarballs on macOS/Linux.
 export function readPackages(directory) {
   const sums = readFileSync(join(directory, 'SHA256SUMS'), 'utf8').trim().split('\n');
-  return [...targets, pkg].map(({ name }) => {
+  return [...releaseTargets(), pkg].map(({ name }) => {
     const filename = tarballName(name);
     const file = join(directory, filename);
     const bytes = readFileSync(file);

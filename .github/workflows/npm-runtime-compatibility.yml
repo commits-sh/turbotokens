@@ -64,6 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         npm: [9, 10, 11, 12]
+        mode: [download, platforms]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,4 +73,5 @@ jobs:
         with:
           node-version: '24.24.0'
       - run: npm install --global --ignore-scripts npm@${{ matrix.npm }}
+      - run: node packaging/npm-mode.mjs ${{ matrix.mode }}
       - run: node packaging/smoke-npm.mjs

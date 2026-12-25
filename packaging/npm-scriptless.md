@@ -2,30 +2,18 @@
 
 ## Decision
 
-Ship the six native executables as exact-version optional dependencies under
-`@commits-sh`. Use the same platform selection pattern as
-[Biome](https://github.com/biomejs/biome/blob/main/packages/@biomejs/biome/package.json)
-and [esbuild](https://github.com/evanw/esbuild/blob/master/scripts/esbuild.js).
-Turbo Tokens needs no installation hook. The [release builds](linux.md) already
-link Linux statically, so each CPU needs just one Linux package for glibc and musl.
+Publish one wrapper under the existing name. The [release switch](README.md#future-platform-packages) also supports six exact-version optional packages once the scope is ready. The launcher prefers those packages and rejects a wrong version or checksum. A missing package, including a stale npx installation with omitted dependencies, uses the same verified download path as a wrapper-only install.
 
-| Concern | Platform packages (chosen) | Pinned GitHub download on first run |
+| Concern | Wrapper alone | With platform packages |
 | --- | --- | --- |
-| npm 12 and script policies | No lifecycle script. The manager resolves the OS and CPU. | No lifecycle script. The launcher performs the download. |
-| First run offline | Works after installation. A cold install needs a registry or populated manager cache. | Even a completed install needs GitHub access until that exact version and platform have been cached. |
-| Corporate networks | Uses the manager's existing registry, proxy, CA and credentials. Mirrors must include the scope. | Needs GitHub and redirect hosts, proxy and CA support in the launcher, and a writable executable cache. |
-| Size | Small wrapper plus a native package. Some clients cache other targets too. | Small wrapper, then one compressed release archive and its extracted executable. |
-| Integrity | Registry integrity plus exact dependency versions and an independent executable SHA-256 in the wrapper. Six more names to secure. | Pin the exact release URL and archive SHA-256. Verify before extraction, manage concurrent writers and verify cached bytes on reuse. |
-| Release work | Publish six scoped packages, check their integrity, then publish the unscoped launcher. [Owner setup](README.md#one-time-npm-owner-setup) is required. | Publish six GitHub archives and one wrapper under the existing name. No new npm permissions. |
+| Scripts | No installation hooks | No installation hooks |
+| First launch | Requires GitHub, a writable home and system tar | Works offline after a complete install |
+| Verification | Check archive before extraction, executable on every run | Check installed version and executable on every run |
+| Publication | Existing trusted publisher | Six additional trusted publishers and a final check of all registry tarballs |
 
-The deciding case is a machine that can install through an internal npm mirror
-but cannot reach GitHub when the user runs the command. Package managers also
-handle cache eviction and concurrent installs. The cost is a coordinated release
-and a dependency on [optional packages being enabled](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#optionaldependencies).
-The launcher refuses a missing, mismatched or modified package without attempting
-another download or falling back to an old `vendor/` executable.
+The release archives already contain static Linux binaries for glibc and musl. The launcher follows HTTPS redirects, stages a verified executable under the user's home, and atomically renames its directory. A competing process verifies the winning copy. [Offline use and cache recovery](../docs/installation.md#npm-and-npx).
 
-A first-run downloader based on 1.6.0 would defer the existing 3,699,117 to
+First-run downloading defers the existing 3,699,117 to
 4,564,237 byte release download. The published wrapper alone was 6,352 bytes.
 The six archive pins matched the release's `SHA256SUMS`. Inspection with
 `file` identified static ARM64 and static PIE x86-64 ELF binaries, two Mach-O
@@ -70,7 +58,9 @@ npm 11 and earlier: npm install -g turbotokens --ignore-scripts=false
 Native downloads: https://github.com/commits-sh/turbotokens/releases/latest
 ```
 
-## Packed results
+## Historical platform-only results
+
+The remaining transcripts describe the earlier platform-only prototype at the commits indicated. Its missing-package errors and package counts do not describe the current release. Use the [current verification steps](README.md#npm) for a release.
 
 On macOS arm64, Node 22.23.2 and npm 10.9.8 packed the verified 1.6.0
 executables and the revised launcher from commit `0c28cc3`. The npm set

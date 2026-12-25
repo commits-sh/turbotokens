@@ -89,7 +89,7 @@ In this sample from two synthetic machines, **Codex used 40.9% of the tokens and
 
 **What changed last week?** Choose **7D → What changed? → Model**. In the sample, usage rose by **844,674 tokens** while estimated cost fell by **$3.74**. [Follow the change across models and devices](examples/README.md#trace-a-change-in-spending).
 
-**Open your own report.** Run this, then open `report.html` locally. The file contains dates, usage and model names. Keep it private.
+**Open your own report.** [On npm 12 with 1.6.0, check installation first](docs/installation.md#npm-and-npx). Run this, then open `report.html` locally. The file contains dates, usage and model names. Keep it private.
 
 ```sh
 npx turbotokens dashboard --last 30 --timezone UTC --out report.html

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { archives, checkWrapper, download, packPlatform, packWrapper, pkg, sha256, targets } from './npm-packages.mjs';
+import { archives, checkWrapper, download, extract, releaseTargets, packPlatform, packWrapper, pkg, sha256, targets } from './npm-packages.mjs';
 
 const [version, destination, expected] = process.argv.slice(2);
 assert.ok(destination, 'Pass an empty directory outside npm/');
@@ -18,7 +18,10 @@ assert.equal(cargo.match(/^\[workspace\.package\]\s+version\s*=\s*"([^"]+)"/m)?.
 const sums = (await download('SHA256SUMS')).toString().trim().split(/\r?\n/);
 assert.deepEqual(sums.sort(), targets.map(t => `${archives[t.asset]}  ${t.asset}`).sort());
 const packages = [];
-for (const target of targets) packages.push(await packPlatform(destination, target));
+for (const target of targets) {
+  if (releaseTargets().length) packages.push(await packPlatform(destination, target));
+  else extract(target, await download(target.asset), destination);
+}
 packages.push(packWrapper(destination));
 
 const list = packages.map(p => `${sha256(p.bytes)}  ${p.filename}\n`).join('');

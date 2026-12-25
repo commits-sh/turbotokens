@@ -47,9 +47,9 @@ turbotokens --version
 turbotokens doctor
 ```
 
-Keep optional dependencies enabled. Your package manager installs the matching `@commits-sh/turbotokens-*` package for macOS, Linux (glibc or musl) or Windows on x64 or arm64. The launcher checks the version and SHA-256 before each run. It needs no network connection. Use `--offline` to skip model pricing updates.
+The first run downloads the matching GitHub release unless a platform package is installed. The launcher checks the archive before extraction and verifies the executable on every run. Set `TURBOTOKENS_NO_DOWNLOAD=1` to block downloads. Use `--offline` to skip price updates.
 
-Upgrading from 1.6.0? Run `npm install -g turbotokens@latest` or update your project dependency. Use `npx turbotokens@latest` to bypass an old cached launcher.
+Upgrading from 1.6.0? Run `npm install -g turbotokens@latest` or update your project dependency. For a stale npx copy, see [cache recovery](https://github.com/commits-sh/turbotokens/blob/main/docs/installation.md#npm-and-npx).
 
 ## What did each agent use?
 

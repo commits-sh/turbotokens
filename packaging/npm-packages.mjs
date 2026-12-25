@@ -22,6 +22,14 @@ export const targets = ['darwin', 'linux', 'win32'].flatMap(os => ['arm64', 'x64
     binary: os === 'win32' ? 'turbotokens.exe' : 'turbotokens' };
 }));
 
+// The presence of the complete optionalDependencies map is the release switch.
+export function releaseTargets(manifest = pkg) {
+  if (!Object.hasOwn(manifest, 'optionalDependencies')) return [];
+  assert.deepEqual(manifest.optionalDependencies,
+    Object.fromEntries(targets.map(({ name }) => [name, manifest.version])));
+  return targets;
+}
+
 export function checkWrapper(manifest) {
   assert.equal(manifest.name, 'turbotokens');
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
@@ -29,8 +37,7 @@ export function checkWrapper(manifest) {
   assert.equal(manifest.repository.url, 'git+https://github.com/commits-sh/turbotokens.git');
   assert.deepEqual(Object.keys(manifest.scripts), ['test']);
   assert.deepEqual(manifest.dependencies ?? {}, {});
-  assert.deepEqual(manifest.optionalDependencies,
-    Object.fromEntries(targets.map(({ name }) => [name, manifest.version])));
+  releaseTargets(manifest);
   assert.deepEqual(Object.keys(archives).sort(), targets.map(t => t.asset).sort());
   assert.deepEqual(Object.keys(binaries).sort(), targets.map(t => t.id).sort());
   for (const digest of [...Object.values(archives), ...Object.values(binaries)]) {
@@ -90,7 +97,7 @@ function pack(directory, source, manifest, files) {
 
 export function packWrapper(directory) {
   checkWrapper(pkg);
-  return pack(directory, root, pkg, ['README.md', 'bin/turbotokens.js', 'binary-checksums.json']);
+  return pack(directory, root, pkg, ['README.md', 'bin/turbotokens.js', 'bin/download.js', 'binary-checksums.json', 'checksums.json']);
 }
 
 export async function packPlatform(directory, target) {

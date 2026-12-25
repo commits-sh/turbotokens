@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       sha256:
-        description: SHA-256 of the reviewed SHA256SUMS covering all seven npm tarballs
+        description: SHA-256 of the reviewed SHA256SUMS covering the npm tarball set
         required: true
         type: string
 
@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: '24.24.0'
           package-manager-cache: false
-      - name: Verify both sets of native checksums and all seven reviewed tarballs
+      - name: Verify both sets of native checksums and all reviewed tarballs
         env:
           VERSION: ${{ inputs.version }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/packages"
           node packaging/verify-npm.mjs "$VERSION" "$RUNNER_TEMP/packages" "$EXPECTED_SHA256"
-      - name: Publish with provenance, verifying the six platforms before the launcher
+      - name: Publish with provenance, verifying any platform packages before the launcher
         env:
           EXPECTED_SHA256: ${{ inputs.sha256 }}
         run: node packaging/publish-npm.mjs "$RUNNER_TEMP/packages"

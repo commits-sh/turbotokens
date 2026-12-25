@@ -8,7 +8,7 @@ Run `turbotokens --version` on each machine that reads logs. [v1.4.0](https://gi
 
 ## npm and npx
 
-The next release after 1.6.0 works with install scripts disabled. Keep optional dependencies enabled in npm, pnpm, Yarn or Bun.
+The next release after 1.6.0 works with install scripts disabled.
 
 ```sh
 npx turbotokens --last 7
@@ -16,11 +16,13 @@ npm install -g turbotokens
 turbotokens --version
 ```
 
-**Still on 1.6.0 or earlier?** These releases use a download script. With npm 12, run `npx --allow-scripts=turbotokens turbotokens@1.6.0 --last 7` if your policy permits it, or use a native download below. Once the next release is available, run `npm install -g turbotokens@latest` to replace the old global launcher. Update any local project dependency too. To refresh an old npx copy, use `npx turbotokens@latest --version`.
+**Using 1.6.0 or earlier?** Those versions require an install script. With npm 12, use a native download below or, if your policy allows it, run `npx --allow-scripts=turbotokens turbotokens@1.6.0 --last 7`. Once the new version ships, update your local project dependency or run `npm install -g turbotokens@latest` for a global install.
 
-The new launcher verifies the exact version and SHA-256 of the executable on every run. If it reports a missing platform package, enable optional dependencies and reinstall on the target machine. A private registry must mirror both `turbotokens` and the matching `@commits-sh/turbotokens-*` package. A checksum mismatch means the executable failed verification. Check the mirror and reinstall from a trusted source.
+**Still seeing the old launcher?** npx can keep an incomplete installation even after you enable optional dependencies. Run `npx --cache <fresh-directory> turbotokens --version`, replacing the placeholder with a new directory. Check local and global installs first. A fresh npx cache does not replace those.
 
-The first install needs registry access or a populated package-manager cache. After installation, run `turbotokens` directly to avoid npx registry checks. Add `--offline` to skip price updates.
+**First run.** The new launcher prefers the matching platform package if installed. Otherwise it downloads the archive for its own version from GitHub Releases. It checks the archive's SHA-256 before extracting with system tar and verifies the executable against a second pin on every launch. On Windows this requires System32's tar.exe. The private cache is `~/.turbotokens-npm/<version>/<os>-<cpu>/` under your home directory. If a checksum fails, stop and check the source. Remove only the affected cache directory to retry or reinstall a damaged platform package from a trusted registry.
+
+**Offline use.** Run once while connected, then set `TURBOTOKENS_NO_DOWNLOAD=1` to forbid launcher downloads. Run the installed `turbotokens` directly to avoid npx registry checks. The CLI's `--offline` skips price updates. If GitHub is blocked or the home directory isn't writable, use a verified native download.
 
 ## macOS
 
@@ -100,7 +102,7 @@ turbotokens --version
 turbotokens doctor
 ```
 
-See [npm and npx](#npm-and-npx) for older releases and missing platform packages. The new launcher needs no archive extractor.
+See [npm and npx](#npm-and-npx) for first-run downloads and older releases.
 
 If PowerShell reports that `npm.ps1` or `turbotokens.ps1` cannot run because scripts
 are disabled, use npm's Command Prompt shims directly:
