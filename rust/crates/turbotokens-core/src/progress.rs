@@ -119,9 +119,9 @@ struct ProgressState {
 
 impl UsageLoadProgress {
     pub fn new(enabled: bool) -> Self {
-        if !enabled {
+        if !enabled || std::env::var_os("TERM").is_some_and(|term| term == "dumb") {
             return Self {
-                enabled,
+                enabled: false,
                 controller: None,
                 owns_session: false,
                 running: None,
@@ -278,10 +278,12 @@ impl ProgressState {
         );
         let frame = SPINNER_FRAMES[self.frame % SPINNER_FRAMES.len()];
         self.frame = self.frame.wrapping_add(1);
-        let _ = write!(
-            io::stderr(),
-            "\r\x1b[K\x1b[?25l\x1b[36m{frame}\x1b[39m {text}"
-        );
+        let (cyan, reset) = if std::env::var_os("NO_COLOR").is_some() {
+            ("", "")
+        } else {
+            ("\x1b[36m", "\x1b[39m")
+        };
+        let _ = write!(io::stderr(), "\r\x1b[K\x1b[?25l{cyan}{frame}{reset} {text}");
         let _ = io::stderr().flush();
         self.rendered = true;
     }
@@ -390,6 +392,12 @@ mod tests {
     fn drops_the_status_when_the_terminal_has_no_room_at_all() {
         assert_eq!(fit_status_to_width("Loading usage logs", 3), "");
         assert_eq!(fit_status_to_width("Loading usage logs", 4), "…");
+    }
+
+    #[test]
+    fn plain_terminals_suppress_cursor_control() {
+        let _guard = turbotokens_test_support::EnvVarGuard::set("TERM", "dumb");
+        assert!(!UsageLoadProgress::new(true).enabled);
     }
 
     #[test]
