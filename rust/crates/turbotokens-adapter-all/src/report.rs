@@ -463,10 +463,16 @@ pub(super) fn all_table_row(
 }
 
 fn table_total_tokens(row: &AllRow) -> u64 {
-    row.input_tokens
+    let visible = row
+        .input_tokens
         .saturating_add(row.output_tokens)
         .saturating_add(row.cache_creation_tokens)
-        .saturating_add(row.cache_read_tokens)
+        .saturating_add(row.cache_read_tokens);
+    // Grok reports reasoning separately. Codex includes it in output and
+    // therefore leaves extra_total_tokens at zero.
+    row.model_breakdowns.iter().fold(visible, |total, model| {
+        total.saturating_add(model.extra_total_tokens)
+    })
 }
 
 fn push_model_breakdown_rows(
@@ -476,8 +482,12 @@ fn push_model_breakdown_rows(
     shared: &SharedArgs,
 ) {
     for b in breakdowns {
-        let total =
-            b.input_tokens + b.output_tokens + b.cache_creation_tokens + b.cache_read_tokens;
+        let total = b
+            .input_tokens
+            .saturating_add(b.output_tokens)
+            .saturating_add(b.cache_creation_tokens)
+            .saturating_add(b.cache_read_tokens)
+            .saturating_add(b.extra_total_tokens);
         let model = color(
             shared,
             format!("- {}", short_model_name(&b.model_name)),

@@ -295,3 +295,16 @@ fn claude_session_windows_filter_individual_turns_including_the_end_day() {
         }
     }
 }
+
+#[test]
+fn grok_reasoning_appears_in_the_model_agent_day_and_footer() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let _ = f.write_file(".grok/sessions/work/g1/events.jsonl", r#"{"ts":"2026-12-25T08:00:00Z","session_id":"g1","type":"turn_started","model_id":"grok-4.5"}"#);
+    let _ = f.write_file(".grok/logs/unified.jsonl", r#"{"ts":"2026-12-25T08:00:00Z","sid":"g1","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":1000,"cached_prompt_tokens":400,"completion_tokens":200,"reasoning_tokens":800,"loop_index":1}}"#);
+    let report: Value = serde_json::from_str(&run(&f, &["daily", "--json"])).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 2000);
+    let table = run(&f, &["daily", "--breakdown"]);
+    assert_eq!(table.matches("2,000").count(), 4, "{table}");
+}
