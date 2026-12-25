@@ -72,7 +72,7 @@ jobs:
       - name: Test npm launcher lifecycle
         run: npm test --prefix npm
       - name: Verify npm package and native launcher
-        run: node packaging/smoke-npm.cjs
+        run: node packaging/smoke-npm.mjs
       - name: Test shell installer
         if: runner.os != 'Windows'
         run: python3 -m unittest discover -s packaging/tests -v

@@ -2,30 +2,46 @@
 
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { spawn, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const runtime = process.env.TURBOTOKENS_TEST_NODE || process.execPath;
 
+const pkg = require("../package.json");
+const arch = execFileSync(runtime, ["-p", "process.arch"], { encoding: "utf8" }).trim();
+const target = `${process.platform}-${arch}`;
+const name = `@commits-sh/turbotokens-${target}`;
+
 function fixture(t, installBinary = true) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "turbotokens launcher "));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   fs.mkdirSync(path.join(directory, "bin"));
-  fs.mkdirSync(path.join(directory, "vendor"));
   const launcher = path.join(directory, "bin", "turbotokens.js");
   fs.copyFileSync(path.join(__dirname, "../bin/turbotokens.js"), launcher);
-  const binary = path.join(directory, "vendor", process.platform === "win32" ? "turbotokens.exe" : "turbotokens");
+  fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(pkg));
+  const platform = path.join(directory, "node_modules", name);
+  const binary = path.join(platform, process.platform === "win32" ? "turbotokens.exe" : "turbotokens");
+  const manifest = path.join(platform, "package.json");
+  const pins = path.join(directory, "binary-checksums.json");
+  function pin(file) {
+    const digest = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    fs.writeFileSync(pins, JSON.stringify({ [target]: digest }));
+  }
   // Use Node as a controllable native child without requiring a Rust build.
+  pin(runtime);
   if (installBinary) {
+    fs.mkdirSync(platform, { recursive: true });
+    fs.writeFileSync(manifest, JSON.stringify({ name, version: pkg.version }));
     try {
       fs.linkSync(runtime, binary);
     } catch {
       fs.copyFileSync(runtime, binary);
     }
   }
-  return { directory, launcher, binary };
+  return { directory, launcher, binary, manifest, pins, pin };
 }
 
 function run(launcher, args, options = {}) {
@@ -51,19 +67,53 @@ test("preserves a nonzero native exit status", (t) => {
   assert.equal(result.stderr, "");
 });
 
-test("reports a missing native binary", (t) => {
-  const { launcher } = fixture(t, false);
+test("a missing optional dependency gives recovery advice and ignores legacy vendor files", (t) => {
+  const { directory, launcher } = fixture(t, false);
+  fs.mkdirSync(path.join(directory, "vendor"));
+  fs.copyFileSync(runtime, path.join(directory, "vendor", process.platform === "win32" ? "turbotokens.exe" : "turbotokens"));
   const result = run(launcher, ["--version"]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /binary is missing/);
-  assert.match(result.stderr, /npm install -g --allow-scripts=turbotokens turbotokens/);
-  assert.match(result.stderr, /github\.com\/commits-sh\/turbotokens\/releases\/latest/);
-  assert.match(result.stderr, /--ignore-scripts=false/);
+  assert.ok(result.stderr.includes(`${name}@${pkg.version}`));
+  assert.match(result.stderr, /optional dependencies/);
+  assert.ok(result.stderr.includes(`releases/tag/v${pkg.version}`));
+  assert.doesNotMatch(result.stderr, /allow-scripts/);
+});
+
+test("unsupported platforms point to the source build", (t) => {
+  const { launcher, pins } = fixture(t, false);
+  fs.writeFileSync(pins, "{}");
+  const result = run(launcher, ["--version"]);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`no prebuilt binary for ${target}`));
+  assert.match(result.stderr, /build from source/);
+});
+
+test("rejects another package or version before launching", (t) => {
+  const { launcher, manifest } = fixture(t);
+  for (const data of [{ name, version: "0.0.0" }, { name: "other", version: pkg.version }]) {
+    fs.writeFileSync(manifest, JSON.stringify(data));
+    const result = run(launcher, ["--version"]);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(`expected ${name}@${pkg.version}`));
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("checks the native bytes again after a successful invocation", (t) => {
+  const { launcher, pins } = fixture(t);
+  assert.equal(run(launcher, ["--version"]).status, 0);
+  fs.writeFileSync(pins, JSON.stringify({ [target]: "0".repeat(64) }));
+  const result = run(launcher, ["--version"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /checksum mismatch/);
+  assert.equal(result.stdout, "");
 });
 
 test("reports a native binary that cannot be executed", { skip: process.platform === "win32" }, (t) => {
-  const { launcher, binary } = fixture(t, false);
+  const { launcher, binary, pin } = fixture(t);
+  fs.unlinkSync(binary);
   fs.writeFileSync(binary, "not executable", { mode: 0o644 });
+  pin(binary);
   const result = run(launcher, ["--version"]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /EACCES/);
@@ -92,24 +142,25 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
         }, 25);
       });
       process.stdout.write(String(process.pid));
-      setInterval(() => {}, 1000);
+      setTimeout(() => process.exit(1), 30000);
     `;
     const wrapper = spawn(runtime, [launcher, "-e", code, cleanupFile, signal], {
       stdio: ["ignore", "pipe", "pipe"],
-      // Own a process group so a timeout before the child's PID is known
-      // cannot leave the synthetic keep-alive process running.
-      detached: true,
     });
+    let childPid;
     let finished = false;
     t.after(() => {
       if (finished || !wrapper.pid) return;
-      try { process.kill(-wrapper.pid, "SIGKILL"); } catch (error) {
-        if (error.code !== "ESRCH") throw error;
+      wrapper.kill("SIGKILL");
+      if (childPid > 0) {
+        try { process.kill(childPid, "SIGKILL"); } catch (error) {
+          if (error.code !== "ESRCH") throw error;
+        }
       }
     });
     const exited = once(wrapper, "exit");
     const [ready] = await once(wrapper.stdout, "data");
-    const childPid = Number(ready.toString());
+    childPid = Number(ready.toString());
     assert(childPid > 0);
     wrapper.kill(signal);
     assert.deepEqual(await exited, [0, null]);

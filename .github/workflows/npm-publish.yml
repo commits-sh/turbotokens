@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       sha256:
-        description: SHA-256 of the reviewed npm pack tarball
+        description: SHA-256 of the reviewed SHA256SUMS covering all seven npm tarballs
         required: true
         type: string
 
@@ -35,16 +35,15 @@ jobs:
         with:
           node-version: '24.24.0'
           package-manager-cache: false
-      - name: Match the native release and reviewed tarball
+      - name: Verify both sets of native checksums and all seven reviewed tarballs
         env:
           VERSION: ${{ inputs.version }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          node packaging/verify-npm.mjs "$VERSION" "$RUNNER_TEMP" "$EXPECTED_SHA256"
-      - name: Publish the verified bytes with GitHub provenance
+          mkdir "$RUNNER_TEMP/packages"
+          node packaging/verify-npm.mjs "$VERSION" "$RUNNER_TEMP/packages" "$EXPECTED_SHA256"
+      - name: Publish with provenance, verifying the six platforms before the launcher
         env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          npm publish "$RUNNER_TEMP/turbotokens-$VERSION.tgz" --ignore-scripts \
-            --registry=https://registry.npmjs.org --access public --provenance
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: node packaging/publish-npm.mjs "$RUNNER_TEMP/packages"

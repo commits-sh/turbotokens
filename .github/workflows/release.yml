@@ -250,6 +250,16 @@ jobs:
           assets=(turbotokens-*.tar.gz turbotokens-*.zip)
           test "${#assets[@]}" -eq 6
           sha256sum "${assets[@]}" > SHA256SUMS
+          # npm ships the executable itself. Pin those bytes independently
+          # so the launcher can verify them after installation, even offline.
+          for cpu in arm64 x64; do
+            for os in macos linux; do
+              digest=$(tar -xOzf "turbotokens-$os-$cpu.tar.gz" turbotokens | sha256sum)
+              echo "${os/macos/darwin}-$cpu ${digest%% *}"
+            done
+            digest=$(unzip -p "turbotokens-windows-$cpu.zip" turbotokens.exe | sha256sum)
+            echo "win32-$cpu ${digest%% *}"
+          done | jq -RnS '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' > binary-checksums.json
 
       - name: Publish the validated release
         uses: softprops/action-gh-release@v2
@@ -258,5 +268,6 @@ jobs:
             artifacts/turbotokens-*.tar.gz
             artifacts/turbotokens-*.zip
             artifacts/SHA256SUMS
+            artifacts/binary-checksums.json
             artifacts/release-inputs.json
           fail_on_unmatched_files: true

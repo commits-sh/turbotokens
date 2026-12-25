@@ -12,10 +12,10 @@
 **Stream AI token usage as your agents work.** Watch the live terminal dashboard for Claude Code or replace `claude` with `codex`.
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest live --agent claude --offline
+npx turbotokens live --agent claude --offline
 ```
 
-With npm 11 or earlier, omit `--allow-scripts=turbotokens`. [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) are also available.
+No install scripts or setup flags are required. [Native downloads](https://github.com/commits-sh/turbotokens/releases/latest) are also available.
 
 [Get Commits for Mac](https://commits.sh/download/mac) for automatic menu-bar tracking on Apple silicon and macOS 14+. The app bundles Turbo Tokens. [See what pairing sends](https://commits.sh/docs/mac-app).
 
@@ -34,7 +34,7 @@ On macOS, add [`--on-write`](https://github.com/commits-sh/turbotokens/blob/main
 ## Open an offline dashboard
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest dashboard --last 30 --timezone UTC --out report.html
+npx turbotokens dashboard --last 30 --timezone UTC --out report.html
 ```
 
 Open `report.html` locally. Compare two seven-day periods, group by agent or model and inspect cache use and estimated cost. Use `--demo` in place of `--last 30` to try synthetic data first. Keep personal reports private.
@@ -42,12 +42,14 @@ Open `report.html` locally. Compare two seven-day periods, group by agent or mod
 ## Install the CLI
 
 ```sh
-npm install -g --allow-scripts=turbotokens turbotokens
+npm install -g turbotokens
 turbotokens --version
 turbotokens doctor
 ```
 
-Run `npm -v` to check your version. On npm 11 and earlier, omit `--allow-scripts=turbotokens` from all commands. The installer checks the SHA-256 of the download before extraction.
+Keep optional dependencies enabled. Your package manager installs the matching `@commits-sh/turbotokens-*` package for macOS, Linux (glibc or musl) or Windows on x64 or arm64. The launcher checks the version and SHA-256 before each run. It needs no network connection. Use `--offline` to skip model pricing updates.
+
+Upgrading from 1.6.0? Run `npm install -g turbotokens@latest` or update your project dependency. Use `npx turbotokens@latest` to bypass an old cached launcher.
 
 ## What did each agent use?
 
@@ -64,7 +66,7 @@ For an existing ccusage integration, start with `turbotokens claude daily --offl
 ## Find a model across agents
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest models --match astra --last 30 --offline
+npx turbotokens models --match astra --last 30 --offline
 ```
 
 In v1.4.1 and later, [`models`](https://github.com/commits-sh/turbotokens/blob/main/docs/usage.md#find-a-model) shows each match’s rank across the full date range and which agents used it. Omit `--match astra` for the full local ranking.

@@ -2,21 +2,25 @@
 
 Choose [macOS](#macos), [Windows](#windows), or [Linux](#linux). Release binaries
 are available for x64 and ARM64. The native install runs without Node.js.
-The npm wrapper downloads the binary matching its own version.
+The npm launcher uses the binary matching its own version.
 
 Run `turbotokens --version` on each machine that reads logs. [v1.4.0](https://github.com/commits-sh/turbotokens/releases/tag/v1.4.0) adds Codie receipts, Grok Bot exports, T3-linked sessions, live Hermes and Muse usage, and `stream --insights`. Run `turbotokens stream --help` to see which sources your binary can watch.
 
 ## npm and npx
 
-Check `npm -v`. On [npm 12](https://github.com/npm/cli/releases/tag/v12.0.0), allow just Turbo Tokens to run its installer for this command. It downloads a native binary and checks the release archive before extraction.
+The next release after 1.6.0 works with install scripts disabled. Keep optional dependencies enabled in npm, pnpm, Yarn or Bun.
 
 ```sh
-npx --allow-scripts=turbotokens turbotokens@latest --last 7
+npx turbotokens --last 7
+npm install -g turbotokens
+turbotokens --version
 ```
 
-With npm 11 or earlier, use `npx turbotokens@latest --last 7`. If your environment blocks install scripts, use a native binary below. No npm settings need to change.
+**Still on 1.6.0 or earlier?** These releases use a download script. With npm 12, run `npx --allow-scripts=turbotokens turbotokens@1.6.0 --last 7` if your policy permits it, or use a native download below. Once the next release is available, run `npm install -g turbotokens@latest` to replace the old global launcher. Update any local project dependency too. To refresh an old npx copy, use `npx turbotokens@latest --version`.
 
-If you see **binary is missing**, the download step may have been skipped. To install the CLI on npm 12, run `npm install -g --allow-scripts=turbotokens turbotokens`. For npm 11 or earlier, use `npm install -g turbotokens` with install scripts enabled. Verify with `turbotokens --version`.
+The new launcher verifies the exact version and SHA-256 of the executable on every run. If it reports a missing platform package, enable optional dependencies and reinstall on the target machine. A private registry must mirror both `turbotokens` and the matching `@commits-sh/turbotokens-*` package. A checksum mismatch means the executable failed verification. Check the mirror and reinstall from a trusted source.
+
+The first install needs registry access or a populated package-manager cache. After installation, run `turbotokens` directly to avoid npx registry checks. Add `--offline` to skip price updates.
 
 ## macOS
 
@@ -91,23 +95,18 @@ Install a supported [Node.js LTS release](https://nodejs.org/en/download), then
 open a new **PowerShell** or **Command Prompt** window:
 
 ```text
-npm install -g --allow-scripts=turbotokens turbotokens
+npm install -g turbotokens
 turbotokens --version
 turbotokens doctor
 ```
 
-With npm 11 or earlier, omit `--allow-scripts=turbotokens`. See the [npm guide](#npm-and-npx) for missing binaries. The installer also needs `tar.exe`. If it is unavailable, use the native ZIP above.
-
-If a v1.1.2 npm install reports `tar: Cannot connect to C`, use the native ZIP
-above. Git Bash or another PATH override can select an incompatible `tar`.
-The v1.1.3 installer prefers Windows' native extractor when available, and falls
-back to `tar` on PATH when it is absent.
+See [npm and npx](#npm-and-npx) for older releases and missing platform packages. The new launcher needs no archive extractor.
 
 If PowerShell reports that `npm.ps1` or `turbotokens.ps1` cannot run because scripts
 are disabled, use npm's Command Prompt shims directly:
 
 ```powershell
-npm.cmd install -g --allow-scripts=turbotokens turbotokens
+npm.cmd install -g turbotokens
 turbotokens.cmd --version
 turbotokens.cmd doctor
 ```
@@ -233,20 +232,15 @@ Use the method you originally installed with, then check `turbotokens --version`
 | Install method | Upgrade |
 | --- | --- |
 | Homebrew | Run `brew update`, then `brew upgrade turbotokens`. |
-| npm | Run `npm install -g --allow-scripts=turbotokens turbotokens@latest` (or `npm.cmd` in PowerShell). Omit the flag on npm 11 or earlier. |
+| npm | Run `npm install -g turbotokens@latest` (or `npm.cmd` in PowerShell). |
 | Shell installer | Run the install command again with the same `TURBOTOKENS_INSTALL_DIR`. |
 | Native Windows ZIP | Download and verify the new release's ZIP and `SHA256SUMS`, then extract into the same install folder with `Expand-Archive -Force`. Close any running turbotokens process first. |
 
-To pin the npm release, name the version. Omit `--allow-scripts=turbotokens` on npm 11 and earlier.
+To pin the npm release, replace `X.Y.Z` with the exact version. See the [older releases note](#npm-and-npx) for 1.6.0 and earlier.
 
 ```text
-npm install -g --allow-scripts=turbotokens turbotokens@1.4.0
-```
-
-Or try that version without a global install:
-
-```text
-npx --allow-scripts=turbotokens turbotokens@1.4.0 --version
+npm install -g turbotokens@X.Y.Z
+npx turbotokens@X.Y.Z --version
 ```
 
 On macOS or Linux, pin the downloaded binary with `TURBOTOKENS_VERSION`:

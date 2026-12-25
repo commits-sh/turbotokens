@@ -5,12 +5,12 @@ on:
     branches: [main]
     paths:
       - npm/**
-      - packaging/smoke-npm.cjs
+      - packaging/*npm*.mjs
       - .github/workflows/npm-runtime-compatibility.yml
   pull_request:
     paths:
       - npm/**
-      - packaging/smoke-npm.cjs
+      - packaging/*npm*.mjs
       - .github/workflows/npm-runtime-compatibility.yml
 
 permissions:
@@ -25,6 +25,8 @@ jobs:
         os: [ubuntu-24.04, macos-15-intel, windows-latest]
         node: ['14.14.0', '24.5.0']
         include:
+          - os: ubuntu-24.04-arm
+            node: '24.5.0'
           - os: windows-11-arm
             node: '24.5.0'
     runs-on: ${{ matrix.os }}
@@ -50,7 +52,24 @@ jobs:
           node -e 'require("fs").appendFileSync(process.env.GITHUB_ENV, "TURBOTOKENS_TEST_NODE=" + process.execPath + "\n")'
           node --version
           npm --version
-      - name: Check download recovery, arguments, streams, exit status, and shutdown
-        run: '"$TURBOTOKENS_TEST_RUNNER_NODE" --test npm/test/launcher.test.cjs npm/test/installer.test.cjs'
+      - name: Check platform verification, arguments, streams, exit status, and shutdown
+        run: '"$TURBOTOKENS_TEST_RUNNER_NODE" --test --test-concurrency=2 npm/test/launcher.test.cjs'
       - name: Check a packed install and checksum rejection
-        run: '"$TURBOTOKENS_TEST_RUNNER_NODE" packaging/smoke-npm.cjs'
+        run: '"$TURBOTOKENS_TEST_RUNNER_NODE" packaging/smoke-npm.mjs'
+
+  scriptless:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        npm: [9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - run: npm install --global --ignore-scripts npm@${{ matrix.npm }}
+      - run: node packaging/smoke-npm.mjs

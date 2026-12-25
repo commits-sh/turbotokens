@@ -1,7 +1,7 @@
 # AGENTS.md
 
 turbotokens is a Rust workspace under `rust/`. The binary is the product;
-`npm/` is only a thin downloader wrapper around release binaries.
+`npm/` is only a thin launcher for release binaries.
 
 ## Layout
 
@@ -18,8 +18,8 @@ turbotokens is a Rust workspace under `rust/`. The binary is the product;
   `gen_scaling_data.py` (synthetic Claude-format datasets, 1B-50B tokens),
   `scaling-bench.sh` (turbotokens vs ccusage timing + parity check),
   `plot_scaling.py` (matplotlib chart)
-- `npm/` — npm wrapper package (`npx turbotokens`): postinstall downloads the
-  matching GitHub release binary
+- `npm/` — npm wrapper package (`npx turbotokens`) verifies and launches the
+  matching optional platform package without install scripts
 - `Formula/turbotokens.rb` — Homebrew tap for the native releases
 - `packaging/` — publishing guides, checks and tests for the install channels
 

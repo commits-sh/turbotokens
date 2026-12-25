@@ -39,17 +39,23 @@
     "turbotokens": "bin/turbotokens.js"
   },
   "scripts": {
-    "postinstall": "node install.js",
-    "test": "node --test test/*.test.cjs"
+    "test": "node --test --test-concurrency=2 test/*.test.cjs"
   },
   "files": [
-    "install.js",
-    "checksums.json",
+    "binary-checksums.json",
     "bin/turbotokens.js",
     "LICENSE",
     "README.md"
   ],
   "engines": {
     "node": ">=14.14"
+  },
+  "optionalDependencies": {
+    "@commits-sh/turbotokens-darwin-arm64": "1.6.0",
+    "@commits-sh/turbotokens-darwin-x64": "1.6.0",
+    "@commits-sh/turbotokens-linux-arm64": "1.6.0",
+    "@commits-sh/turbotokens-linux-x64": "1.6.0",
+    "@commits-sh/turbotokens-win32-arm64": "1.6.0",
+    "@commits-sh/turbotokens-win32-x64": "1.6.0"
   }
 }
