@@ -21,6 +21,21 @@ The timer runs from launching a native process until the first complete line of 
 
 In a separate [accounting replay](live-replay.md), the [release](results/2026-12-12/release-live.json) failed 3 of 114 checks on growing Claude responses. The [source build](results/2026-12-12/source-live.json) passed all 114. With a running stream, 20 small synthetic Claude writes took **18 ms median, 103 ms p95** from append to matching event at the default 100 ms check interval. Model generation, agent buffering, SSH, UI rendering and external services are outside that timer.
 
+## Codex counter replay
+
+From `rust/`, run `python3 bench/counter-replay.py /path/to/1.6.0 /path/to/candidate`
+with the same embedded pricing in both binaries. Each of 162 histories gets
+its own session and UTC day. Three turns can each supply both counters
+(`B`), last usage only (`L`) or cumulative usage only (`T`). The 27
+combinations run with advancing counters, equal deltas, an idle checkpoint,
+a delayed replay, the same replay with equivalent timestamp spelling, and
+a model change with a counter reset.
+
+The script checks each day's tokens against the logical turns, then compares
+the entire daily JSON with uncached 1.6.0 for cold, warm and uncached runs.
+It prints shared errors too. A changed report fails the check so that a
+correction in one history cannot hide a regression in another.
+
 ## Report cache parity
 
 Run `python3 bench/scan-replay.py /path/to/1.6.0 /path/to/candidate` from
