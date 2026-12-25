@@ -138,7 +138,8 @@ impl CodexReplayPlan {
                 segments: segments(log.headers()),
                 version: log.version,
                 modified: log.modified,
-                pinned: (self.mode == ReplayMode::Pinned).then_some(log),
+                pinned: (self.mode == ReplayMode::Pinned || log.version == Version::InFlight)
+                    .then_some(log),
             }
         });
         (snapshot, loaded)

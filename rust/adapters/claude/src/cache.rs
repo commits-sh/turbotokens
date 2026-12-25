@@ -15,6 +15,7 @@ use std::{
 };
 
 use rustc_hash::FxHasher;
+use turbotokens_adapter_common::live::snapshot::Stamp;
 pub(crate) use turbotokens_core::cache_dir::metadata_stamp;
 use turbotokens_core::cache_dir::{
     CacheRoot, cache_root_from_env, resume_prefix, scanned_stamp, verified_stamp, write_cache_file,
@@ -135,9 +136,30 @@ fn scan_uncached<R>(
 ) -> Option<(Option<i64>, Vec<R>)> {
     let mut reader = BufReader::with_capacity(128 * 1024, fs::File::open(path).ok()?);
     let mut entries = Vec::new();
-    let expected = reader.get_ref().metadata().ok()?.len();
-    let (read, min) = scan_chunks(&mut reader, scan, &mut entries, None, None).ok()?;
-    (read >= expected).then_some((min, entries))
+    let (_, min) = scan_chunks(&mut reader, scan, &mut entries, None, None).ok()?;
+    Some(finish_scan(path, reader.get_ref(), scan, (min, entries)))
+}
+
+// EOF after a move, append or truncation still gives us usable rows. Only
+// a different file at this path warrants reading the replacement once.
+fn finish_scan<R>(
+    path: &Path,
+    file: &fs::File,
+    scan: &impl Fn(&[u8]) -> ScanResult<R>,
+    rows: (Option<i64>, Vec<R>),
+) -> (Option<i64>, Vec<R>) {
+    if let Ok(open) = file.metadata().and_then(|m| Stamp::from_metadata(&m))
+        && let Ok(current) = fs::metadata(path).and_then(|m| Stamp::from_metadata(&m))
+        && !current.same_file(&open)
+        && let Ok(replacement) = fs::File::open(path)
+    {
+        let mut reader = BufReader::with_capacity(128 * 1024, replacement);
+        let mut entries = Vec::new();
+        if let Ok((_, min)) = scan_chunks(&mut reader, scan, &mut entries, None, None) {
+            return (min, entries);
+        }
+    }
+    rows
 }
 
 // Keep complete lines together for the SIMD scanner. Only an individual
@@ -251,9 +273,7 @@ fn try_cached_scan<R>(
             != Some(stamp)
         || stamp_now() != Some(stamp)
     {
-        // Retry a racing read against the current path. A short read with
-        // unchanged metadata must not turn into a cacheable empty result.
-        return scan_uncached(path, scan);
+        return Some(finish_scan(path, reader.get_ref(), scan, (min, entries)));
     }
 
     write_cache_file(
@@ -560,22 +580,60 @@ mod tests {
     }
 
     #[test]
-    fn scanned_bytes_survive_truncating_the_source_file() {
-        let contents = "record\n".repeat(16_384);
-        let fixture = fs_fixture!({ "log.jsonl": contents.clone() });
+    fn short_reads_keep_the_first_block_without_saving_or_rereading_it() {
+        for cached in [false, true] {
+            let first = "one\n".repeat(32_768);
+            let fixture = fs_fixture!({"log.jsonl": first.clone() + "two\n"});
+            let path = fixture.path("log.jsonl");
+            let cache = fixture.path("cache/result");
+            let truncate = |bytes: &[u8]| {
+                assert_eq!(bytes, first.as_bytes());
+                fs::write(&path, "").unwrap();
+                line_scan(bytes)
+            };
+            let (_, rows) = if cached {
+                cached_scan_with_cache_path(
+                    &path,
+                    &cache,
+                    &truncate,
+                    &write_line_entry,
+                    &read_line_entry,
+                )
+            } else {
+                super::scan_uncached(&path, &truncate).unwrap()
+            };
+            assert_eq!(rows.len(), 32_768);
+            assert!(!cache.exists());
+        }
+    }
+
+    #[test]
+    fn append_during_scan_keeps_each_block_once_without_saving() {
+        use std::io::Write;
+        let fixture = fs_fixture!({"log.jsonl": "one\n"});
         let path = fixture.path("log.jsonl");
-        let scanned = super::scan_uncached(&path, &|bytes| {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_len(0)
+        let cache = fixture.path("cache/result");
+        let calls = std::cell::Cell::new(0);
+        let append = |bytes: &[u8]| {
+            if calls.replace(calls.get() + 1) == 0 {
+                writeln!(
+                    fs::OpenOptions::new().append(true).open(&path).unwrap(),
+                    "two"
+                )
                 .unwrap();
-            assert_eq!(bytes, contents.as_bytes());
+            }
             line_scan(bytes)
-        });
-        assert_eq!(scanned.unwrap().1.len(), 16_384);
-        assert_eq!(fs::metadata(path).unwrap().len(), 0);
+        };
+        let (_, rows) = cached_scan_with_cache_path(
+            &path,
+            &cache,
+            &append,
+            &write_line_entry,
+            &read_line_entry,
+        );
+        assert_eq!(rows, ["one", "two"]);
+        assert_eq!(calls.get(), 2);
+        assert!(!cache.exists());
     }
 
     #[test]

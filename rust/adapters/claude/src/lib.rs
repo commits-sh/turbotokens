@@ -67,7 +67,7 @@ fn load_entries_inner(
     shared: &SharedArgs,
     project_filter: Option<&str>,
 ) -> Result<Vec<LoadedEntry>> {
-    let paths = claude_paths()?;
+    let paths = paths::resolve_claude_paths(false, project_filter)?;
     debug_log(
         shared,
         format!(

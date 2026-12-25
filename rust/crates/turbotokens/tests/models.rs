@@ -468,3 +468,32 @@ fn real_and_symlinked_accounts_count_an_idless_message_once() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn project_filter_accepts_either_spelling_without_changing_session_names() {
+    let f = Fixture::new();
+    let _ = f.write_file(
+        "projects/account/projects/demo/alpha.jsonl",
+        claude(11, "claude-sonnet-4"),
+    );
+    for alias in ["first", "second"] {
+        std::os::unix::fs::symlink(f.path("projects/account"), f.path(alias)).unwrap();
+    }
+    let daily = ["claude", "daily", "--project", "demo"];
+    for roots in [
+        "projects/account,first",
+        "first,projects/account",
+        "first,second",
+        "second,first",
+    ] {
+        let report = cached_claude_report(&f, &daily, roots, "", "cache");
+        assert_eq!(report["totals"]["totalTokens"], 100, "{roots}");
+    }
+    let _ = f.write_file(
+        "projects/account/projects/demo/beta.jsonl",
+        claude(12, "claude-sonnet-4"),
+    );
+    let report = cached_claude_report(&f, &["claude", "session"], "first,second", "", "cache");
+    assert_eq!(report["sessions"].as_array().unwrap().len(), 2);
+}

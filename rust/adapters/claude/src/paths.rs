@@ -10,23 +10,28 @@ use crate::{TimestampMs, parse_ts_timestamp};
 use turbotokens_adapter_common::collect_usage_files;
 
 pub fn claude_paths() -> Result<Vec<PathBuf>> {
-    resolve_claude_paths(false)
+    resolve_claude_paths(false, None)
 }
 
 /// Keep default roots on the watch list even before the first session exists.
 /// A configured directory still gets the usual typo and existence checks.
 pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
-    resolve_claude_paths(true)
+    resolve_claude_paths(true, None)
 }
 
-fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
+pub(super) fn resolve_claude_paths(watch: bool, project: Option<&str>) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut seen = FxHashSet::default();
-    // A symlink can name the same account or just its projects directory.
-    // Preserve the first spelling for session names and displayed paths.
+    let mut valid = false;
+    // An ancestor named "projects" can change the project extracted from
+    // one alias. Keep the first matching spelling of each account.
     let mut add = |path: PathBuf, watch_missing: bool| {
         let projects = path.join("projects");
-        if (watch_missing || projects.is_dir())
+        if !watch_missing && !projects.is_dir() {
+            return;
+        }
+        valid = true;
+        if project.is_none_or(|name| extract_project(&projects.join(name)) == name)
             && seen.insert(projects.canonicalize().unwrap_or(projects))
         {
             paths.push(path);
@@ -40,7 +45,7 @@ fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
         {
             add(normalize_claude_config_path(raw), false);
         }
-        if !paths.is_empty() {
+        if valid {
             return Ok(paths);
         }
         return Err(cli_error(format!(

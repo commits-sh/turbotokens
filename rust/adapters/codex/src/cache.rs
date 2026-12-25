@@ -37,6 +37,8 @@ pub(super) enum Version {
     Unreadable,
     Cached(u64),
     Content(u64),
+    // Keep this read in memory if the replay index needs it again.
+    InFlight,
     Unstable,
 }
 
@@ -75,14 +77,6 @@ impl SourceState {
             file: Stamp::from_metadata(&meta).ok()?,
             cache_key: metadata_stamp(path, &meta),
         })
-    }
-
-    fn still_at(&self, path: &Path) -> bool {
-        // A placeholder's reported length may depend on whether stat
-        // used a path or an open descriptor. Compare only identity here.
-        fs::metadata(path)
-            .and_then(|m| Stamp::from_metadata(&m))
-            .is_ok_and(|current| current.same_file(&self.file))
     }
 }
 
@@ -272,7 +266,7 @@ impl Log {
     ) -> Self {
         // The first fill during prefix verification can buffer the *entire*
         // tail. Bracket it and the scan with the same open-file snapshot.
-        // On any change discard both the buffered bytes and the checkpoint.
+        // Rewrites and replacements invalidate the buffered prefix.
         let mut first = Some(first);
         for _ in 0..3 {
             let Ok(file) = first.take().unwrap_or_else(|| File::open(path)) else {
@@ -299,19 +293,27 @@ impl Log {
             }
             // A placeholder may report zero or only the hydrated prefix.
             // Read to EOF. Only an exact length is eligible for publication.
-            let read = log.scan(&mut reader, &mut hash);
-            if state(reader.get_ref()) != snapshot
-                || snapshot.as_ref().is_some_and(|s| !s.still_at(path))
-            {
-                cache = None;
-                continue;
-            }
-            let Ok(read) = read else {
+            let Ok(read) = log.scan(&mut reader, &mut hash) else {
                 return Self::default();
             };
             log.version = Version::Content(hash.finish());
             if let Some(snapshot) = snapshot {
                 log.modified = Some(snapshot.file.modified);
+                let after = state(reader.get_ref());
+                // An archived or growing log is usable only for this report.
+                let current = fs::metadata(path).and_then(|m| Stamp::from_metadata(&m));
+                let replaced = current.as_ref().is_ok_and(|m| !m.same_file(&snapshot.file));
+                // Include growth between the cache lookup and opening the file.
+                let grew = cache.is_some_and(|(_, (size, _))| read > size)
+                    || current.as_ref().is_ok_and(|m| m.len > snapshot.file.len);
+                if current.is_err() || (grew && !replaced) {
+                    log.version = Version::InFlight;
+                    return log;
+                }
+                if replaced || after.as_ref() != Some(&snapshot) {
+                    cache = None;
+                    continue;
+                }
                 if let Some((cache, (size, stamp))) = cache
                     && read == size
                     && snapshot.file.len == size
@@ -612,6 +614,41 @@ mod tests {
     }
 
     #[test]
+    fn move_or_append_keeps_the_open_log_without_reopening_or_saving() {
+        for archive in [true, false] {
+            let fixture = fs_fixture!({"log.jsonl": headless(100)});
+            let path = fixture.path("log.jsonl");
+            let cache = fixture.path("cache/result");
+            let meta = path.metadata().unwrap();
+            let log = Log::read_source(
+                &path,
+                Some((&cache, (meta.len(), metadata_stamp(&path, &meta).unwrap()))),
+                None,
+                File::open(&path),
+                |file| {
+                    let mut reader = BufReader::new(file);
+                    reader.fill_buf().unwrap();
+                    if archive {
+                        fs::rename(&path, fixture.path("archived.jsonl")).unwrap();
+                    } else {
+                        fs::OpenOptions::new()
+                            .append(true)
+                            .open(&path)
+                            .unwrap()
+                            .write_all(headless(220).as_bytes())
+                            .unwrap();
+                    }
+                    reader
+                },
+                |file| SourceState::read(&path, file),
+            );
+            assert_eq!(headless_total(&log), if archive { 100 } else { 320 });
+            assert!(log.version == Version::InFlight);
+            assert!(!cache.exists());
+        }
+    }
+
+    #[test]
     fn rewrite_after_prefix_fill_restarts_from_zero_with_the_new_day() {
         use std::time::{Duration, UNIX_EPOCH};
         let day = UNIX_EPOCH + Duration::from_secs(1_796_947_200);
@@ -789,6 +826,7 @@ mod tests {
             Ok(file)
         });
         assert_eq!(log.rows_at_offset(0).count(), 2);
+        assert!(log.version == Version::InFlight);
         assert!(!cache.exists());
     }
 

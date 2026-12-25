@@ -24,7 +24,7 @@ use crate::{
 use super::{
     advisor_usages_from_line, cache, has_unsupported_null_field, has_usage_object,
     is_semver_prefix,
-    paths::{claude_paths, extract_project, usage_files},
+    paths::{extract_project, resolve_claude_paths, usage_files},
     usage_dedupe_hash, visit_files_ordered,
 };
 
@@ -33,7 +33,7 @@ pub(super) fn load_daily_summaries_inner(
     project_filter: Option<&str>,
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
-    let paths = claude_paths()?;
+    let paths = resolve_claude_paths(false, project_filter)?;
     let files = usage_files(&paths, project_filter);
     if project_filter.is_none() {
         cache::prune(&files);
