@@ -494,6 +494,22 @@ fn project_filter_accepts_either_spelling_without_changing_session_names() {
         "projects/account/projects/demo/beta.jsonl",
         claude(12, "claude-sonnet-4"),
     );
-    let report = cached_claude_report(&f, &["claude", "session"], "first,second", "", "cache");
-    assert_eq!(report["sessions"].as_array().unwrap().len(), 2);
+    // The spelling below a "projects" folder would name both sessions "demo".
+    std::os::unix::fs::symlink(f.path("projects/account"), f.path("projects/linked")).unwrap();
+    for roots in [
+        "first,second",
+        "projects/linked,first",
+        "first,projects/linked",
+    ] {
+        let report = cached_claude_report(&f, &["claude", "session"], roots, "", "cache");
+        let mut names: Vec<_> = report["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| session["sessionId"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["alpha", "beta"], "{roots}");
+        assert_eq!(report["totals"]["totalTokens"], 200, "{roots}");
+    }
 }

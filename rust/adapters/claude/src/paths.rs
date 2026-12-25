@@ -5,7 +5,7 @@ use std::{
 
 use memchr::memmem;
 
-use crate::{Result, cli_error, fast::FxHashSet, home, path_utils::expand_home_path};
+use crate::{Result, cli_error, home, path_utils::expand_home_path};
 use crate::{TimestampMs, parse_ts_timestamp};
 use turbotokens_adapter_common::collect_usage_files;
 
@@ -20,21 +20,33 @@ pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn resolve_claude_paths(watch: bool, project: Option<&str>) -> Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    let mut seen = FxHashSet::default();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut seen = Vec::new();
     let mut valid = false;
-    // An ancestor named "projects" can change the project extracted from
-    // one alias. Keep the first matching spelling of each account.
+    // An ancestor named "projects" changes the project and session names
+    // extracted from a path. Of several spellings of one account keep the
+    // first that reads correctly, or the first of all when none does.
     let mut add = |path: PathBuf, watch_missing: bool| {
         let projects = path.join("projects");
         if !watch_missing && !projects.is_dir() {
             return;
         }
         valid = true;
-        if project.is_none_or(|name| extract_project(&projects.join(name)) == name)
-            && seen.insert(projects.canonicalize().unwrap_or(projects))
-        {
-            paths.push(path);
+        if project.is_some_and(|name| extract_project(&projects.join(name)) != name) {
+            return;
+        }
+        let exact = extract_project(&projects.join("x")) == "x";
+        let account = projects.canonicalize().unwrap_or(projects);
+        match seen.iter().position(|(known, _)| *known == account) {
+            None => {
+                seen.push((account, exact));
+                paths.push(path);
+            }
+            Some(at) if exact && !seen[at].1 => {
+                seen[at].1 = true;
+                paths[at] = path;
+            }
+            Some(_) => {}
         }
     };
     if let Ok(env_paths) = env::var("CLAUDE_CONFIG_DIR") {
