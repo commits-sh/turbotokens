@@ -22,21 +22,8 @@ Claude without model or charge,models.json,2000,2000,partial cost
 Claude without model or charge,strict,2000,blocked,partial cost
 Claude without model or charge,tty120,2000,2000,date wrap
 Claude without model and recorded zero,tty120,2000,2000,date wrap
-Pi replies A B A,daily.csv,450,900,distinct replies
-Pi replies A B A,daily.json,450,900,distinct replies
-Pi replies A B A,daily.pipe,450,900,distinct replies
-Pi replies A B A,dashboard,450,900,distinct replies
-Pi replies A B A,dashboard.csv,450,900,distinct replies
-Pi replies A B A,models.json,450,900,distinct replies
-Pi replies A B A,monthly.json,450,900,distinct replies
-Pi replies A B A,monthly.pipe,450,900,distinct replies
-Pi replies A B A,pi.json,450,900,distinct replies
-Pi replies A B A,pisession.json,450,900,distinct replies
-Pi replies A B A,session.json,450,900,distinct replies
-Pi replies A B A,session.pipe,450,900,distinct replies
-Pi replies A B A,tty120,450,900,date wrap and distinct replies
-Pi replies A B A,tty80,compact,compact,date wrap and distinct replies
-Pi replies A B A,weekly.json,450,900,distinct replies
+Pi replies A B A,tty120,450,450,date wrap
+Pi replies A B A,tty80,compact,compact,date wrap
 Pi repeats with same ID,tty120,450,450,date wrap
 Pi repeats with same ID,tty80,compact,compact,date wrap
 Pi repeats without ID,tty120,450,450,date wrap
@@ -62,23 +49,15 @@ Grok separate reasoning,tty120,1200,2000,date wrap and reasoning
 Grok separate reasoning,tty80,compact,compact,date wrap
 Codex delayed replay,tty120,600,600,date wrap
 Codex equivalent time replay,tty120,600,600,date wrap
-Codex reset with new model,tty120,500,500,date wrap
+Codex reset with new model,tty120,600,600,date wrap
 Codex archive without header,tty120,100,100,date wrap
 Codex archive with changed ID,tty120,100,100,date wrap
 Codex archive with 200 extra,tty120,300,300,date wrap
 Codex reasoning in output,tty120,1200,1200,date wrap
-Claude Codex Grok and Pi A B A,daily.csv,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,daily.json,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,daily.pipe,6750,8000,distinct replies and reasoning
-Claude Codex Grok and Pi A B A,dashboard,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,dashboard.csv,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,models.json,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,monthly.json,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,monthly.pipe,6750,8000,distinct replies and reasoning
-Claude Codex Grok and Pi A B A,session.json,7550,8000,distinct replies
-Claude Codex Grok and Pi A B A,session.pipe,6750,8000,distinct replies and reasoning
-Claude Codex Grok and Pi A B A,tty120,6750,8000,date wrap and distinct replies and reasoning
-Claude Codex Grok and Pi A B A,tty80,compact,compact,date wrap and distinct replies
-Claude Codex Grok and Pi A B A,weekly.json,7550,8000,distinct replies
+Claude Codex Grok and Pi A B A,daily.pipe,6750,7550,reasoning
+Claude Codex Grok and Pi A B A,monthly.pipe,6750,7550,reasoning
+Claude Codex Grok and Pi A B A,session.pipe,6750,7550,reasoning
+Claude Codex Grok and Pi A B A,tty120,6750,7550,date wrap and reasoning
+Claude Codex Grok and Pi A B A,tty80,compact,compact,date wrap
 Claude 1531 records,tty120,48019548,48019548,date wrap
 Claude 1531 records,tty80,compact,compact,date wrap

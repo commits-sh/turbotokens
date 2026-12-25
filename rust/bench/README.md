@@ -58,7 +58,15 @@ confirmed edits per case. If the child finishes before an edit, the harness
 checks the unchanged total and records a missed window separately. It stops
 at five misses in one case or the first wrong total.
 
-For standalone Codex daily reports, the harness compares both orders of
+Run `python3 bench/scan-busy.py /path/to/1.6.0 /path/to/candidate` from
+`rust/` for warm unified `models` timing on macOS or Linux. Each binary
+gets its own cache and a warm-up before each sample. Every 50 ms the
+writer appends to ten Claude and ten Codex logs and adds one session.
+The check bounds each total by the turns available at launch and exit,
+compares the final JSON, and requires the candidate's median busy CPU
+and elapsed times to stay within 1.3× their quiet medians.
+
+For standalone Codex daily reports, the replay harness compares both orders of
 an inferred and an explicit model against `1.6.0 --single-thread`. The
 serial reader gives the first file precedence when the two copies agree
 on the model name and differ on the fallback flag. The parallel reader
@@ -88,13 +96,16 @@ the known exceptions to parity with an arbitrary 1.6.0 invocation.
   intact original projection is usable. If the original version is gone,
   discard all rows and indexes and retry from source. A second restart
   keeps each packed log in memory for that attempt, with disk caching off.
-- Undated Codex rows use the modification time of the bytes read. A change
+- A move to the Codex archive, a shorter Claude log or an append during
+  a read keeps the rows already scanned without saving the changed file.
+  An actual replacement invalidates just that file.
+- Undated Codex rows use the modification time of the bytes read. A rewrite
   during prefix verification or parsing discards the buffer and checkpoint.
   A full read of the replacement gives 1,160 tokens on December 12, 555
   after truncation to one row, or zero after truncation to empty. The
   1.6.0 reader kept 320 on December 11. The cached reader at `a588006`
-  instead put 320 on December 12 or kept 100 on either truncation. A file
-  changing through all reads and both report restarts produces an error.
+  instead put 320 on December 12 or kept 100 on either truncation. Repeated
+  rewrites through all reads and both replay retries produce an error.
 - Stale Claude caches can survive changed pricing or model aliases. Switching
   `private-alpha` from Haiku to Opus moves the winning 1,002 tokens from
   December 11 to December 12. The review's prices changed the selected cost
