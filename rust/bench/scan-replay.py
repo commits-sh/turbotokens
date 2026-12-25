@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 
+from scan_cases import cases, check_case
+
 
 def timestamp(second):
     return f"2026-12-11T12:00:{second:02d}.000Z"
@@ -261,6 +263,21 @@ def compare(root, baseline, candidate):
                 raise SystemExit("duplicate fallback flag differs from serial 1.6.0")
             comparisons += 1
     print("Codex explicit and inferred copies matched serial 1.6.0 in both orders")
+    for name, home, settings, reports in cases(root / "extra", 4096):
+        case_env = dict(PATH=os.environ["PATH"], HOME=str(home), USERPROFILE=str(home),
+                        CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"),
+                        TURBOTOKENS_CACHE_DIR=str(home / "cache"), TZ="UTC", **settings)
+        for command, tokens in reports:
+            def run(binary, mode):
+                return subprocess.check_output(
+                    [binary, *command, "--offline", "--json", "--timezone", "UTC"],
+                    cwd=home, env=dict(case_env, TURBOTOKENS_CACHE=mode))
+
+            expected = run(baseline, "off")
+            for mode in ("on", "on", "off"):
+                check_case(name, command, tokens, expected, run(candidate, mode))
+                comparisons += 1
+        print(f"{name}: {len(reports)} reports passed cold, warm and uncached")
     print(f"{comparisons} byte-identical candidate reports")
 
 

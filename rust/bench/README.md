@@ -43,6 +43,91 @@ versions of the JSON. Three matched the serial result and nine differed
 only in `isFallback`. The cross-agent `models` and `session` checks use
 the ordinary parallel 1.6.0 reference throughout.
 
+### Scanner correctness and differences from 1.6.0
+
+Both scanner benchmarks also use isolated homes from `scan_cases.py`.
+A fork replays 100 and 200 tokens while a copy of its parent grows from
+one turn to two and then disappears. Models and daily must always total
+300. Session groups by filename, so the two parents each show their
+shared 100-token turn. Session totals are 400, 400 and then 300.
+The alias fixture changes the price of a duplicate without editing either
+record. The advancing log changes the timestamp every millisecond while
+keeping the last and cumulative input at 100. Its total must stay at 100.
+The replay check uses 4,096 observations. The memory check uses 262,144.
+
+Use full-read 1.6.0 JSON as the reference for stable input. These are
+the known exceptions to parity with an arbitrary 1.6.0 invocation.
+
+- A fork must use the same parent for billing and replay. A replaced or
+  pruned entry can otherwise leave 100 or 500 tokens instead of 300. An
+  intact original projection is usable. If the original version is gone,
+  discard all rows and indexes and retry from source. A second restart
+  keeps each packed log in memory for that attempt, with disk caching off.
+- Undated Codex rows use the modification time of the bytes read. A change
+  during prefix verification or parsing discards the buffer and checkpoint.
+  A full read of the replacement gives 1,160 tokens on December 12, 555
+  after truncation to one row, or zero after truncation to empty. The
+  1.6.0 reader kept 320 on December 11. The cached reader at `a588006`
+  instead put 320 on December 12 or kept 100 on either truncation. A file
+  changing through all reads and both report restarts produces an error.
+- Stale Claude caches can survive changed pricing or model aliases. Switching
+  `private-alpha` from Haiku to Opus moves the winning 1,002 tokens from
+  December 11 to December 12. The review's prices changed the selected cost
+  from $0.00303 to $0.00505. The empty project filter returns zero while
+  all instances return 101, regardless of invocation order.
+- A Claude account named twice via a symlink contributes an ID-less
+  100-token row once. The old reader billed 200. A transient read failure
+  must also leave the next report free to recover the missing usage.
+- Same-size mapped edits can leave 1.6.0's disk cache stale. New reports
+  check the write generation or verify the contents. The standalone
+  Codex fallback flag follows serial file order as described above.
+
+The scanner reads through EOF even when a placeholder reports a length
+of zero or half the readable bytes. Both cases must return 320 tokens,
+as in 1.6.0. A length mismatch prevents parse-cache publication. The
+placeholder tests simulate filesystem metadata and require no cloud mount.
+
+An independent macOS run paused the reader after its first read of the
+fork or undated log. The first two rows below count the results after
+resuming. The alias row compares switched caches against full reads.
+All three release builds used the same embedded LiteLLM prices.
+
+| Correct results | 1.6.0 | `a588006` | `fd2a425` |
+| --- | ---: | ---: | ---: |
+| Parent changes during replay | 0/10 | 0/10 | 10/10 |
+| Rewrite or truncation during read | 0/6 | 0/6 | 6/6 |
+| Changed alias | 0/4 | 0/4 | 4/4 |
+| Simulated short length | 4/4 | 0/4 | 4/4 |
+
+A separate CLI check tested both invocation orders of an empty project
+filter and an unfiltered instance report, then both root orders with a
+symlink for daily, session and combined models. The two controls passed
+2/4 filter checks and 0/6 symlink checks. The corrected build passed 4/4
+and 6/6. Another 144 daily and monthly JSON comparisons matched uncached
+1.6.0 across three account selections, three cost modes, default and
+overridden prices, and two time zones supplied by flag or environment.
+
+### Known limits
+
+- The separate partial-copy matching issue reproduces on all three builds.
+  With three turns of 100, 50 and 60 and two copies missing model context,
+  copying the final two turns and then just the final turn yields 270
+  instead of 210. All 48 combinations of filename order, header presence,
+  cache mode and command (`models` or `codex daily`) reproduced it.
+- An already running totals stream can miss a same-size edit through an
+  open writable mapping. In the review, changing 222 to 333 then appending
+  10 and 50 left Codex at 282 and Claude at 284. A new report returned 393
+  and 395 respectively. Restart the stream to pick up the old edit.
+- A single large file with changing timestamps defeats consecutive-record
+  compression. On the review's 47,972,552-byte advancing log, cold models
+  peaked at 67.06 MiB versus 7.28 MiB in 1.6.0. The 28,836,179-byte parse
+  entry retained all observations. This case checks totals and reports RSS
+  separately from the two tree gates.
+- With disk caching off or an empty read-only cache, each fork can reread
+  the parent. The review's 32 forks read 39,379,428 parent bytes versus
+  3,579,948 in 1.6.0. A warm writable cache reduced source reads to zero.
+  All runs counted 953 tokens.
+
 ### First-run memory gate
 
 ```sh
@@ -56,13 +141,40 @@ partial copies, duplicate checkpoints, and four Claude files. Increase
 `--padding` for longer messages or `--repeats` for more idle checkpoints.
 
 The script records each process's peak RSS with `wait4` and compares medians.
-It fails above 110% of 1.6.0 for cold models, the first session after models,
-or a standalone cold session. It also checks every JSON byte, verifies that
-the first session leaves the parse entries intact, and moves all Codex logs
-to the archive to check pruning. Timings include process startup.
+Cold models, the first session after models and a standalone cold session
+must each peak below 1.6.0 on the generated tree. The script checks every
+JSON byte, verifies that the first session leaves the parse entries intact,
+and moves all Codex logs to the archive to check pruning. Timings include
+process startup.
 
-On December 25, 2026, the default tree contained 215,243,288 bytes in
-148 files, including 331,920 Codex counter records and 6,144 Claude rows.
+### December 25 scanner rerun
+
+On arm64 macOS with Rust 1.97.1 and identical embedded prices, the
+corrected scanner at `fd2a425` matched all 261 replay comparisons and
+43 JSON comparisons on each memory run. Each memory run included 17
+tree comparisons and 26 isolated comparisons. The table shows median
+peak RSS in MiB over three samples.
+
+| Files | Report | 1.6.0 | `fd2a425` |
+| ---: | --- | ---: | ---: |
+| 148 | Cold models | 129.28 | 78.73 |
+| 148 | Session after models | 130.97 | 85.61 |
+| 148 | Cold session | 113.59 | 87.64 |
+| 196 | Cold models | 21.03 | 16.73 |
+| 196 | Session after models | 20.23 | 13.95 |
+| 196 | Cold session | 21.72 | 17.33 |
+
+In the separate 262,144-observation case, cold models peaked at 66.88
+MiB versus 7.23 MiB on 1.6.0 in the first run and 66.25 versus 7.28
+in the second. Cold and warm models, cold session and cold Codex daily
+all returned 100 tokens.
+
+### Earlier memory measurements
+
+The following tables record the earlier memory fix at `a588006`, before
+the extra isolated cases were added. On December 25, 2026, the default
+tree contained 215,243,288 bytes in 148 files, including 331,920 Codex
+counter records and 6,144 Claude rows.
 These are native arm64 macOS release builds with Rust 1.97.1
 and the same offline prices. Each cell shows median peak RSS in MiB and
 median CPU seconds over three samples. The 1.6.0 column is the control

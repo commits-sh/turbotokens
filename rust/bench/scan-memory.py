@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 
+from scan_cases import cases, check_case
+
 
 def line(**fields):
     return json.dumps(fields, separators=(",", ":")).encode() + b"\n"
@@ -74,12 +76,15 @@ def generate(root, families, turns, repeats, padding):
     return sessions
 
 
-def run(binary, command, root, cache):
+def run(binary, command, root, cache, settings=None):
     env = dict(PATH=os.environ["PATH"], HOME=str(root), USERPROFILE=str(root), TZ="UTC",
                CODEX_HOME=str(root / "codex"), CLAUDE_CONFIG_DIR=str(root / "claude"),
                TURBOTOKENS_CACHE_DIR=str(cache))
-    args = [binary, *command, "--offline", "--json", "--timezone", "UTC",
-            "--since", "20261125", "--until", "20261220"]
+    args = [binary, *command, "--offline", "--json", "--timezone", "UTC"]
+    if settings is None:
+        args.extend(["--since", "20261125", "--until", "20261220"])
+    else:
+        env.update(settings)
     with tempfile.TemporaryFile() as output:
         start = time.monotonic()
         with subprocess.Popen(args, cwd=root, env=env, stdout=output) as child:
@@ -145,8 +150,8 @@ def check(root, args):
                 for runs in samples[name]]
         print(f"{name:22}", " -> ".join(f"{rss/2**20:8.2f} {cpu:7.3f} {wall:7.3f}"
                                         for rss, cpu, wall in rows))
-        if not name.startswith("warm") and rows[1][0] > rows[0][0] * 1.10:
-            failures.append(f"{name}: peak RSS exceeds v1.6.0 by more than 10%")
+        if not name.startswith("warm") and rows[1][0] >= rows[0][0]:
+            failures.append(f"{name}: peak RSS must stay below v1.6.0")
     # Move the logs only after all samples have used the same source tree.
     sessions.rename(sessions.with_name("archived_sessions"))
     cache = root / f"cache-{args.samples-1}-1"
@@ -162,6 +167,28 @@ def check(root, args):
         failures.append("unexpected parse cache file count after archive")
     if any(p in after for p in before if p.parent.name == "codex"):
         failures.append("obsolete Codex parse entries survived archiving")
+    # Keep the two established trees unchanged. These separate measurements
+    # enforce correctness, with RSS reported independently of the tree gate.
+    print("additional cases (v1.6.0 -> candidate peak MiB)")
+    for name, home, settings, reports in cases(root / "extra", 262144):
+        if home.name == "advancing":
+            reports = [reports[0], *reports]
+        for i, (command, tokens) in enumerate(reports):
+            # The old derived cache ignores alias changes. Use its full read
+            # as the reference while the candidate reuses the same cache.
+            control = dict(settings, TURBOTOKENS_CACHE="off") if settings else settings
+            # Only the second models run uses a warm advancing log. Measure
+            # independent first reads for session and Codex daily.
+            suffix = ""
+            if home.name == "advancing":
+                suffix = "-" + command[0]
+            old, old_stats = run(binaries[0], command, home, home / ("ref" + suffix), control)
+            new, new_stats = run(binaries[1], command, home, home / ("cache" + suffix), settings)
+            check_case(name, command, tokens, old, new)
+            comparisons += 1
+            label = "warm " if suffix and i == 1 else ""
+            print(f"{name}, {label}{' '.join(command)}: "
+                  f"{old_stats[0]/2**20:.2f} -> {new_stats[0]/2**20:.2f}")
     print(f"{comparisons} byte-identical candidate reports")
     if failures:
         raise SystemExit("\n".join(sorted(set(failures))))
