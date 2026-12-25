@@ -216,6 +216,34 @@ impl Log {
     }
 
     pub(super) fn load(path: &Path, persistent: bool) -> Self {
+        // Live readers have no enclosing report attempt.
+        let log = Self::load_once(path, persistent);
+        if log.version == Version::Unstable {
+            return Self::load_once(path, false);
+        }
+        log
+    }
+
+    // On the last attempt use one descriptor for the whole log and its
+    // fallback date. Keep the packed rows in the plan, never on disk. As
+    // in the uncached reader, one inaccessible file cannot hide its peers.
+    pub(super) fn read_pinned(path: &Path) -> Self {
+        let Ok(file) = File::open(path) else {
+            return Self::default();
+        };
+        let modified = file.metadata().and_then(|meta| meta.modified()).ok();
+        let mut log = Self::default();
+        let mut reader = BufReader::with_capacity(128 * 1024, file);
+        let mut hash = DefaultHasher::new();
+        if log.scan(&mut reader, &mut hash).is_err() {
+            return Self::default();
+        }
+        log.modified = modified;
+        log.version = Version::Content(hash.finish());
+        log
+    }
+
+    pub(super) fn load_once(path: &Path, persistent: bool) -> Self {
         let cache = if persistent { cache_path(path) } else { None };
         Self::load_with_cache(path, cache.as_deref(), || File::open(path))
     }
@@ -264,8 +292,8 @@ impl Log {
 
     fn read_source(
         path: &Path,
-        mut cache: Option<(&Path, (u64, u64))>,
-        mut prefix: Option<Self>,
+        cache: Option<(&Path, (u64, u64))>,
+        prefix: Option<Self>,
         first: io::Result<File>,
         buffer: impl Fn(File) -> BufReader<File>,
         state: impl Fn(&File) -> Option<SourceState>,
@@ -273,66 +301,59 @@ impl Log {
         // The first fill during prefix verification can buffer the *entire*
         // tail. Bracket it and the scan with the same open-file snapshot.
         // On any change discard both the buffered bytes and the checkpoint.
-        let mut first = Some(first);
-        for _ in 0..3 {
-            let Ok(file) = first.take().unwrap_or_else(|| File::open(path)) else {
-                return Self::default();
-            };
-            let snapshot = state(&file);
-            let mut reader = buffer(file);
-            let mut hash = DefaultHasher::new();
-            let mut log = Self::default();
-            if let Some(mut old) = prefix.take() {
-                match resume_prefix(&mut reader, old.offset, old.prefix_hash) {
-                    Ok(Some(verified)) => {
-                        hash = verified;
-                        old.rows.truncate(old.complete_bytes);
-                        old.index.retain(|(_, pos, _)| *pos < old.complete_bytes);
-                        log = old;
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        cache = None;
-                        continue;
-                    }
-                }
-            }
-            // A placeholder may report zero or only the hydrated prefix.
-            // Read to EOF. Only an exact length is eligible for publication.
-            let read = log.scan(&mut reader, &mut hash);
-            if state(reader.get_ref()) != snapshot
-                || snapshot.as_ref().is_some_and(|s| !s.still_at(path))
-            {
-                cache = None;
-                continue;
-            }
-            let Ok(read) = read else {
-                return Self::default();
-            };
-            log.version = Version::Content(hash.finish());
-            if let Some(snapshot) = snapshot {
-                log.modified = Some(snapshot.file.modified);
-                if let Some((cache, (size, stamp))) = cache
-                    && read == size
-                    && snapshot.file.len == size
-                    && snapshot.cache_key == Some(stamp)
-                {
-                    let mut cached = Cached {
-                        size,
-                        stamp: scanned_stamp(stamp, hash.finish()),
-                        log,
-                    };
-                    cached.log.version = Version::Cached(cached.stamp);
-                    cached.save(cache);
-                    return cached.log;
-                }
-            }
-            return log;
-        }
-        Self {
+        let unstable = || Self {
             version: Version::Unstable,
             ..Self::default()
+        };
+        let Ok(file) = first else {
+            return Self::default();
+        };
+        let snapshot = state(&file);
+        let mut reader = buffer(file);
+        let mut hash = DefaultHasher::new();
+        let mut log = Self::default();
+        if let Some(mut old) = prefix {
+            match resume_prefix(&mut reader, old.offset, old.prefix_hash) {
+                Ok(Some(verified)) => {
+                    hash = verified;
+                    old.rows.truncate(old.complete_bytes);
+                    old.index.retain(|(_, pos, _)| *pos < old.complete_bytes);
+                    log = old;
+                }
+                Ok(None) => {}
+                Err(_) => return unstable(),
+            }
         }
+        // A placeholder may report zero or only the hydrated prefix.
+        // Read to EOF. Only an exact length is eligible for publication.
+        let read = log.scan(&mut reader, &mut hash);
+        if state(reader.get_ref()) != snapshot
+            || snapshot.as_ref().is_some_and(|s| !s.still_at(path))
+        {
+            return unstable();
+        }
+        let Ok(read) = read else {
+            return Self::default();
+        };
+        log.version = Version::Content(hash.finish());
+        if let Some(snapshot) = snapshot {
+            log.modified = Some(snapshot.file.modified);
+            if let Some((cache, (size, stamp))) = cache
+                && read == size
+                && snapshot.file.len == size
+                && snapshot.cache_key == Some(stamp)
+            {
+                let mut cached = Cached {
+                    size,
+                    stamp: scanned_stamp(stamp, hash.finish()),
+                    log,
+                };
+                cached.log.version = Version::Cached(cached.stamp);
+                cached.save(cache);
+                return cached.log;
+            }
+        }
+        log
     }
 
     fn scan(&mut self, reader: &mut impl BufRead, hash: &mut DefaultHasher) -> io::Result<u64> {
@@ -669,9 +690,13 @@ mod tests {
                     },
                     |file| SourceState::read(&path, file),
                 );
-                assert_eq!(headless_total(&log), expected);
-                assert_eq!(log.modified, Some(tomorrow));
-                assert_eq!(fills.get(), 2);
+                assert!(matches!(log.version, Version::Unstable));
+                assert_eq!(fills.get(), 1);
+                // The report owns the retry. No rows from the discarded
+                // buffer may survive into the replacement's fallback day.
+                let fresh = Log::read_pinned(&path);
+                assert_eq!(headless_total(&fresh), expected);
+                assert_eq!(fresh.modified, Some(tomorrow));
             }
         }
     }
@@ -741,13 +766,14 @@ mod tests {
                     "{{}}"
                 )
                 .unwrap();
-                let plan = CodexReplayPlan::new([(fixture.root(), files.as_slice())], true);
                 let mut attempts = 0;
-                let total = plan
-                    .report(|plan| {
+                let total = CodexReplayPlan::full_report(
+                    true,
+                    |listing| Ok(crate::paths::directory(fixture.root(), listing)),
+                    |groups, plan| {
                         attempts += 1;
                         let mut total = 0;
-                        for path in &files {
+                        for path in &groups[0].files {
                             if path == last {
                                 // Change the parent between billing and replay on
                                 // every attempt, even on the final pinned read.
@@ -770,12 +796,46 @@ mod tests {
                             })?;
                         }
                         Ok(total)
-                    })
-                    .unwrap();
+                    },
+                )
+                .unwrap();
                 assert_eq!(total, 300);
-                assert_eq!(attempts, 3);
+                assert_eq!(attempts, 2);
             }
         }
+    }
+
+    #[test]
+    fn missing_file_restarts_the_report_from_the_new_archive() {
+        use crate::replay::CodexReplayPlan;
+        let f = fs_fixture!({"sessions/main.jsonl": headless(100)});
+        let mut attempts = 0;
+        let total = CodexReplayPlan::full_report(
+            true,
+            |listing| {
+                let mut groups = crate::paths::directory(&f.path("sessions"), listing);
+                groups.extend(crate::paths::directory(
+                    &f.path("archived_sessions"),
+                    listing,
+                ));
+                Ok(groups)
+            },
+            |groups, plan| {
+                attempts += 1;
+                if attempts == 1 {
+                    let archive = f.create_dir_all("archived_sessions");
+                    fs::rename(f.path("sessions/main.jsonl"), archive.join("copy.jsonl")).unwrap();
+                }
+                Ok(groups
+                    .iter()
+                    .flat_map(|group| &group.files)
+                    .map(|path| headless_total(&plan.log(path)))
+                    .sum::<u64>())
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(total, 100);
     }
 
     #[test]

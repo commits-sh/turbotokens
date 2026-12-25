@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::{Result, cli_error, fast::FxHashSet, home};
+use turbotokens_adapter_common::scan::Listing;
 
 pub(super) fn codex_usage_sources() -> Result<Vec<CodexUsageSource>> {
     Ok(codex_usage_sources_from_homes(codex_home_paths()?))
@@ -71,20 +72,58 @@ pub(super) struct CodexUsageFileGroup {
     pub(super) files: Vec<PathBuf>,
 }
 
+#[cfg(test)]
 pub(super) fn collect_codex_usage_files(dir: &Path) -> Vec<PathBuf> {
+    collect_files(dir, None)
+}
+
+fn collect_files(dir: &Path, listing: Option<&Listing>) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    crate::collect_usage_files(dir, &mut files);
+    match listing {
+        Some(listing) => listing.collect(dir, &mut files),
+        None => crate::collect_usage_files(dir, &mut files),
+    }
     files.sort();
     files
+}
+
+pub(super) fn directory(dir: &Path, listing: &Listing) -> Vec<CodexUsageFileGroup> {
+    vec![CodexUsageFileGroup {
+        dir: dir.to_owned(),
+        files: collect_files(dir, Some(listing)),
+    }]
+}
+
+pub(super) fn report_files(listing: &Listing) -> Result<Vec<CodexUsageFileGroup>> {
+    let homes = codex_home_paths()?;
+    // A move may create the archive after discovery. Watch both potential
+    // roots even when only one of them exists at the start.
+    for home in &homes {
+        for name in ["sessions", "archived_sessions"] {
+            listing.watch(&home.join(name));
+        }
+    }
+    let sources = codex_usage_sources_from_homes(homes);
+    if sources.len() == 1 {
+        return Ok(directory(&sources[0].dir, listing));
+    }
+    Ok(collect_groups(&sources, Some(listing)))
 }
 
 pub(super) fn collect_deduped_codex_usage_files(
     sources: &[CodexUsageSource],
 ) -> Vec<CodexUsageFileGroup> {
+    collect_groups(sources, None)
+}
+
+pub(super) fn collect_groups(
+    sources: &[CodexUsageSource],
+    listing: Option<&Listing>,
+) -> Vec<CodexUsageFileGroup> {
     let mut seen = FxHashSet::default();
     let mut groups = Vec::new();
     for source in sources {
-        let files = collect_codex_usage_files(&source.dir)
+        let files = collect_files(&source.dir, listing)
             .into_iter()
             .filter(|file| seen.insert(codex_usage_file_key(source, file)))
             .collect::<Vec<_>>();

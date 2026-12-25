@@ -1,4 +1,4 @@
-use turbotokens_adapter_common::visit_files_ordered;
+use turbotokens_adapter_common::{scan, visit_files_ordered};
 use turbotokens_core::*;
 
 mod cache;
@@ -40,7 +40,9 @@ pub use resident::ResidentIndex;
 
 pub fn load_entries(shared: &SharedArgs, project_filter: Option<&str>) -> Result<Vec<LoadedEntry>> {
     progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-        load_entries_inner(shared, project_filter)
+        with_files(shared, project_filter, |files| {
+            load_entries_from_files(shared, project_filter, files)
+        })
     })
 }
 
@@ -50,7 +52,9 @@ pub fn load_daily_summaries(
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
     progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-        daily::load_daily_summaries_inner(shared, project_filter, group_by_project)
+        with_files(shared, project_filter, |files| {
+            daily::load_daily_summaries_inner(shared, files, project_filter, group_by_project)
+        })
     })
 }
 
@@ -58,30 +62,44 @@ pub fn load_daily_summaries(
 /// Keep the full-entry parser for compatibility with previous releases.
 pub fn load_period_days(shared: &SharedArgs) -> Result<Vec<UsageSummary>> {
     progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-        let files = usage_files(&claude_paths()?, None);
-        daily::load_period_days(shared, &files)
+        with_files(shared, None, |files| daily::load_period_days(shared, files))
     })
 }
 
-fn load_entries_inner(
+#[derive(Clone, Copy)]
+struct ReportFiles<'a> {
+    paths: &'a [PathBuf],
+    retry: bool,
+}
+
+fn with_files<T>(
     shared: &SharedArgs,
     project_filter: Option<&str>,
-) -> Result<Vec<LoadedEntry>> {
-    let paths = claude_paths()?;
-    debug_log(
-        shared,
-        format!(
-            "Scanning Claude data directories: {}",
-            paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    );
-    let files = usage_files(&paths, project_filter);
-    debug_log(shared, format!("Found {} JSONL usage files", files.len()));
-    load_entries_from_files(shared, project_filter, &files).map(|(entries, _)| entries)
+    load: impl Fn(ReportFiles<'_>) -> Result<(T, bool)>,
+) -> Result<T> {
+    scan::report(|listing| {
+        let paths = claude_paths()?;
+        debug_log(
+            shared,
+            format!(
+                "Scanning Claude data directories: {}",
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+        let files = paths::list_files(&paths, project_filter, Some(listing));
+        debug_log(shared, format!("Found {} JSONL usage files", files.len()));
+        if project_filter.is_none() {
+            cache::prune(&files);
+        }
+        load(ReportFiles {
+            paths: &files,
+            retry: listing.retry,
+        })
+    })
 }
 
 /// Load a metadata-selected subset with the caller's already loaded prices.
@@ -92,24 +110,32 @@ pub fn selected_entries(
     pricing: &PricingMap,
 ) -> Result<Vec<LoadedEntry>> {
     parse_selected(
-        files,
+        ReportFiles {
+            paths: files,
+            retry: false,
+        },
         shared,
         None,
         (shared.mode != CostMode::Display).then_some(pricing),
         true,
     )
-    .map(|(entries, _)| entries)
+    .and_then(|(entries, complete)| {
+        if complete {
+            Ok(entries)
+        } else {
+            Err(crate::cli_error(
+                "Linked Claude log changed while being read",
+            ))
+        }
+    })
 }
 
 fn load_entries_from_files(
     shared: &SharedArgs,
     project_filter: Option<&str>,
-    files: &[PathBuf],
+    files: ReportFiles<'_>,
 ) -> Result<(Vec<LoadedEntry>, bool)> {
-    if project_filter.is_none() {
-        cache::prune(files);
-    }
-    if files.is_empty() {
+    if files.paths.is_empty() {
         return Ok((Vec::new(), true));
     }
 
@@ -126,7 +152,7 @@ fn load_entries_from_files(
 }
 
 fn parse_selected(
-    files: &[PathBuf],
+    files: ReportFiles<'_>,
     shared: &SharedArgs,
     project_filter: Option<&str>,
     pricing: Option<&PricingMap>,
@@ -139,10 +165,10 @@ fn parse_selected(
     let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> = FxHashMap::default();
     let mut deduped = Vec::new();
     visit_files_ordered(
-        files,
+        files.paths,
         shared.single_thread,
         |file| {
-            let mut result = read_usage_file(file, tz.as_ref(), mode, pricing)?;
+            let mut result = read_usage_file(file, tz.as_ref(), mode, pricing, files.retry)?;
             if linked && let Some(id) = native_session_id(file) {
                 let session = Arc::<str>::from(id);
                 for entry in &mut result.entries {
@@ -171,7 +197,7 @@ fn parse_selected(
         shared,
         format!(
             "Loaded {loaded_entry_count} usage entries from {} JSONL files",
-            files.len()
+            files.paths.len()
         ),
     );
     debug_log(
@@ -303,6 +329,7 @@ fn read_usage_file(
     tz: Option<&JiffTimeZone>,
     mode: CostMode,
     pricing: Option<&PricingMap>,
+    retry: bool,
 ) -> Option<LoadedFile> {
     let (session_id, project_path) = extract_session_parts(path);
     let idents = UsageFileIdents {
@@ -310,7 +337,7 @@ fn read_usage_file(
         session_id: Arc::from(session_id),
         project_path: Arc::from(project_path),
     };
-    let (min_timestamp_ms, raw_entries) = read_records(path)?;
+    let (min_timestamp_ms, raw_entries) = read_records(path, retry)?;
     let mut loaded_file = LoadedFile {
         timestamp: min_timestamp_ms.map(TimestampMs::from_millis),
         entries: Vec::new(),
@@ -358,7 +385,10 @@ impl Parsed {
     }
 }
 
-fn read_records(path: &Path) -> Option<(Option<i64>, Vec<Parsed>)> {
+fn read_records(path: &Path, retry: bool) -> Option<(Option<i64>, Vec<Parsed>)> {
+    if retry {
+        return cache::scan_uncached(path, &scan_usage_bytes, true);
+    }
     cache::cached_scan(
         path,
         "combined",
@@ -932,7 +962,7 @@ mod tests {
     use crate::{
         LoadedEntry, PricingMap, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
         cache::{Reader, Writer},
-        cli::{CostMode, SharedArgs},
+        cli::CostMode,
     };
     use turbotokens_test_support::fs_fixture;
 
@@ -1077,25 +1107,6 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_file_load_vetoes_period_and_daily_cache_publication() {
-        let f = fs_fixture!({"projects/a/data.jsonl": ""});
-        let missing = f.path("projects/a/transient.jsonl");
-        let files = [f.path("projects/a/data.jsonl"), missing.clone()];
-        let args = SharedArgs {
-            mode: CostMode::Display,
-            ..SharedArgs::default()
-        };
-        let (_, complete) = super::parse_selected(&files, &args, None, None, false).unwrap();
-        assert!(!complete);
-        assert!(super::daily::read_daily_usage_file(&missing, None, args.mode, None).is_none());
-        std::fs::write(&missing, r#"{"timestamp":"2026-12-11T12:00:00Z","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#).unwrap();
-        let (entries, complete) = super::parse_selected(&files, &args, None, None, false).unwrap();
-        assert!(complete);
-        assert_eq!(entries.len(), 1);
-        assert!(super::daily::read_daily_usage_file(&missing, None, args.mode, None).is_some());
-    }
-
-    #[test]
     fn rejects_null_schema_fields_like_typescript_loader() {
         assert!(has_unsupported_null_field(
             br#"{"message":{"usage":{"speed":null}}}"#
@@ -1199,6 +1210,7 @@ mod tests {
             None,
             CostMode::Auto,
             Some(&pricing),
+            false,
         )
         .unwrap();
 

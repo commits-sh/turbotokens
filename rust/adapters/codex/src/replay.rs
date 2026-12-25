@@ -14,7 +14,9 @@ use crate::{CodexRawUsage, TimestampMs};
 
 use super::cache::{Log, Version};
 use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
+use super::paths::CodexUsageFileGroup;
 use super::positions::Origin;
+use turbotokens_adapter_common::scan::{self, Listing};
 
 pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
@@ -34,7 +36,6 @@ type Segments = Vec<(String, u64)>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplayMode {
     Cached,
-    Fresh,
     Pinned,
     Live,
 }
@@ -83,54 +84,60 @@ impl CodexReplayPlan {
         }
     }
 
-    pub(super) fn full_report(self) -> Self {
-        turbotokens_core::cache_dir::prune_parse_cache(
-            "codex",
-            "rows-v2",
-            &["rows-v1"],
-            self.files
-                .iter()
-                .map(|(path, _)| super::cache::file_key(path)),
-        );
-        self
+    // Discovery belongs inside the retry. An archive can appear under a
+    // different path (or even a new source directory) during the first read.
+    pub(super) fn full_report<T>(
+        single_thread: bool,
+        discover: impl Fn(&Listing) -> crate::Result<Vec<CodexUsageFileGroup>>,
+        mut run: impl FnMut(&[CodexUsageFileGroup], &Self) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        scan::report(|listing| {
+            let groups = discover(listing)?;
+            let mut plan = Self::new(
+                groups
+                    .iter()
+                    .map(|group| (group.dir.as_path(), group.files.as_slice())),
+                single_thread,
+            );
+            if listing.retry {
+                // One final scan. Pin packed rows so parent and child always
+                // use the same version even if a cache entry is evicted.
+                plan.mode = ReplayMode::Pinned;
+            }
+            turbotokens_core::cache_dir::prune_parse_cache(
+                "codex",
+                "rows-v2",
+                &["rows-v1"],
+                plan.files
+                    .iter()
+                    .map(|(path, _)| super::cache::file_key(path)),
+            );
+            let result = run(&groups, &plan)?;
+            Ok((result, plan.invalid.get().is_none()))
+        })
     }
 
-    // Nothing escapes an attempt until every worker has joined. Rebuild
-    // both the indexes and the caller's aggregation on a lost version.
-    // Retry from source, then pin one packed log per file as a last resort
-    // so even a continuously replaced cache cannot force another restart.
-    pub(super) fn report<T>(
-        mut self,
-        mut run: impl FnMut(&Self) -> crate::Result<T>,
-    ) -> crate::Result<T> {
-        loop {
-            let result = run(&self);
-            let Some(path) = self.invalid.take() else {
-                return result;
-            };
-            self.mode = match self.mode {
-                ReplayMode::Cached => ReplayMode::Fresh,
-                ReplayMode::Fresh => ReplayMode::Pinned,
-                ReplayMode::Pinned | ReplayMode::Live => {
-                    return Err(crate::cli_error(format!(
-                        "Codex log kept changing while being read: {}",
-                        path.display()
-                    )));
-                }
-            };
-            self.parents.take();
-            self.anonymous.take();
-            for snapshot in self.snapshots.values_mut() {
-                snapshot.take();
-            }
+    pub(super) fn check_version(&self) -> crate::Result<()> {
+        if let Some(path) = self.invalid.get() {
+            return Err(crate::cli_error(format!(
+                "Codex log changed while being read: {}",
+                path.display()
+            )));
         }
+        Ok(())
     }
 
     fn snapshot(&self, path: &Path) -> (&Snapshot, Option<Arc<Log>>) {
         let mut loaded = None;
         let snapshot = self.snapshots[path].get_or_init(|| {
-            let log = Arc::new(Log::load(path, self.mode == ReplayMode::Cached));
-            if matches!(log.version, Version::Unstable) {
+            let log = Arc::new(if self.mode == ReplayMode::Pinned {
+                Log::read_pinned(path)
+            } else {
+                Log::load_once(path, self.mode == ReplayMode::Cached)
+            });
+            if self.mode != ReplayMode::Pinned
+                && matches!(log.version, Version::Unstable | Version::Unreadable)
+            {
                 self.invalid.get_or_init(|| path.to_owned());
             }
             loaded = Some(Arc::clone(&log));
@@ -161,7 +168,7 @@ impl CodexReplayPlan {
         }
         // Eviction alone is harmless if the exact version can be rebuilt.
         // Cache-off and read-only reports must enforce the same invariant.
-        let log = Log::load(path, self.mode == ReplayMode::Cached);
+        let log = Log::load_once(path, self.mode == ReplayMode::Cached);
         if log.version != snapshot.version || log.modified != snapshot.modified {
             self.invalid.get_or_init(|| path.to_owned());
             return Arc::default();

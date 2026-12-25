@@ -309,6 +309,39 @@ fn grok_reasoning_appears_in_the_model_agent_day_and_footer() {
     assert_eq!(table.matches("2,000").count(), 4, "{table}");
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_alias_below_projects_uses_the_real_project_in_either_order() {
+    let f = Fixture::new();
+    let real = f.create_dir_all("cl");
+    let alias = f.create_dir_all("projects").join("linked");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let _ = f.write_file("cl/projects/demo/alpha.jsonl",
+        r#"{"timestamp":"2026-12-25T08:00:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":1700,"output_tokens":300}}}"#);
+    for (first, second) in [(&alias, &real), (&real, &alias)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+            .env_clear()
+            .env("HOME", f.root())
+            .env(
+                "CLAUDE_CONFIG_DIR",
+                format!("{},{}", first.display(), second.display()),
+            )
+            .args([
+                "claude",
+                "daily",
+                "--project",
+                "demo",
+                "--offline",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["totalTokens"], 2000, "{report}");
+    }
+}
+
 #[test]
 fn pi_extra_tokens_without_a_model_reach_the_agent_day_and_footer() {
     let f = Fixture::new();

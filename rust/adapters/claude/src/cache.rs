@@ -15,6 +15,7 @@ use std::{
 };
 
 use rustc_hash::FxHasher;
+use turbotokens_adapter_common::live::snapshot::Stamp;
 pub(crate) use turbotokens_core::cache_dir::metadata_stamp;
 use turbotokens_core::cache_dir::{
     CacheRoot, cache_root_from_env, resume_prefix, scanned_stamp, verified_stamp, write_cache_file,
@@ -123,21 +124,33 @@ pub(crate) fn cached_scan<R>(
     read_entry: impl Fn(&mut Reader<'_>) -> Option<R>,
 ) -> Option<(Option<i64>, Vec<R>)> {
     let CacheRoot::Dir(root) = cache_root_from_env() else {
-        return scan_uncached(path, &scan);
+        return scan_uncached(path, &scan, false);
     };
     let cache_path = cache_file_path(&root, kind, path);
     try_cached_scan(path, &cache_path, &scan, &write_entry, &read_entry)
 }
 
-fn scan_uncached<R>(
+pub(super) fn scan_uncached<R>(
     path: &Path,
     scan: &impl Fn(&[u8]) -> ScanResult<R>,
+    retry: bool,
 ) -> Option<(Option<i64>, Vec<R>)> {
     let mut reader = BufReader::with_capacity(128 * 1024, fs::File::open(path).ok()?);
     let mut entries = Vec::new();
-    let expected = reader.get_ref().metadata().ok()?.len();
+    let before = if retry {
+        None
+    } else {
+        Some(Stamp::from_metadata(&reader.get_ref().metadata().ok()?).ok()?)
+    };
     let (read, min) = scan_chunks(&mut reader, scan, &mut entries, None, None).ok()?;
-    (read >= expected).then_some((min, entries))
+    // On the final attempt keep the rows actually read, even if another
+    // append is already in progress. No cache may use this snapshot.
+    if let Some(before) = before
+        && (read < before.len || Stamp::from_metadata(&fs::metadata(path).ok()?).ok()? != before)
+    {
+        return None;
+    }
+    Some((min, entries))
 }
 
 // Keep complete lines together for the SIMD scanner. Only an individual
@@ -200,7 +213,7 @@ fn try_cached_scan<R>(
     let metadata = fs::metadata(path).ok()?;
     let size = metadata.len();
     let Some(stamp) = metadata_stamp(path, &metadata) else {
-        return scan_uncached(path, scan);
+        return scan_uncached(path, scan, false);
     };
 
     let cached = match read_cache_file(cache_path, read_entry) {
@@ -251,9 +264,9 @@ fn try_cached_scan<R>(
             != Some(stamp)
         || stamp_now() != Some(stamp)
     {
-        // Retry a racing read against the current path. A short read with
-        // unchanged metadata must not turn into a cacheable empty result.
-        return scan_uncached(path, scan);
+        // A move may have changed other paths in the listing too. Let the
+        // caller rediscover the whole source before retrying.
+        return None;
     }
 
     write_cache_file(
@@ -564,18 +577,70 @@ mod tests {
         let contents = "record\n".repeat(16_384);
         let fixture = fs_fixture!({ "log.jsonl": contents.clone() });
         let path = fixture.path("log.jsonl");
-        let scanned = super::scan_uncached(&path, &|bytes| {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_len(0)
-                .unwrap();
-            assert_eq!(bytes, contents.as_bytes());
-            line_scan(bytes)
-        });
-        assert_eq!(scanned.unwrap().1.len(), 16_384);
+        let mut reader =
+            std::io::BufReader::with_capacity(128 * 1024, fs::File::open(&path).unwrap());
+        let mut entries = Vec::new();
+        super::scan_chunks(
+            &mut reader,
+            &|bytes| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(0)
+                    .unwrap();
+                assert_eq!(bytes, contents.as_bytes());
+                line_scan(bytes)
+            },
+            &mut entries,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 16_384);
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn shrinking_a_log_restarts_discovery_and_keeps_the_complete_prefix() {
+        let f = fs_fixture!({"logs/one.jsonl": format!("first\n{}", "ignore\n".repeat(40_000))});
+        for cached in [false, true] {
+            let path = f.path("logs/one.jsonl");
+            fs::write(&path, format!("first\n{}", "ignore\n".repeat(40_000))).unwrap();
+            let mut attempts = 0;
+            let rows = turbotokens_adapter_common::scan::report(|listing| {
+                attempts += 1;
+                let mut files = Vec::new();
+                listing.collect(&f.path("logs"), &mut files);
+                let scan = |bytes: &[u8]| {
+                    if attempts == 1 {
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .open(&path)
+                            .unwrap()
+                            .set_len(6)
+                            .unwrap();
+                    }
+                    line_scan(bytes)
+                };
+                let read = if cached && !listing.retry {
+                    super::try_cached_scan(
+                        &files[0],
+                        &f.path("cache/result"),
+                        &scan,
+                        &write_line_entry,
+                        &read_line_entry,
+                    )
+                } else {
+                    super::scan_uncached(&files[0], &scan, listing.retry)
+                };
+                let complete = read.is_some();
+                Ok((read, complete))
+            })
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(rows.unwrap().1, ["first"]);
+        }
     }
 
     #[test]

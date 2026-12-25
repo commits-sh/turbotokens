@@ -94,7 +94,9 @@ pub fn selected_entries(
             .map(|g| (g.dir.as_path(), g.files.as_slice())),
         shared.single_thread,
     );
-    replay.report(|plan| selected_entries_once(files, shared, pricing, plan))
+    let entries = selected_entries_once(files, shared, pricing, &replay)?;
+    replay.check_version()?;
+    Ok(entries)
 }
 
 fn selected_entries_once(
