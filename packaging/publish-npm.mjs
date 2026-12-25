@@ -20,7 +20,9 @@ async function lookup(name, request) {
   return metadata.dist;
 }
 
-export async function publishSet(directory, expected, publish, { manifest = pkg, request = fetch } = {}) {
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function publishSet(directory, expected, publish, { manifest = pkg, request = fetch, pause = sleep } = {}) {
   const packages = [...releaseTargets(manifest), pkg].map(({ name }) => {
     const file = tarballName(name);
     const path = join(directory, file);
@@ -43,7 +45,13 @@ export async function publishSet(directory, expected, publish, { manifest = pkg,
   async function upload(item) {
     assert.equal(sha256(readFileSync(item.path)), item.digest, `Changed tarball for ${item.name}`);
     await publish(item.path);
-    assert.equal((await lookup(item.name, request))?.integrity, item.integrity,
+    // npm accepts a version minutes before anyone can read it. Give it ten.
+    let dist = await lookup(item.name, request);
+    for (let tries = 40; !dist && tries > 0; tries--) {
+      await pause(15_000);
+      dist = await lookup(item.name, request);
+    }
+    assert.equal(dist?.integrity, item.integrity,
       `Check registry propagation for ${item.name}`);
   }
   for (const item of packages) {

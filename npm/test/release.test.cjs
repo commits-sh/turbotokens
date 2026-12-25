@@ -64,13 +64,15 @@ async function fixture(t, scoped = true) {
   }
   const integrity = name => "sha512-" + createHash("sha512").update(name).digest("base64");
   const downloads = [];
-  const run = ({ visible = true, afterWrite, tarball } = {}) => publishSet(directory, sha256(sums),
+  let waits = 0;
+  const run = ({ visible = true, visibleAfter = 0, afterWrite, tarball } = {}) => publishSet(directory, sha256(sums),
     file => {
       const name = files.get(file);
       writes.push(name);
+      waits = 0;
       if (visible) versions.set(name, integrity(name));
       afterWrite?.(name);
-    }, { manifest, request(url, options) {
+    }, { manifest, pause: async ms => { assert.equal(ms, 15_000); waits++; }, request(url, options) {
       assert.equal(options.cache, "no-store");
       const path = decodeURIComponent(new URL(url).pathname.slice(1));
       if (path.endsWith(".tgz")) {
@@ -79,7 +81,7 @@ async function fixture(t, scoped = true) {
         return tarball?.(name) ?? new Response(name);
       }
       const name = path.slice(0, path.lastIndexOf("/"));
-      if (!versions.has(name)) return new Response("", { status: 404 });
+      if (!versions.has(name) || (writes.includes(name) && waits < visibleAfter)) return new Response("", { status: 404 });
       return Response.json({ name, version: pkg.version, dist: {
         integrity: versions.get(name), tarball: `https://registry.npmjs.org/${name}.tgz`,
       } });
@@ -108,6 +110,15 @@ test("an invisible platform blocks the wrapper", async t => {
   const { names, writes, run } = await fixture(t);
   await assert.rejects(run({ visible: false }), /registry propagation/);
   assert.deepEqual(writes, [names[0]]);
+});
+
+test("waits for npm to show an accepted version, for ten minutes at most", async t => {
+  const slow = await fixture(t, false);
+  await slow.run({ visibleAfter: 12 });
+  assert.deepEqual(slow.writes, ["turbotokens"]);
+  const stuck = await fixture(t, false);
+  await assert.rejects(stuck.run({ visibleAfter: 41 }), /registry propagation/);
+  assert.deepEqual(stuck.writes, ["turbotokens"]);
 });
 
 test("a retry skips identical platforms and publishes the wrapper last", async t => {
