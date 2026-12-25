@@ -268,7 +268,7 @@ impl Log {
         // tail. Bracket it and the scan with the same open-file snapshot.
         // Rewrites and replacements invalidate the buffered prefix.
         let mut first = Some(first);
-        for attempt in 0..3 {
+        for _ in 0..3 {
             let Ok(file) = first.take().unwrap_or_else(|| File::open(path)) else {
                 return Self::default();
             };
@@ -311,12 +311,6 @@ impl Log {
                     return log;
                 }
                 if replaced || after.as_ref() != Some(&snapshot) {
-                    // A log that never holds still must not fail the whole
-                    // report. Use the last complete read, and never save it.
-                    if attempt == 2 {
-                        log.version = Version::InFlight;
-                        return log;
-                    }
                     cache = None;
                     continue;
                 }
@@ -341,6 +335,25 @@ impl Log {
             version: Version::Unstable,
             ..Self::default()
         }
+    }
+
+    /// One read without checking for changes, once every careful retry has
+    /// lost. A log that never holds still counts with what is there instead
+    /// of failing the whole report. Nothing from it is ever saved.
+    pub(super) fn read_moving(path: &Path) -> Self {
+        let Ok(file) = File::open(path) else {
+            return Self::default();
+        };
+        let mut log = Self {
+            modified: file.metadata().and_then(|m| m.modified()).ok(),
+            ..Self::default()
+        };
+        let mut reader = BufReader::with_capacity(128 * 1024, file);
+        if log.scan(&mut reader, &mut DefaultHasher::new()).is_err() {
+            return Self::default();
+        }
+        log.version = Version::InFlight;
+        log
     }
 
     fn scan(&mut self, reader: &mut impl BufRead, hash: &mut DefaultHasher) -> io::Result<u64> {
@@ -641,10 +654,15 @@ mod tests {
             },
             |file| SourceState::read(&path, file),
         );
-        assert_eq!(headless_total(&log), 100);
+        // The plan repeats the careful reads before it settles for this one.
+        assert!(matches!(log.version, Version::Unstable));
         assert_eq!(reads.get(), 3);
-        assert!(log.version == Version::InFlight);
+        let last = Log::read_moving(&path);
+        assert_eq!(headless_total(&last), 100);
+        assert!(last.version == Version::InFlight && last.modified.is_some());
         assert!(!cache.exists());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(headless_total(&Log::read_moving(&path)), 0);
     }
 
     #[test]

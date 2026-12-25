@@ -129,10 +129,15 @@ impl CodexReplayPlan {
     fn snapshot(&self, path: &Path) -> (&Snapshot, Option<Arc<Log>>) {
         let mut loaded = None;
         let snapshot = self.snapshots[path].get_or_init(|| {
-            let log = Arc::new(Log::load(path, self.mode == ReplayMode::Cached));
+            let mut log = Log::load(path, self.mode == ReplayMode::Cached);
             if matches!(log.version, Version::Unstable) {
-                self.invalid.get_or_init(|| path.to_owned());
+                if self.mode == ReplayMode::Pinned {
+                    log = Log::read_moving(path);
+                } else {
+                    self.invalid.get_or_init(|| path.to_owned());
+                }
             }
+            let log = Arc::new(log);
             loaded = Some(Arc::clone(&log));
             Snapshot {
                 segments: segments(log.headers()),

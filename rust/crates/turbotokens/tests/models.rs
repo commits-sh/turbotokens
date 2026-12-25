@@ -495,10 +495,14 @@ fn project_filter_accepts_either_spelling_without_changing_session_names() {
         claude(12, "claude-sonnet-4"),
     );
     // The spelling below a "projects" folder would name both sessions "demo".
-    std::os::unix::fs::symlink(f.path("projects/account"), f.path("projects/linked")).unwrap();
+    for alias in ["linked", "x"] {
+        let alias = f.path("projects").join(alias);
+        std::os::unix::fs::symlink(f.path("projects/account"), alias).unwrap();
+    }
     for roots in [
         "first,second",
         "projects/linked,first",
+        "projects/x,first",
         "first,projects/linked",
     ] {
         let report = cached_claude_report(&f, &["claude", "session"], roots, "", "cache");

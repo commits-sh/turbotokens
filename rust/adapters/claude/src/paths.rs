@@ -35,7 +35,7 @@ pub(super) fn resolve_claude_paths(watch: bool, project: Option<&str>) -> Result
         if project.is_some_and(|name| extract_project(&projects.join(name)) != name) {
             return;
         }
-        let exact = extract_project(&projects.join("x")) == "x";
+        let exact = !path.components().any(|part| part.as_os_str() == "projects");
         let account = projects.canonicalize().unwrap_or(projects);
         match seen.iter().position(|(known, _)| *known == account) {
             None => {
