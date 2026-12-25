@@ -7,7 +7,7 @@ into the usage entries the reports render.
 
 - `daily.rs` — the daily report path, which reads the same files with a narrower parser.
 - `paths.rs` — environment variables, default directories, and file discovery.
-- `cache.rs` — on-disk parse cache: per-file scanned entries keyed by path and file identity/change metadata; changed files are rescanned to handle both appends and rewrites.
+- `cache.rs` — on-disk parse cache: per-file scanned entries keyed by path and file identity/change metadata.
 - `live.rs` — the `turbotokens live` real-time telemetry stream (dashboard, NDJSON, and human-line output modes).
 
 Anything that is not specific to this source belongs in `turbotokens-core` or
@@ -33,7 +33,13 @@ The stream processes a JSONL record when its terminating newline arrives.
 
 ## Parse cache
 
-Unchanged files reuse cached records; changed files are rescanned. The default
+Unchanged files reuse cached records, including the last line if it has no
+newline. For a growing file, the reader checks a hash of every byte through
+the last newline before parsing the suffix. A mismatch forces a full parse.
+The 1.6.0 cache supports exact hits but lacks that hash, so its first append
+requires a full parse.
+
+The default
 cache lives in `~/Library/Caches/turbotokens` on macOS,
 `$XDG_CACHE_HOME/turbotokens` (or `~/.cache/turbotokens`) on other Unix systems,
 and `%LOCALAPPDATA%/turbotokens` on Windows. Without a usable home directory,

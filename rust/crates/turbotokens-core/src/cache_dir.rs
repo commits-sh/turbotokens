@@ -1,9 +1,11 @@
-//! Shared location and directory creation rules for the Claude parse cache.
+//! Shared location and directory creation rules for the parse caches.
 
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{self, BufRead, Seek, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -70,6 +72,94 @@ pub fn create_cache_dir(path: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(path)
+}
+
+#[cfg(windows)]
+pub mod windows_change_time;
+
+/// Shared by parse and whole-report caches. Reading a file can change atime, so
+/// only metadata that describes identity or writes belongs in this stamp.
+pub fn metadata_stamp(_path: &Path, metadata: &fs::Metadata) -> Option<u64> {
+    let mut hasher = rustc_hash::FxHasher::default();
+    metadata.len().hash(&mut hasher);
+    metadata.modified().ok()?.hash(&mut hasher);
+    metadata.created().ok().hash(&mut hasher);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.dev().hash(&mut hasher);
+        metadata.ino().hash(&mut hasher);
+        metadata.ctime().hash(&mut hasher);
+        metadata.ctime_nsec().hash(&mut hasher);
+    }
+    #[cfg(windows)]
+    windows_change_time::change_time(_path)?.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Growth cannot distinguish an append from a rewrite plus an append.
+/// Verify the entire old prefix in bounded memory. On success leave the
+/// reader and hash at the last complete line. On mismatch rewind for a
+/// full scan. Exact metadata hits never need to call this or open the log.
+pub fn resume_prefix(
+    reader: &mut (impl BufRead + Seek),
+    len: u64,
+    expected: u64,
+) -> io::Result<Option<DefaultHasher>> {
+    let mut hash = DefaultHasher::new();
+    let mut remaining = len;
+    while remaining > 0 {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        let n = remaining.min(bytes.len() as u64) as usize;
+        hash.write(&bytes[..n]);
+        reader.consume(n);
+        remaining -= n as u64;
+    }
+    if remaining == 0 && hash.finish() == expected {
+        Ok(Some(hash))
+    } else {
+        reader.rewind()?;
+        Ok(None)
+    }
+}
+
+/// Best effort. Publish complete entries only, including with concurrent readers.
+pub fn write_cache_file(path: &Path, bytes: &[u8]) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if create_cache_dir(parent).is_err() {
+        return;
+    }
+    let tmp_path = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    // A pre-existing file (including a symlink) must never be overwritten.
+    // Concurrent writers can safely skip this best-effort cache update.
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let Ok(mut file) = options.open(&tmp_path) else {
+        return;
+    };
+    let result = file.write_all(bytes);
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return;
+    }
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
 }
 
 #[cfg(test)]

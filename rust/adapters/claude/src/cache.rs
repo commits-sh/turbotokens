@@ -3,19 +3,22 @@
 //! Parsing large JSONL logs dominates report runtime, so each source file gets
 //! a sibling cache file holding the timezone/mode/pricing-independent records
 //! scanned from its bytes. Repeat runs validate the cache against the file's
-//! metadata stamp and rescan changed files. All cache I/O is
+//! metadata stamp and verify old bytes before parsing appends. All cache I/O is
 //! best-effort: any decode or I/O problem falls back to a full rescan and never
 //! fails the report.
 
 use std::{
     fs,
-    hash::{Hash, Hasher},
-    io::Write as _,
+    hash::{DefaultHasher, Hasher},
+    io::{BufReader, Read as _},
     path::{Path, PathBuf},
 };
 
 use rustc_hash::FxHasher;
-use turbotokens_core::cache_dir::{CacheRoot, cache_root_from_env, create_cache_dir};
+pub(crate) use turbotokens_core::cache_dir::metadata_stamp;
+use turbotokens_core::cache_dir::{
+    CacheRoot, cache_root_from_env, resume_prefix, write_cache_file,
+};
 
 use crate::{CacheCreationRaw, Speed, TokenUsageRaw};
 
@@ -26,7 +29,9 @@ const MAGIC: &[u8; 4] = b"CCPC";
 // `message.usage.iterations[].model` is null (fixed in 1.1.7, whose unchanged
 // version kept serving those omissions from warm caches).
 // Version 5 rescans rows previously omitted for non-millisecond fractions.
-const VERSION: u32 = 5;
+// Version 6 stores the final fragment for exact hits and a checkpoint before it.
+// Version 5 remains usable on exact hits only.
+const VERSION: u32 = 6;
 
 const REPORT_MAGIC: &[u8; 4] = b"CCRB";
 // Reports are aggregated from cached rows, so they move with VERSION.
@@ -42,7 +47,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// `consumed` marks the offset just past the last newline so a partial trailing
 /// line is re-read on the next run. A trailing unterminated line is still
 /// scanned into `tail_*` so reports match the historical uncached behavior,
-/// but it is never persisted to the cache.
+/// but is discarded before parsing an append.
 pub(crate) struct ScanResult<R> {
     pub consumed: u64,
     pub min_timestamp_ms: Option<i64>,
@@ -148,49 +153,83 @@ fn cached_scan_with_cache_path<R>(
         return scan_uncached(path, scan);
     };
 
-    if let Some(cached) = read_cache_file(cache_path, read_entry)
-        && size == cached.parsed_len
-        && stamp == cached.stamp
-    {
-        return (cached.min_timestamp_ms, cached.entries);
-    }
+    let cached = match read_cache_file(cache_path, read_entry) {
+        Some(hit) if size == hit.parsed_len && stamp == hit.stamp => {
+            return (hit.min_timestamp_ms, hit.entries);
+        }
+        other => other,
+    };
 
-    // Growth alone cannot distinguish an append from a rewrite or file
-    // replacement. Rescan any changed file rather than reuse stale rows.
-    let Some(scanned) = with_file_bytes(path, |content| scan(content)) else {
+    let Ok(file) = fs::File::open(path) else {
         return (None, Vec::new());
     };
-    write_cache_file(
-        cache_path,
-        &encode_cache(
-            scanned.consumed,
-            stamp,
-            scanned.min_timestamp_ms,
-            &scanned.entries,
-            write_entry,
-        ),
-    );
-    finish_scan(scanned)
+    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut hash = DefaultHasher::new();
+    let mut start = 0;
+    let mut entries = Vec::new();
+    let mut min = None;
+    if let Some(mut old) = cached
+        && size > old.parsed_len
+        && let Some(prefix) = old.prefix
+    {
+        match resume_prefix(&mut reader, prefix.len as u64, prefix.hash) {
+            Ok(Some(verified)) => {
+                hash = verified;
+                start = prefix.len;
+                old.entries.truncate(prefix.count);
+                entries = old.entries;
+                min = prefix.min_timestamp_ms;
+            }
+            Ok(None) => {}
+            Err(_) => return scan_uncached(path, scan),
+        }
+    }
+    let mut bytes = Vec::new();
+    if reader.read_to_end(&mut bytes).is_err() {
+        return (None, Vec::new());
+    }
+    let mut suffix = scan(&bytes);
+    let end = start + suffix.consumed as usize;
+    hash.write(&bytes[..suffix.consumed as usize]);
+    if entries.is_empty() {
+        entries = suffix.entries;
+    } else {
+        entries.append(&mut suffix.entries);
+    }
+    min = merge_min(min, suffix.min_timestamp_ms);
+    let prefix = Prefix {
+        len: end,
+        count: entries.len(),
+        min_timestamp_ms: min,
+        hash: hash.finish(),
+    };
+    entries.extend(suffix.tail_entries);
+    let min = merge_min(min, suffix.tail_min_timestamp_ms);
+    if (start + bytes.len()) as u64 == size
+        && reader
+            .get_ref()
+            .metadata()
+            .ok()
+            .and_then(|m| metadata_stamp(path, &m))
+            == Some(stamp)
+        && fs::metadata(path)
+            .ok()
+            .and_then(|after| metadata_stamp(path, &after))
+            == Some(stamp)
+    {
+        write_cache_file(
+            cache_path,
+            &encode_cache(size, stamp, min, &entries, Some(prefix), write_entry),
+        );
+    }
+    (min, entries)
 }
 
-/// Shared by parse and whole-report caches. Reading a file can change atime, so
-/// only metadata that describes identity or writes belongs in this stamp.
-pub(crate) fn metadata_stamp(_path: &Path, metadata: &fs::Metadata) -> Option<u64> {
-    let mut hasher = FxHasher::default();
-    metadata.len().hash(&mut hasher);
-    metadata.modified().ok()?.hash(&mut hasher);
-    metadata.created().ok().hash(&mut hasher);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        metadata.dev().hash(&mut hasher);
-        metadata.ino().hash(&mut hasher);
-        metadata.ctime().hash(&mut hasher);
-        metadata.ctime_nsec().hash(&mut hasher);
-    }
-    #[cfg(windows)]
-    crate::windows_change_time::change_time(_path)?.hash(&mut hasher);
-    Some(hasher.finish())
+struct Prefix {
+    len: usize,
+    count: usize,
+    min_timestamp_ms: Option<i64>,
+    hash: u64,
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -203,6 +242,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 struct CachedFile<R> {
+    prefix: Option<Prefix>,
     parsed_len: u64,
     stamp: u64,
     min_timestamp_ms: Option<i64>,
@@ -214,17 +254,24 @@ fn encode_cache<R>(
     stamp: u64,
     min_timestamp_ms: Option<i64>,
     entries: &[R],
+    prefix: Option<Prefix>,
     write_entry: &impl Fn(&mut Writer, &R),
 ) -> Vec<u8> {
     let mut writer = Writer::new();
     writer.push_bytes(MAGIC);
-    writer.push_u32(VERSION);
+    writer.push_u32(if prefix.is_some() { VERSION } else { 5 });
     writer.push_u64(parsed_len);
     writer.push_u64(stamp);
     writer.push_i64(min_timestamp_ms.unwrap_or(i64::MIN));
     writer.push_u32(entries.len() as u32);
     for entry in entries {
         write_entry(&mut writer, entry);
+    }
+    if let Some(prefix) = prefix {
+        writer.push_u64(prefix.len as u64);
+        writer.push_u32(prefix.count as u32);
+        writer.push_i64(prefix.min_timestamp_ms.unwrap_or(i64::MIN));
+        writer.push_u64(prefix.hash);
     }
     let mut bytes = writer.into_vec();
     let checksum = fnv1a(&bytes);
@@ -245,7 +292,8 @@ fn decode_cache<R>(
     if reader.read_bytes(4)? != MAGIC {
         return None;
     }
-    if reader.read_u32()? != VERSION {
+    let version = reader.read_u32()?;
+    if !matches!(version, 5 | VERSION) {
         return None;
     }
     let parsed_len = reader.read_u64()?;
@@ -259,8 +307,25 @@ fn decode_cache<R>(
     for _ in 0..entry_count {
         entries.push(read_entry(&mut reader)?);
     }
+    let prefix = if version == VERSION {
+        let len = usize::try_from(reader.read_u64()?).ok()?;
+        let count = reader.read_u32()? as usize;
+        if len as u64 > parsed_len || count > entries.len() {
+            return None;
+        }
+        let min = reader.read_i64()?;
+        Some(Prefix {
+            len,
+            count,
+            min_timestamp_ms: (min != i64::MIN).then_some(min),
+            hash: reader.read_u64()?,
+        })
+    } else {
+        None
+    };
     reader.finish()?;
     Some(CachedFile {
+        prefix,
         parsed_len,
         stamp,
         min_timestamp_ms,
@@ -274,41 +339,6 @@ fn read_cache_file<R>(
 ) -> Option<CachedFile<R>> {
     let bytes = fs::read(path).ok()?;
     decode_cache(&bytes, read_entry)
-}
-
-fn write_cache_file(path: &Path, bytes: &[u8]) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if create_cache_dir(parent).is_err() {
-        return;
-    }
-    let tmp_path = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    // A pre-existing file (including a symlink) must never be overwritten.
-    // Concurrent writers can safely skip this best-effort cache update.
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let Ok(mut file) = options.open(&tmp_path) else {
-        return;
-    };
-    let result = file.write_all(bytes);
-    drop(file);
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return;
-    }
-    if fs::rename(&tmp_path, path).is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
 }
 
 /// Bounded blob store for derived report data (final summary rows).
@@ -625,7 +655,7 @@ mod tests {
     #[test]
     fn roundtrips_cache_payload() {
         let entries = vec!["alpha".to_string(), "bêtà-日本語".to_string()];
-        let bytes = encode_cache(42, 123_456_789, Some(99), &entries, &write_line_entry);
+        let bytes = encode_cache(42, 123_456_789, Some(99), &entries, None, &write_line_entry);
 
         let decoded = decode_cache(&bytes, &read_line_entry).expect("payload decodes");
 
@@ -638,7 +668,7 @@ mod tests {
     #[test]
     fn rejects_tampered_cache_payload() {
         let entries = vec!["alpha".to_string()];
-        let mut bytes = encode_cache(42, 1, None, &entries, &write_line_entry);
+        let mut bytes = encode_cache(42, 1, None, &entries, None, &write_line_entry);
         let payload_len = bytes.len() - 8;
         bytes[payload_len - 1] ^= 0xff;
 
@@ -768,6 +798,7 @@ mod tests {
             super::metadata_stamp(&path, &metadata).unwrap(),
             None,
             &[],
+            None,
             &write_line_entry,
         );
         old[4..8].copy_from_slice(&1_u32.to_le_bytes());
@@ -879,6 +910,41 @@ mod tests {
     }
 
     #[test]
+    fn reuses_v5_on_exact_hits_but_rescans_growth_without_a_prefix_hash() {
+        let fixture = fs_fixture!({"log.jsonl": "first\n"});
+        let path = fixture.path("log.jsonl");
+        let cache = fixture.path("cache/result");
+        let meta = fs::metadata(&path).unwrap();
+        let stamp = super::metadata_stamp(&path, &meta).unwrap();
+        let old = encode_cache(
+            meta.len(),
+            stamp,
+            None,
+            &["first".into()],
+            None,
+            &write_line_entry,
+        );
+        super::write_cache_file(&cache, &old);
+        let hit = cached_scan_with_cache_path(
+            &path,
+            &cache,
+            &|_| panic!("v5 hit"),
+            &write_line_entry,
+            &read_line_entry,
+        );
+        assert_eq!(hit.1, ["first"]);
+        fs::write(&path, "other\nnext\n").unwrap();
+        let changed = cached_scan_with_cache_path(
+            &path,
+            &cache,
+            &line_scan,
+            &write_line_entry,
+            &read_line_entry,
+        );
+        assert_eq!(changed.1, ["other", "next"]);
+    }
+
+    #[test]
     fn rescans_appended_lines_without_duplicating_tail() {
         let fixture = fs_fixture!({
             "cache/.keep": "",
@@ -912,16 +978,27 @@ mod tests {
         write!(file, "four").unwrap();
         drop(file);
 
-        // Changed sources are rescanned; the unterminated tail is reported
-        // but not persisted.
+        // Only complete lines are reusable on growth.
         let third = cached_scan_with_cache_path(
             &path,
             &cache_path,
-            &line_scan,
+            &|bytes| {
+                assert_eq!(bytes, b"three\nfour");
+                line_scan(bytes)
+            },
             &write_line_entry,
             &read_line_entry,
         );
         assert_eq!(third.1, ["one", "two", "three", "four"]);
+
+        let unchanged = cached_scan_with_cache_path(
+            &path,
+            &cache_path,
+            &|_| panic!("unchanged fragment"),
+            &write_line_entry,
+            &read_line_entry,
+        );
+        assert_eq!(unchanged, third);
 
         // Completing the tail line adds exactly it to the cached entries.
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -930,7 +1007,10 @@ mod tests {
         let fourth = cached_scan_with_cache_path(
             &path,
             &cache_path,
-            &line_scan,
+            &|bytes| {
+                assert_eq!(bytes, b"four\n");
+                line_scan(bytes)
+            },
             &write_line_entry,
             &read_line_entry,
         );

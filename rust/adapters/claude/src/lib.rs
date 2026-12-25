@@ -8,7 +8,7 @@ mod paths;
 mod resident;
 mod watch;
 #[cfg(windows)]
-mod windows_change_time;
+use turbotokens_core::cache_dir::windows_change_time;
 
 use std::{
     hash::{Hash, Hasher},

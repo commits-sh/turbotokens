@@ -25,7 +25,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-pub(crate) fn change_time(path: &Path) -> Option<u64> {
+pub fn change_time(path: &Path) -> Option<u64> {
     let file = File::open(path).ok()?;
     let mut info = MaybeUninit::<FileBasicInfo>::uninit();
     // SAFETY: the live File owns this handle. FileBasicInfo is the documented
