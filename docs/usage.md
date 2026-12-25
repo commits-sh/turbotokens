@@ -433,7 +433,13 @@ Import uses the exported report rather than reading the original agent logs.
 
 ## Repeated reports
 
-The Claude adapter caches parsing results automatically. Starting in v1.3.0, it also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass this cache for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
+Claude and Codex reports cache parsed records by file. A `models` run prepares both sources for `session`. Claude marks daily-only progress records so they stay out of session totals. Codex checks copies and fork parents against the current set of files on every run.
+
+On macOS, an unchanged log with a reliable write generation needs only metadata checks. A writable mapping or unavailable generation can force a rescan. Other systems verify the contents before trusting an exact hit. When a log grows, the reader checks the old bytes before parsing from the last complete line. That catches an edit followed by an append.
+
+The first scan after upgrading builds one new parse entry per log. Its size depends on the accounting records in that log. There is no fixed byte limit. Each full scan removes entries for paths that disappeared, including the former paths of archived Codex sessions. Switching source directories can therefore make the next scan cold. The separate Claude entries from 1.6.0 remain available for downgrades.
+
+Claude also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass the caches for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
 
 ```sh
 TURBOTOKENS_CACHE=off turbotokens claude daily --offline --json

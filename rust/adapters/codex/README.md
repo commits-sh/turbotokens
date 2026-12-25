@@ -6,6 +6,7 @@ into the usage entries the reports render.
 ## Owns
 
 - `aggregate.rs` — grouping events into report periods, including cross-session dedupe.
+- `cache.rs` — caching per-file inputs to replay and verifying appends.
 - `loader.rs` — reading the source, dedupe, and date filtering.
 - `parser.rs` — raw record parsing, token mapping, and model naming.
 - `paths.rs` — environment variables, default directories, and file discovery.
@@ -27,11 +28,61 @@ defaults, the estimate uses the standard rate. Explicit `--speed` choices
 still apply across the entire report.
 
 - `~/.codex/sessions/**/*.jsonl`
+- `~/.codex/archived_sessions/**/*.jsonl`
 
 Record shapes, token mapping, and cost rules are documented in [`src/README.md`](src/README.md).
 
-Reads plain files through `turbotokens-adapter-common`, which handles walking, size-balanced
-chunking, and ordered parallel reads.
+Reads plain files through `turbotokens-adapter-common`, which handles file
+discovery and ordered parallel reads.
+
+## Report cache
+
+Reports encode the accounting inputs of each log as they scan it. The
+`parse-v1/codex/rows-v2-*.bin` entry holds packed counters, model and tier
+changes, headless usage, and a header index. Message bodies and instructions
+stay out of the cache. The report retains IDs and offsets across files.
+Copies look up only their opening counters. Forks compare parent prefixes
+through fork time and release the counters when matching ends. Up to four
+workers read report files. A lazy index can use up to four additional
+workers, each holding one packed file. A replay lookup can temporarily hold
+a second file alongside the child.
+
+Standalone reports parse files in parallel and resolve duplicates in
+discovery order, as in 1.6.0 with `--single-thread`. When a partial copy
+infers the same model that the original recorded, the first matching event
+determines the `isFallback` flag. Recorded service tiers still reconcile
+across all copies.
+
+An exact hit checks identity and timestamps. On macOS the write generation
+must be available and nonzero. Other systems verify file contents as well.
+The source modification time used for headless dates comes from that same
+snapshot. A growing log needs a read of the complete prefix to rule out a
+rewrite. If the hash matches, parsing resumes at the last newline, including
+any unfinished line. Metadata is checked before prefix verification and
+again after EOF. A rewrite, truncation or replacement discards buffered
+bytes and starts a fresh read. A short reported length cannot cap a read.
+Corrupt entries trigger a full scan.
+
+Every use of a parent or copy in a report must match its first version.
+If neither the original projection nor a fresh read supplies that version,
+the report drops its rows and indexes and restarts without disk caching.
+A second restart retains the packed logs for the rest of that report.
+This exceptional path can use memory proportional to the entire history.
+
+Each full discovery removes obsolete rows-v1 entries and rows-v2 entries
+outside the current set of paths. A move to `archived_sessions` therefore
+replaces the old entry. Switching configured roots may evict entries for the
+previous roots. The sweep also removes abandoned parse-cache temporary
+files older than 24 hours. Linked and live views skip this sweep.
+
+Parse storage scales with retained records. A count with a 24-byte timestamp,
+no model override and both last and total usage takes 110 bytes. With only
+one usage it takes 70 bytes. A consecutive identical count in the same scan
+of complete lines takes one byte and replays as a separate record.
+Headers, model and tier changes, headless rows
+and the per-file footer add to that size. There is no fixed byte limit.
+Set `TURBOTOKENS_CACHE_DIR` for a separate cache or
+`TURBOTOKENS_CACHE=off` to disable disk caching.
 
 ## Live file replay
 

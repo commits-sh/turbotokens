@@ -16,7 +16,7 @@ use crate::{
 use rustc_hash::FxHasher;
 use serde_json::Value;
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Origin {
     id: u64,
     opened_ms: NonZeroI64,

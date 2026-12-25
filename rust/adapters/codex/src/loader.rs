@@ -1,12 +1,9 @@
-use std::{
-    path::{Path, PathBuf},
-    thread,
-};
-
 use compact_str::CompactString;
+use std::path::Path;
+use turbotokens_adapter_common::visit_files_ordered;
 
 use crate::{
-    CodexTokenUsageEvent, Result, chunk_file_indexes_by_size,
+    CodexTokenUsageEvent, Result,
     cli::SharedArgs,
     positions::{Position, Positions},
     progress,
@@ -15,7 +12,7 @@ use crate::{
 use super::{
     parser::visit_codex_session_file,
     paths::{
-        CodexUsageSource, codex_usage_sources, collect_codex_usage_files,
+        CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_codex_usage_files,
         collect_deduped_codex_usage_files,
     },
     replay::CodexReplayPlan,
@@ -26,128 +23,124 @@ pub fn load_codex_events_from_directory(
     single_thread: bool,
 ) -> Result<Vec<CodexTokenUsageEvent>> {
     let files = collect_codex_usage_files(sessions_dir);
-    let replay_plan = CodexReplayPlan::new([(sessions_dir, files.as_slice())], single_thread);
-    let events = if single_thread {
-        files
-            .iter()
-            .flat_map(|file| read_codex_session_file(sessions_dir, file, &replay_plan))
-            .collect::<Vec<_>>()
-    } else {
-        read_codex_session_files_parallel(sessions_dir, &files, &replay_plan)
+    let group = CodexUsageFileGroup {
+        dir: sessions_dir.to_owned(),
+        files,
     };
-    Ok(dedupe_codex_events(events))
+    load_groups(&[group], single_thread, None).map(|(events, _)| events)
 }
 
 pub fn load_codex_events(shared: &SharedArgs) -> Result<Vec<CodexTokenUsageEvent>> {
     progress::track_usage_load(progress::UsageLoadAgent("Codex"), shared.json, || {
-        load_codex_events_inner(shared)
+        load_codex_events_from_sources(&codex_usage_sources()?, shared.single_thread)
     })
 }
 
-fn load_codex_events_inner(shared: &SharedArgs) -> Result<Vec<CodexTokenUsageEvent>> {
-    load_codex_events_from_sources(&codex_usage_sources()?, shared.single_thread)
+/// The event identity includes its exact timestamp. Discard out-of-range
+/// events before deduplication, after replay and cumulative accounting. Keep
+/// the detection bit even when every event falls outside the selected dates.
+pub fn load_window_events(shared: &SharedArgs) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
+    progress::track_usage_load(progress::UsageLoadAgent("Codex"), shared.json, || {
+        let groups = collect_deduped_codex_usage_files(&codex_usage_sources()?);
+        load_groups(&groups, shared.single_thread, Some(shared))
+    })
 }
 
 fn load_codex_events_from_sources(
     sources: &[CodexUsageSource],
     single_thread: bool,
 ) -> Result<Vec<CodexTokenUsageEvent>> {
-    if let [source] = sources {
-        return load_codex_events_from_directory(&source.dir, single_thread);
-    }
+    load_groups(
+        &collect_deduped_codex_usage_files(sources),
+        single_thread,
+        None,
+    )
+    .map(|(events, _)| events)
+}
 
-    let groups = collect_deduped_codex_usage_files(sources);
+fn load_groups(
+    groups: &[CodexUsageFileGroup],
+    single_thread: bool,
+    window: Option<&SharedArgs>,
+) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
     let replay_plan = CodexReplayPlan::new(
         groups
             .iter()
             .map(|group| (group.dir.as_path(), group.files.as_slice())),
         single_thread,
-    );
-    let mut events = Vec::new();
-    for group in groups {
-        let mut source_events = if single_thread {
-            group
-                .files
-                .iter()
-                .flat_map(|file| read_codex_session_file(&group.dir, file, &replay_plan))
-                .collect::<Vec<_>>()
-        } else {
-            read_codex_session_files_parallel(&group.dir, &group.files, &replay_plan)
-        };
-        events.append(&mut source_events);
-    }
-    Ok(dedupe_codex_events(events))
+    )
+    .full_report();
+    replay_plan.report(|plan| load_once(groups, single_thread, window, plan))
 }
 
-// The position is private deduplication metadata, outside the public event.
-type PositionedEvent = (CodexTokenUsageEvent, Position);
-
-fn read_codex_session_files_parallel(
-    sessions_dir: &Path,
-    files: &[PathBuf],
+fn load_once(
+    groups: &[CodexUsageFileGroup],
+    single_thread: bool,
+    window: Option<&SharedArgs>,
     replay_plan: &CodexReplayPlan,
-) -> Vec<PositionedEvent> {
-    let worker_count = thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .min(files.len());
-    if worker_count <= 1 {
-        return files
-            .iter()
-            .flat_map(|file| read_codex_session_file(sessions_dir, file, replay_plan))
-            .collect();
-    }
-
-    let chunks = chunk_file_indexes_by_size(files, worker_count);
-    thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            handles.push(scope.spawn(move || {
-                chunk
-                    .into_iter()
-                    .map(|index| {
-                        (
-                            index,
-                            read_codex_session_file(sessions_dir, &files[index], replay_plan),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }));
-        }
-
-        let mut loaded_files = Vec::with_capacity(files.len());
-        loaded_files.resize_with(files.len(), || None);
-        for (index, events) in handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("codex worker panicked"))
-        {
-            loaded_files[index] = Some(events);
-        }
-        loaded_files
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect::<Vec<_>>()
-    })
-}
-
-fn read_codex_session_file(
-    sessions_dir: &Path,
-    path: &Path,
-    replay_plan: &CodexReplayPlan,
-) -> Vec<PositionedEvent> {
-    let mut events = Vec::new();
-    let _ = visit_codex_session_file(sessions_dir, path, replay_plan, |event, position| {
-        events.push((event, position));
-        Ok(())
+) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
+    let mut dedup = EventDeduper::default();
+    let mut detected = false;
+    let mut error = None;
+    let timezone = window.map(|shared| {
+        crate::parse_tz(shared.timezone.as_deref()).unwrap_or_else(jiff::tz::TimeZone::system)
     });
-    events
+    for group in groups {
+        visit_files_ordered(
+            &group.files,
+            single_thread,
+            |path| {
+                let mut events = Vec::new();
+                let mut any = false;
+                let result =
+                    visit_codex_session_file(&group.dir, path, replay_plan, |event, position| {
+                        any = true;
+                        if let Some(shared) = window
+                            && !super::aggregate::in_window(&event, shared, timezone.as_ref())?
+                        {
+                            return Ok(());
+                        }
+                        events.push((event, position));
+                        Ok(())
+                    });
+                (events, any, result)
+            },
+            |(events, any, result)| {
+                detected |= any;
+                if let Err(err) = result {
+                    error.get_or_insert(err);
+                }
+                for (event, position) in events {
+                    dedup.push(event, position);
+                }
+            },
+        );
+    }
+    if let Some(err) = error {
+        return Err(err);
+    }
+    Ok((dedup.events, detected))
 }
 
-fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent> {
-    let mut indexes = Positions::<_, usize>::default();
-    let mut deduped = Vec::<CodexTokenUsageEvent>::with_capacity(events.len());
-    for (mut event, position) in events {
+type EventKey = (
+    CompactString,
+    Option<CompactString>,
+    u64,
+    u64,
+    u64,
+    u64,
+    u64,
+);
+
+#[derive(Default)]
+struct EventDeduper {
+    indexes: Positions<EventKey, usize>,
+    events: Vec<CodexTokenUsageEvent>,
+}
+
+impl EventDeduper {
+    fn push(&mut self, mut event: CodexTokenUsageEvent, position: Position) {
+        let deduped = &mut self.events;
         let key = (
             CompactString::new(&event.timestamp),
             event.model.as_deref().map(CompactString::new),
@@ -158,7 +151,7 @@ fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent
             event.total_tokens,
         );
         let next = deduped.len();
-        let (_, added, tier) = indexes.record(
+        let (_, added, tier) = self.indexes.record(
             key,
             position,
             event.service_tier,
@@ -174,7 +167,6 @@ fn dedupe_codex_events(events: Vec<PositionedEvent>) -> Vec<CodexTokenUsageEvent
             deduped.push(event);
         }
     }
-    deduped
 }
 
 #[cfg(test)]
@@ -401,12 +393,11 @@ mod tests {
     }
 
     fn dedupe_unpositioned(events: Vec<CodexTokenUsageEvent>) -> Vec<CodexTokenUsageEvent> {
-        dedupe_codex_events(
-            events
-                .into_iter()
-                .map(|e| (e, Position::default()))
-                .collect(),
-        )
+        let mut dedup = EventDeduper::default();
+        for event in events {
+            dedup.push(event, Position::default());
+        }
+        dedup.events
     }
 
     #[test]

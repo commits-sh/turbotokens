@@ -28,7 +28,11 @@ pub struct Stamp {
 
 impl Stamp {
     fn read(path: &Path) -> std::io::Result<Self> {
-        let meta = fs::metadata(path)?;
+        Self::from_metadata(&fs::metadata(path)?)
+    }
+
+    /// Capture the open file's identity, even if its path is replaced later.
+    pub fn from_metadata(meta: &fs::Metadata) -> std::io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Ok(Self {

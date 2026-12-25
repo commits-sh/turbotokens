@@ -3,21 +3,25 @@ use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     thread,
 };
 
 use serde_json::Value;
 use turbotokens_adapter_common::live::snapshot::{SourceFile, Stamp};
 
-use crate::{CodexRawUsage, TimestampMs, parse_ts_timestamp};
+use crate::{CodexRawUsage, TimestampMs};
 
+use super::cache::{Log, Version};
 use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
 use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
+    snapshots: HashMap<PathBuf, OnceLock<Snapshot>>,
+    mode: ReplayMode,
+    invalid: OnceLock<PathBuf>,
     single_thread: bool,
     parents: OnceLock<HashMap<String, Copies>>,
     anonymous: OnceLock<Box<CopyStarts>>,
@@ -26,6 +30,21 @@ pub(super) struct CodexReplayPlan {
 // Retain only native IDs and offsets across live scans. Parent usage and
 // the fork-time bound are resolved again for each new fork.
 type Segments = Vec<(String, u64)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayMode {
+    Cached,
+    Fresh,
+    Pinned,
+    Live,
+}
+
+struct Snapshot {
+    segments: Segments,
+    version: Version,
+    pinned: Option<Arc<Log>>,
+    modified: Option<std::time::SystemTime>,
+}
 
 pub(super) type HeaderCache = HashMap<PathBuf, (Stamp, Segments)>;
 
@@ -38,13 +57,6 @@ struct Copies {
 struct Parent {
     file: usize,
     offset: u64,
-    usage: OnceLock<ParentUsage>,
-}
-
-#[derive(Default)]
-struct ParentUsage {
-    timestamps: Vec<Option<TimestampMs>>,
-    usage: Vec<CodexRawUsage>,
 }
 
 impl CodexReplayPlan {
@@ -52,18 +64,109 @@ impl CodexReplayPlan {
         groups: impl IntoIterator<Item = (&'a Path, &'a [PathBuf])>,
         single_thread: bool,
     ) -> Self {
+        let files: Vec<_> = groups
+            .into_iter()
+            .flat_map(|(dir, files)| files.iter().map(move |path| (path.clone(), dir.to_owned())))
+            .collect();
         Self {
-            home_tiers: super::speed::HomeTiers::load(),
-            files: groups
-                .into_iter()
-                .flat_map(|(dir, files)| {
-                    files.iter().map(move |path| (path.clone(), dir.to_owned()))
-                })
+            snapshots: files
+                .iter()
+                .map(|(path, _)| (path.clone(), OnceLock::new()))
                 .collect(),
+            mode: ReplayMode::Cached,
+            invalid: OnceLock::new(),
+            home_tiers: super::speed::HomeTiers::load(),
+            files,
             single_thread,
             parents: OnceLock::new(),
             anonymous: OnceLock::new(),
         }
+    }
+
+    pub(super) fn full_report(self) -> Self {
+        turbotokens_core::cache_dir::prune_parse_cache(
+            "codex",
+            "rows-v2",
+            &["rows-v1"],
+            self.files
+                .iter()
+                .map(|(path, _)| super::cache::file_key(path)),
+        );
+        self
+    }
+
+    // Nothing escapes an attempt until every worker has joined. Rebuild
+    // both the indexes and the caller's aggregation on a lost version.
+    // Retry from source, then pin one packed log per file as a last resort
+    // so even a continuously replaced cache cannot force another restart.
+    pub(super) fn report<T>(
+        mut self,
+        mut run: impl FnMut(&Self) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        loop {
+            let result = run(&self);
+            let Some(path) = self.invalid.take() else {
+                return result;
+            };
+            self.mode = match self.mode {
+                ReplayMode::Cached => ReplayMode::Fresh,
+                ReplayMode::Fresh => ReplayMode::Pinned,
+                ReplayMode::Pinned | ReplayMode::Live => {
+                    return Err(crate::cli_error(format!(
+                        "Codex log kept changing while being read: {}",
+                        path.display()
+                    )));
+                }
+            };
+            self.parents.take();
+            self.anonymous.take();
+            for snapshot in self.snapshots.values_mut() {
+                snapshot.take();
+            }
+        }
+    }
+
+    fn snapshot(&self, path: &Path) -> (&Snapshot, Option<Arc<Log>>) {
+        let mut loaded = None;
+        let snapshot = self.snapshots[path].get_or_init(|| {
+            let log = Arc::new(Log::load(path, self.mode == ReplayMode::Cached));
+            if matches!(log.version, Version::Unstable) {
+                self.invalid.get_or_init(|| path.to_owned());
+            }
+            loaded = Some(Arc::clone(&log));
+            Snapshot {
+                segments: segments(log.headers()),
+                version: log.version,
+                modified: log.modified,
+                pinned: (self.mode == ReplayMode::Pinned).then_some(log),
+            }
+        });
+        (snapshot, loaded)
+    }
+
+    // Serialize the first scan, whether requested by the report or the
+    // lazy header index. Never lock across replay lookups.
+    pub(super) fn log(&self, path: &Path) -> Arc<Log> {
+        if self.mode == ReplayMode::Live {
+            return Arc::new(Log::load(path, false));
+        }
+        let (snapshot, loaded) = self.snapshot(path);
+        if let Some(log) = loaded.or_else(|| snapshot.pinned.clone()) {
+            return log;
+        }
+        if let Version::Cached(stamp) = snapshot.version
+            && let Some(log) = Log::reopen(path, stamp, snapshot.modified)
+        {
+            return Arc::new(log);
+        }
+        // Eviction alone is harmless if the exact version can be rebuilt.
+        // Cache-off and read-only reports must enforce the same invariant.
+        let log = Log::load(path, self.mode == ReplayMode::Cached);
+        if log.version != snapshot.version || log.modified != snapshot.modified {
+            self.invalid.get_or_init(|| path.to_owned());
+            return Arc::default();
+        }
+        Arc::new(log)
     }
 
     // Only matching session IDs need to reconstruct the context of a
@@ -75,6 +178,7 @@ impl CodexReplayPlan {
         let Some(id) = id else {
             return Some(self.anonymous.get_or_init(|| {
                 Box::new(CopyStarts::collect(
+                    self,
                     self.files
                         .iter()
                         .map(|(path, dir)| (path.as_path(), dir.as_path(), 0)),
@@ -91,12 +195,13 @@ impl CodexReplayPlan {
                 let (path, dir) = &self.files[parent.file];
                 (path.as_path(), dir.as_path(), parent.offset)
             });
-            Box::new(CopyStarts::collect(sources, Some(id)))
+            Box::new(CopyStarts::collect(self, sources, Some(id)))
         }))
     }
 
     // LiveScan creates a plan only when a newly discovered fork or copy needs it.
-    pub(super) fn with_cache(self, cache: &mut HeaderCache) -> Self {
+    pub(super) fn with_cache(mut self, cache: &mut HeaderCache) -> Self {
+        self.mode = ReplayMode::Live;
         self.parents.get_or_init(|| self.index(Some(cache)));
         self
     }
@@ -107,7 +212,7 @@ impl CodexReplayPlan {
     pub(super) fn replay_prefixes(
         &self,
         child: &CodexSessionMetadata,
-    ) -> Option<Vec<&[CodexRawUsage]>> {
+    ) -> Option<Vec<Vec<CodexRawUsage>>> {
         let id = child.parent_id.as_deref()?;
         if child.session_id.as_deref() == Some(id) {
             return None;
@@ -117,32 +222,16 @@ impl CodexReplayPlan {
             // No parent log: try the rewritten-burst heuristic for this child.
             return Some(Vec::new());
         };
-        let mut prefixes = Vec::with_capacity(parents.segments.len());
+        let mut prefixes: Vec<Vec<CodexRawUsage>> = Vec::with_capacity(parents.segments.len());
         for parent in &parents.segments {
-            let stream = parent.usage.get_or_init(|| {
-                let (path, dir) = &self.files[parent.file];
-                read_parent_usage(dir, path, id, parent.offset)
-            });
-            // Usage the parent recorded after the fork was never replayed, so it must
-            // not mask the child's own events.
-            let replay_len = child.timestamp.map_or(stream.usage.len(), |forked_at| {
-                stream
-                    .timestamps
-                    .iter()
-                    .position(|timestamp| timestamp.is_some_and(|timestamp| timestamp > forked_at))
-                    .unwrap_or(stream.usage.len())
-            });
-            prefixes.push(&stream.usage[..replay_len]);
-        }
-        // Do not copy a short history into every live cursor when a longer
-        // version already includes it. Keep divergent candidates for the
-        // child's actual rows to disambiguate.
-        if prefixes.len() > 1
-            && let Some(&longest) = prefixes.iter().max_by_key(|prefix| prefix.len())
-            && prefixes.iter().all(|prefix| longest.starts_with(prefix))
-        {
-            prefixes.clear();
-            prefixes.push(longest);
+            let (path, dir) = &self.files[parent.file];
+            let prefix = read_parent_usage(self, dir, path, id, parent.offset, child.timestamp_ms);
+            // Only divergent prefixes can disambiguate the child's replay.
+            if prefixes.iter().any(|p| p.starts_with(&prefix)) {
+                continue;
+            }
+            prefixes.retain(|p| !prefix.starts_with(p));
+            prefixes.push(prefix);
         }
         Some(prefixes)
     }
@@ -152,7 +241,15 @@ impl CodexReplayPlan {
         let read = |files: &[(PathBuf, PathBuf)]| {
             files
                 .iter()
-                .map(|(path, _)| file_segments(path, old))
+                .map(|(path, _)| {
+                    if let Some(old) = old {
+                        // Live scans retain their lightweight header-only index.
+                        file_segments(path, old)
+                    } else {
+                        let (snapshot, _) = self.snapshot(path);
+                        (None, snapshot.segments.clone())
+                    }
+                })
                 .collect::<Vec<_>>()
         };
         let workers = if self.single_thread {
@@ -161,6 +258,7 @@ impl CodexReplayPlan {
             thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1)
+                .min(4)
                 .min(self.files.len())
         };
         let ids = if workers <= 1 {
@@ -194,22 +292,16 @@ impl CodexReplayPlan {
                     .entry(id)
                     .or_insert_with(Copies::default)
                     .segments
-                    .push(Parent {
-                        file,
-                        offset,
-                        usage: OnceLock::new(),
-                    });
+                    .push(Parent { file, offset });
             }
         }
         parents
     }
 }
 
-fn file_segments(path: &Path, cache: Option<&HeaderCache>) -> (Option<Stamp>, Segments) {
-    let stamp = cache
-        .and_then(|_| SourceFile::file(path.to_owned()).ok())
-        .map(|f| f.stamp);
-    if let Some((previous, segments)) = cache.and_then(|cache| cache.get(path))
+fn file_segments(path: &Path, cache: &HeaderCache) -> (Option<Stamp>, Segments) {
+    let stamp = SourceFile::file(path.to_owned()).ok().map(|f| f.stamp);
+    if let Some((previous, segments)) = cache.get(path)
         && stamp.as_ref() == Some(previous)
     {
         return (stamp, segments.clone());
@@ -218,32 +310,47 @@ fn file_segments(path: &Path, cache: Option<&HeaderCache>) -> (Option<Stamp>, Se
         // Do not cache a transient open or read failure as an empty file.
         return (None, Vec::new());
     };
-    let mut segments = Segments::new();
-    for (offset, header) in headers {
-        if let Some(id) = header.session_id
-            && segments.last().is_none_or(|(prev, _)| prev != &id)
-        {
-            segments.push((id, offset));
-        }
-    }
-    (stamp, segments)
+    (
+        stamp,
+        segments(headers.iter().map(|(offset, header)| (*offset, header))),
+    )
 }
 
-fn read_parent_usage(dir: &Path, path: &Path, id: &str, offset: u64) -> ParentUsage {
+fn segments<'a>(headers: impl Iterator<Item = (u64, &'a CodexSessionMetadata)>) -> Segments {
+    let mut segments = Segments::new();
+    for (offset, header) in headers {
+        if let Some(id) = &header.session_id
+            && segments.last().is_none_or(|(prev, _)| prev != id)
+        {
+            segments.push((id.clone(), offset));
+        }
+    }
+    segments
+}
+
+fn read_parent_usage(
+    plan: &CodexReplayPlan,
+    dir: &Path,
+    path: &Path,
+    id: &str,
+    offset: u64,
+    forked_at: Option<i64>,
+) -> Vec<CodexRawUsage> {
     // Read untrimmed history, including the parent's own inherited turns.
     // This never follows another fork or re-enters an in-progress OnceLock.
-    let mut stream = ParentUsage::default();
+    let mut stream = Vec::new();
     let _ = visit_timed_file(
         dir,
         path,
+        plan,
         ReadMode::Parent {
             id,
             offset,
+            through: forked_at,
             starts: None,
         },
         |event, _, _| {
-            stream.timestamps.push(parse_ts_timestamp(&event.timestamp));
-            stream.usage.push(CodexRawUsage {
+            stream.push(CodexRawUsage {
                 input_tokens: event.input_tokens,
                 cached_input_tokens: event.cached_input_tokens,
                 output_tokens: event.output_tokens,
@@ -256,19 +363,18 @@ fn read_parent_usage(dir: &Path, path: &Path, id: &str, offset: u64) -> ParentUs
     stream
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CodexSessionMetadata {
     pub(super) origin: Option<Origin>,
     pub(super) session_id: Option<String>,
     pub(super) parent_id: Option<String>,
-    timestamp: Option<TimestampMs>,
+    timestamp_ms: Option<i64>,
 }
 
 pub(super) fn fork_parents(path: &Path) -> Vec<String> {
-    session_headers(path)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, h)| h.parent_id)
+    Log::load(path, true)
+        .headers()
+        .filter_map(|(_, h)| h.parent_id.clone())
         .collect()
 }
 
@@ -308,7 +414,7 @@ fn session_headers(path: &Path) -> std::io::Result<Vec<(u64, CodexSessionMetadat
 // A fork can copy its parent's own header (and its ancestors) before
 // replaying the history. Only that chain is inherited. An unrelated header
 // starts another session even if the previous fork never wrote any usage.
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct HeaderTracker {
     inherited: Option<String>,
 }
@@ -336,7 +442,7 @@ fn session_header(line: &[u8]) -> Option<CodexSessionMetadata> {
     let payload = &value["payload"];
     Some(CodexSessionMetadata {
         origin: Origin::from_payload(payload),
-        timestamp: codex_value_timestamp(value.get("timestamp")),
+        timestamp_ms: codex_value_timestamp(value.get("timestamp")).map(TimestampMs::as_millis),
         session_id: payload["id"].as_str().map(str::to_owned),
         parent_id: parent_session_id(payload).map(str::to_owned),
     })

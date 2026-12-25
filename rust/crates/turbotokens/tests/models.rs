@@ -229,3 +229,242 @@ fn large_counts_and_model_suffixes_are_never_clipped() {
         }
     }
 }
+
+#[test]
+fn cached_child_rechecks_parent_and_copies_on_every_report() {
+    let f = Fixture::new();
+    let header = |id: &str, parent: Option<&str>| {
+        json!({"type":"session_meta","payload":{"id":id, "forked_from_id":parent}}).to_string()
+    };
+    let usage = |second: u32, input: u32| {
+        json!({
+            "timestamp":format!("2026-12-11T00:00:{second:02}Z"),
+            "type":"event_msg", "payload":{"type":"token_count","info":{
+                "model":"gpt-5", "last_token_usage":{"input_tokens":input}
+            }}
+        })
+        .to_string()
+    };
+    let parent = |input| format!("{}\n{}\n", header("p", None), usage(1, input));
+    let child = format!(
+        "{}\n{}\n{}",
+        header("c", Some("p")),
+        usage(6, 100),
+        usage(9, 10)
+    );
+    let _ = f.write_file("codex/sessions/child.jsonl", &child);
+    let _ = f.write_file("codex/sessions/parent.jsonl", parent(100));
+    let run = |mode: &str| {
+        let result = command(&f)
+            .env("CODEX_HOME", f.path("codex"))
+            .env("TURBOTOKENS_CACHE_DIR", f.path("cache"))
+            .env("TURBOTOKENS_CACHE", mode)
+            .args(["--json", "--since", "20261210", "--until", "20261212"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let check = |expected: u64| {
+        let full = run("off");
+        assert_eq!(run("on"), full);
+        assert_eq!(run("on"), full);
+        let data: Value = serde_json::from_slice(&full).unwrap();
+        assert_eq!(data["totals"]["totalTokens"], expected);
+    };
+    check(110);
+    assert!(f.path("cache/parse-v1/codex").is_dir());
+    // A different parent leaves the child's first turn unmatched.
+    std::fs::write(f.path("codex/sessions/parent.jsonl"), parent(101)).unwrap();
+    check(211);
+    // A matching archived copy anchors the replay again. Both distinct
+    // parent turns still count, along with the independent ten-token turn.
+    let _ = f.write_file("codex/archived_sessions/other.jsonl", parent(100));
+    check(211);
+    std::fs::remove_file(f.path("codex/sessions/parent.jsonl")).unwrap();
+    check(110);
+}
+
+#[test]
+fn models_seeds_the_session_projection_without_counting_daily_only_wrappers_twice() {
+    use std::{
+        fs,
+        time::{Duration, UNIX_EPOCH},
+    };
+    let f = Fixture::new();
+    let direct = claude(11, "claude-sonnet-4");
+    let wrapped: Value = serde_json::from_str(&claude(12, "claude-sonnet-4")).unwrap();
+    let _ = f.write_file(
+        "projects/demo/chat.jsonl",
+        format!("{direct}{}", json!({"data":{"message":wrapped}})),
+    );
+    let run = |report: &str, cache: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+            .current_dir(f.root())
+            .env_clear()
+            .env("HOME", f.root())
+            .env("USERPROFILE", f.root())
+            .env("CLAUDE_CONFIG_DIR", f.root())
+            .env("TURBOTOKENS_CACHE_DIR", f.path("cache"))
+            .env("TURBOTOKENS_CACHE", cache)
+            .args([
+                report,
+                "--timezone",
+                "UTC",
+                "--offline",
+                "--json",
+                "--no-cost",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let models = run("models", "on");
+    assert_eq!(models, run("models", "off"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&models).unwrap()["totals"]["totalTokens"],
+        200
+    );
+
+    let folder = f.path("cache/parse-v1/claude");
+    let entry = fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let sentinel = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(sentinel)
+        .unwrap();
+    let sessions = run("session", "on");
+    assert_eq!(sessions, run("session", "off"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sessions).unwrap()["totals"]["totalTokens"],
+        100
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!(fs::metadata(entry).unwrap().modified().unwrap(), sentinel);
+}
+
+fn cached_claude_report(
+    f: &Fixture,
+    args: &[&str],
+    roots: &str,
+    aliases: &str,
+    cache: &str,
+) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+        .current_dir(f.root())
+        .env_clear()
+        .env("HOME", f.root())
+        .env("USERPROFILE", f.root())
+        .env("CLAUDE_CONFIG_DIR", roots)
+        .env("TURBOTOKENS_MODEL_ALIASES", aliases)
+        .env("TURBOTOKENS_CACHE_DIR", f.path(cache))
+        .args(args)
+        .args(["--json", "--offline", "--timezone", "UTC"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn changing_an_alias_can_move_the_winning_duplicate_to_another_day() {
+    let f = Fixture::new();
+    let entry = |day, model: &str| {
+        json!({
+            "timestamp":format!("2026-12-{day}T12:00:00Z"), "requestId":"req", "sessionId":"s",
+            "message":{"id":"msg","model":model,"usage":{"input_tokens":1000,"output_tokens":2}}
+        })
+    };
+    let _ = f.write_file(
+        "projects/demo/a.jsonl",
+        format!(
+            "{}\n{}\n",
+            entry(11, "claude-sonnet-4"),
+            entry(12, "private-alpha")
+        ),
+    );
+    for (model, first, second) in [
+        ("claude-haiku-4-5", 1002, 0),
+        ("claude-opus-4-6", 0, 1002),
+        ("claude-haiku-4-5", 1002, 0),
+    ] {
+        let run = |args: &[&str]| {
+            cached_claude_report(&f, args, ".", &format!("private-alpha={model}"), "cache")
+        };
+        let daily = run(&["claude", "daily", "--until", "20261211"]);
+        assert_eq!(daily["totals"]["totalTokens"], first);
+        let models = run(&["models", "--since", "20261212", "--until", "20261212"]);
+        assert_eq!(models["totals"]["totalTokens"], second);
+    }
+}
+
+#[test]
+fn empty_project_does_not_share_reports_with_all_instances_in_either_order() {
+    let f = Fixture::new();
+    let mut row: Value = serde_json::from_str(&claude(11, "claude-sonnet-4")).unwrap();
+    row["message"]["usage"]["input_tokens"] = json!(51);
+    let _ = f.write_file("projects/demo/a.jsonl", row.to_string());
+    let empty: (&[&str], u64) = (&["claude", "daily", "--project", ""], 0);
+    let all: (&[&str], u64) = (&["claude", "daily", "--instances"], 101);
+    for (cache, cases) in [("a", [empty, all]), ("b", [all, empty])] {
+        for (args, expected) in cases {
+            let data = cached_claude_report(&f, args, ".", "", cache);
+            assert_eq!(data["totals"]["totalTokens"], expected);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn real_and_symlinked_accounts_count_an_idless_message_once() {
+    let f = Fixture::new();
+    let _ = f.write_file(
+        "real/projects/demo/a.jsonl",
+        json!({
+            "timestamp":"2026-12-11T12:00:00Z",
+            "message":{"model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":0}}
+        })
+        .to_string(),
+    );
+    let _ = f.write_file(
+        ".codex/sessions/one.jsonl",
+        json!({"timestamp":"2026-12-11T12:00:01Z", "model":"gpt-5",
+               "usage":{"input_tokens":100}})
+        .to_string(),
+    );
+    std::os::unix::fs::symlink(f.path("real"), f.path("alias")).unwrap();
+    let reports: &[(&[&str], u64)] = &[
+        (&["claude", "daily"], 100),
+        (&["claude", "session"], 100),
+        (
+            &["models", "--since", "20261211", "--until", "20261211"],
+            200,
+        ),
+    ];
+    for roots in ["real,alias", "alias,real"] {
+        for &(args, expected) in reports {
+            let data = cached_claude_report(&f, args, roots, "", "cache");
+            assert_eq!(data["totals"]["totalTokens"], expected, "{args:?}");
+        }
+    }
+}
