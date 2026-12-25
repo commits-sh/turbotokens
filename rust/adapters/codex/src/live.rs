@@ -296,7 +296,7 @@ impl ForkStart {
         self,
         scan: &LiveScan<'_>,
         path: &Path,
-        fork: &mut CodexReplayState<'static>,
+        fork: &mut CodexReplayState,
         parsed: &mut Vec<ParsedEvent>,
     ) {
         *fork = scan.fork(&self.header);
@@ -321,8 +321,8 @@ impl LiveScan<'_> {
         })
     }
 
-    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
-        CodexReplayState::for_session(self.plan(), header, |prefix| Cow::Owned(prefix.to_vec()))
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState {
+        CodexReplayState::for_session(self.plan(), header)
     }
 }
 
@@ -334,7 +334,7 @@ struct CodexFileState {
     logical_session_id: Option<String>,
     headers: HeaderTracker,
     origin: Option<Origin>,
-    fork: CodexReplayState<'static>,
+    fork: CodexReplayState,
     fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
     previous_totals: Option<CodexBaseline>,

@@ -288,3 +288,73 @@ fn cached_child_rechecks_parent_and_copies_on_every_report() {
     std::fs::remove_file(f.path("codex/sessions/parent.jsonl")).unwrap();
     check(110);
 }
+
+#[test]
+fn models_seeds_the_session_projection_without_counting_daily_only_wrappers_twice() {
+    use std::{
+        fs,
+        time::{Duration, UNIX_EPOCH},
+    };
+    let f = Fixture::new();
+    let direct = claude(11, "claude-sonnet-4");
+    let wrapped: Value = serde_json::from_str(&claude(12, "claude-sonnet-4")).unwrap();
+    let _ = f.write_file(
+        "projects/demo/chat.jsonl",
+        format!("{direct}{}", json!({"data":{"message":wrapped}})),
+    );
+    let run = |report: &str, cache: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+            .current_dir(f.root())
+            .env_clear()
+            .env("HOME", f.root())
+            .env("USERPROFILE", f.root())
+            .env("CLAUDE_CONFIG_DIR", f.root())
+            .env("TURBOTOKENS_CACHE_DIR", f.path("cache"))
+            .env("TURBOTOKENS_CACHE", cache)
+            .args([
+                report,
+                "--timezone",
+                "UTC",
+                "--offline",
+                "--json",
+                "--no-cost",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let models = run("models", "on");
+    assert_eq!(models, run("models", "off"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&models).unwrap()["totals"]["totalTokens"],
+        200
+    );
+
+    let folder = f.path("cache/parse-v1/claude");
+    let entry = fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let sentinel = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(sentinel)
+        .unwrap();
+    let sessions = run("session", "on");
+    assert_eq!(sessions, run("session", "off"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sessions).unwrap()["totals"]["totalTokens"],
+        100
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!(fs::metadata(entry).unwrap().modified().unwrap(), sentinel);
+}

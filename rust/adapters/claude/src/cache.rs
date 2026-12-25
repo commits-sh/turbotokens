@@ -10,14 +10,14 @@
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
-    io::{BufReader, Read as _},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
 use rustc_hash::FxHasher;
 pub(crate) use turbotokens_core::cache_dir::metadata_stamp;
 use turbotokens_core::cache_dir::{
-    CacheRoot, cache_root_from_env, resume_prefix, write_cache_file,
+    CacheRoot, cache_root_from_env, resume_prefix, scanned_stamp, verified_stamp, write_cache_file,
 };
 
 use crate::{CacheCreationRaw, Speed, TokenUsageRaw};
@@ -35,7 +35,7 @@ const VERSION: u32 = 6;
 
 const REPORT_MAGIC: &[u8; 4] = b"CCRB";
 // Reports are aggregated from cached rows, so they move with VERSION.
-const REPORT_VERSION: u32 = 4;
+const REPORT_VERSION: u32 = 5;
 const REPORT_SLOT_COUNT: u64 = 256;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -82,10 +82,23 @@ fn merge_min(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-fn cache_file_path(root: &Path, kind: &str, source: &Path) -> PathBuf {
+pub(crate) fn prune(files: &[PathBuf]) {
+    turbotokens_core::cache_dir::prune_parse_cache(
+        "claude",
+        "combined",
+        &[],
+        files.iter().map(|path| file_key(path)),
+    );
+}
+
+fn file_key(source: &Path) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(source.as_os_str().as_encoded_bytes());
-    let hash = hasher.finish();
+    hasher.finish()
+}
+
+fn cache_file_path(root: &Path, kind: &str, source: &Path) -> PathBuf {
+    let hash = file_key(source);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut name = String::with_capacity(kind.len() + 22);
     name.push_str(kind);
@@ -108,121 +121,153 @@ pub(crate) fn cached_scan<R>(
     scan: impl Fn(&[u8]) -> ScanResult<R>,
     write_entry: impl Fn(&mut Writer, &R),
     read_entry: impl Fn(&mut Reader<'_>) -> Option<R>,
-) -> (Option<i64>, Vec<R>) {
+) -> Option<(Option<i64>, Vec<R>)> {
     let CacheRoot::Dir(root) = cache_root_from_env() else {
         return scan_uncached(path, &scan);
     };
     let cache_path = cache_file_path(&root, kind, path);
-    cached_scan_with_cache_path(path, &cache_path, &scan, &write_entry, &read_entry)
+    try_cached_scan(path, &cache_path, &scan, &write_entry, &read_entry)
 }
 
-fn scan_uncached<R>(path: &Path, scan: &impl Fn(&[u8]) -> ScanResult<R>) -> (Option<i64>, Vec<R>) {
-    let Some(result) = with_file_bytes(path, |content| finish_scan(scan(content))) else {
-        return (None, Vec::new());
-    };
-    result
+fn scan_uncached<R>(
+    path: &Path,
+    scan: &impl Fn(&[u8]) -> ScanResult<R>,
+) -> Option<(Option<i64>, Vec<R>)> {
+    let mut reader = BufReader::with_capacity(128 * 1024, fs::File::open(path).ok()?);
+    let mut entries = Vec::new();
+    let expected = reader.get_ref().metadata().ok()?.len();
+    let (read, min) = scan_chunks(&mut reader, scan, &mut entries, None, None).ok()?;
+    (read >= expected).then_some((min, entries))
 }
 
-/// Read owned bytes before parsing. Session logs can be truncated or rewritten
-/// by another process; borrowed memory maps can fault when their backing file
-/// shrinks during a scan. Read failures retain the existing empty-result policy.
-fn with_file_bytes<R>(path: &Path, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let bytes = fs::read(path).ok()?;
-    Some(f(&bytes))
+// Keep complete lines together for the SIMD scanner. Only an individual
+// overlong line can grow the scratch buffer beyond the reader capacity.
+// An I/O error discards the entire file and vetoes report publication.
+fn scan_chunks<R>(
+    reader: &mut impl BufRead,
+    scan: &impl Fn(&[u8]) -> ScanResult<R>,
+    entries: &mut Vec<R>,
+    mut min: Option<i64>,
+    mut checkpoint: Option<(&mut DefaultHasher, &mut Prefix)>,
+) -> io::Result<(u64, Option<i64>)> {
+    let mut read = 0;
+    let mut block = Vec::new();
+    loop {
+        block.clear();
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        // Finish the last line in this block even if it spans several reads.
+        let n = bytes.len();
+        block.extend_from_slice(bytes);
+        reader.consume(n);
+        if block.last() != Some(&b'\n') {
+            reader.read_until(b'\n', &mut block)?;
+        }
+        read += block.len() as u64;
+        let result = scan(&block);
+        min = merge_min(min, result.min_timestamp_ms);
+        entries.extend(result.entries);
+        if let Some((hash, prefix)) = &mut checkpoint {
+            hash.write(&block[..result.consumed as usize]);
+            prefix.len += result.consumed as usize;
+            prefix.count = entries.len();
+            prefix.min_timestamp_ms = min;
+            prefix.hash = hash.finish();
+            // The exact-hit stamp includes the fragment too. Never use
+            // that fragment to resume parsing a growing log.
+            hash.write(&block[result.consumed as usize..]);
+        }
+        entries.extend(result.tail_entries);
+        min = merge_min(min, result.tail_min_timestamp_ms);
+    }
+    Ok((read, min))
 }
 
-fn finish_scan<R>(scanned: ScanResult<R>) -> (Option<i64>, Vec<R>) {
-    let min_timestamp_ms = merge_min(scanned.min_timestamp_ms, scanned.tail_min_timestamp_ms);
-    let mut entries = scanned.entries;
-    entries.extend(scanned.tail_entries);
-    (min_timestamp_ms, entries)
-}
-
-fn cached_scan_with_cache_path<R>(
+fn try_cached_scan<R>(
     path: &Path,
     cache_path: &Path,
     scan: &impl Fn(&[u8]) -> ScanResult<R>,
     write_entry: &impl Fn(&mut Writer, &R),
     read_entry: &impl Fn(&mut Reader<'_>) -> Option<R>,
-) -> (Option<i64>, Vec<R>) {
-    let Ok(metadata) = fs::metadata(path) else {
-        return scan_uncached(path, scan);
+) -> Option<(Option<i64>, Vec<R>)> {
+    let stamp_now = || {
+        fs::metadata(path)
+            .ok()
+            .and_then(|m| metadata_stamp(path, &m))
     };
+    let metadata = fs::metadata(path).ok()?;
     let size = metadata.len();
     let Some(stamp) = metadata_stamp(path, &metadata) else {
         return scan_uncached(path, scan);
     };
 
     let cached = match read_cache_file(cache_path, read_entry) {
-        Some(hit) if size == hit.parsed_len && stamp == hit.stamp => {
-            return (hit.min_timestamp_ms, hit.entries);
+        Some(hit)
+            if size == hit.parsed_len
+                && verified_stamp(path, stamp) == Some(hit.stamp)
+                && stamp_now() == Some(stamp) =>
+        {
+            return Some((hit.min_timestamp_ms, hit.entries));
         }
         other => other,
     };
-
-    let Ok(file) = fs::File::open(path) else {
-        return (None, Vec::new());
-    };
+    let file = fs::File::open(path).ok()?;
     let mut reader = BufReader::with_capacity(128 * 1024, file);
     let mut hash = DefaultHasher::new();
-    let mut start = 0;
-    let mut entries = Vec::new();
-    let mut min = None;
-    if let Some(mut old) = cached
-        && size > old.parsed_len
-        && let Some(prefix) = old.prefix
-    {
-        match resume_prefix(&mut reader, prefix.len as u64, prefix.hash) {
-            Ok(Some(verified)) => {
-                hash = verified;
-                start = prefix.len;
-                old.entries.truncate(prefix.count);
-                entries = old.entries;
-                min = prefix.min_timestamp_ms;
-            }
-            Ok(None) => {}
-            Err(_) => return scan_uncached(path, scan),
-        }
-    }
-    let mut bytes = Vec::new();
-    if reader.read_to_end(&mut bytes).is_err() {
-        return (None, Vec::new());
-    }
-    let mut suffix = scan(&bytes);
-    let end = start + suffix.consumed as usize;
-    hash.write(&bytes[..suffix.consumed as usize]);
-    if entries.is_empty() {
-        entries = suffix.entries;
-    } else {
-        entries.append(&mut suffix.entries);
-    }
-    min = merge_min(min, suffix.min_timestamp_ms);
-    let prefix = Prefix {
-        len: end,
-        count: entries.len(),
-        min_timestamp_ms: min,
+    let mut prefix = Prefix {
+        len: 0,
+        count: 0,
+        min_timestamp_ms: None,
         hash: hash.finish(),
     };
-    entries.extend(suffix.tail_entries);
-    let min = merge_min(min, suffix.tail_min_timestamp_ms);
-    if (start + bytes.len()) as u64 == size
-        && reader
+    let mut entries = Vec::new();
+    if let Some(mut old) = cached
+        && size > old.parsed_len
+        && let Some(saved) = old.prefix
+        && let Some(verified) = resume_prefix(&mut reader, saved.len as u64, saved.hash).ok()?
+    {
+        hash = verified;
+        old.entries.truncate(saved.count);
+        entries = old.entries;
+        prefix = saved;
+    }
+    let start = prefix.len;
+    let (read, min) = scan_chunks(
+        &mut reader,
+        scan,
+        &mut entries,
+        prefix.min_timestamp_ms,
+        Some((&mut hash, &mut prefix)),
+    )
+    .ok()?;
+    if start as u64 + read != size
+        || reader
             .get_ref()
             .metadata()
             .ok()
             .and_then(|m| metadata_stamp(path, &m))
-            == Some(stamp)
-        && fs::metadata(path)
-            .ok()
-            .and_then(|after| metadata_stamp(path, &after))
-            == Some(stamp)
+            != Some(stamp)
+        || stamp_now() != Some(stamp)
     {
-        write_cache_file(
-            cache_path,
-            &encode_cache(size, stamp, min, &entries, Some(prefix), write_entry),
-        );
+        // Retry a racing read against the current path. A short read with
+        // unchanged metadata must not turn into a cacheable empty result.
+        return scan_uncached(path, scan);
     }
-    (min, entries)
+
+    write_cache_file(
+        cache_path,
+        &encode_cache(
+            size,
+            scanned_stamp(stamp, hash.finish()),
+            min,
+            &entries,
+            Some(prefix),
+            write_entry,
+        ),
+    );
+    Some((min, entries))
 }
 
 struct Prefix {
@@ -367,7 +412,7 @@ fn decode_report_blob(bytes: &[u8], key: u64) -> Option<&[u8]> {
     {
         return None;
     }
-    Some(&payload[reader.pos..])
+    Some(reader.remaining())
 }
 
 pub(crate) fn write_report_blob(kind: &str, key: u64, payload: &[u8]) {
@@ -396,154 +441,7 @@ fn report_blob_path(root: &Path, kind: &str, key: u64) -> PathBuf {
         .join(format!("{kind}-{:02x}.bin", key % REPORT_SLOT_COUNT))
 }
 
-/// Little-endian binary encoder for cache payloads.
-pub(crate) struct Writer {
-    bytes: Vec<u8>,
-}
-
-impl Writer {
-    pub fn new() -> Self {
-        Self { bytes: Vec::new() }
-    }
-
-    pub fn push_u8(&mut self, value: u8) {
-        self.bytes.push(value);
-    }
-
-    pub fn push_u32(&mut self, value: u32) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    pub fn push_u64(&mut self, value: u64) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    pub fn push_i64(&mut self, value: i64) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    pub fn push_f64(&mut self, value: f64) {
-        self.bytes.extend_from_slice(&value.to_bits().to_le_bytes());
-    }
-
-    pub fn push_bytes(&mut self, value: &[u8]) {
-        self.bytes.extend_from_slice(value);
-    }
-
-    pub fn push_str(&mut self, value: &str) {
-        self.push_u32(value.len() as u32);
-        self.bytes.extend_from_slice(value.as_bytes());
-    }
-
-    pub fn push_opt_str(&mut self, value: Option<&str>) {
-        match value {
-            Some(value) => {
-                self.push_u8(1);
-                self.push_str(value);
-            }
-            None => self.push_u8(0),
-        }
-    }
-
-    pub fn push_opt_f64(&mut self, value: Option<f64>) {
-        match value {
-            Some(value) => {
-                self.push_u8(1);
-                self.push_f64(value);
-            }
-            None => self.push_u8(0),
-        }
-    }
-
-    pub fn push_opt_bool(&mut self, value: Option<bool>) {
-        self.push_u8(match value {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        });
-    }
-
-    pub fn into_vec(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-/// Cursor over a cache payload; every read returns `None` on malformed input
-/// so callers can treat any decode problem as a cache miss.
-pub(crate) struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    pub fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(len)?;
-        let slice = self.bytes.get(self.pos..end)?;
-        self.pos = end;
-        Some(slice)
-    }
-
-    pub fn read_u8(&mut self) -> Option<u8> {
-        Some(*self.read_bytes(1)?.first()?)
-    }
-
-    pub fn read_u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.read_bytes(4)?.try_into().ok()?))
-    }
-
-    pub fn read_u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.read_bytes(8)?.try_into().ok()?))
-    }
-
-    pub fn read_i64(&mut self) -> Option<i64> {
-        Some(i64::from_le_bytes(self.read_bytes(8)?.try_into().ok()?))
-    }
-
-    pub fn read_f64(&mut self) -> Option<f64> {
-        Some(f64::from_bits(u64::from_le_bytes(
-            self.read_bytes(8)?.try_into().ok()?,
-        )))
-    }
-
-    pub fn read_str(&mut self) -> Option<String> {
-        let len = self.read_u32()? as usize;
-        let bytes = self.read_bytes(len)?;
-        String::from_utf8(bytes.to_vec()).ok()
-    }
-
-    pub fn read_opt_str(&mut self) -> Option<Option<String>> {
-        match self.read_u8()? {
-            0 => Some(None),
-            1 => self.read_str().map(Some),
-            _ => None,
-        }
-    }
-
-    pub fn read_opt_f64(&mut self) -> Option<Option<f64>> {
-        match self.read_u8()? {
-            0 => Some(None),
-            1 => self.read_f64().map(Some),
-            _ => None,
-        }
-    }
-
-    pub fn read_opt_bool(&mut self) -> Option<Option<bool>> {
-        match self.read_u8()? {
-            0 => Some(None),
-            1 => Some(Some(false)),
-            2 => Some(Some(true)),
-            _ => None,
-        }
-    }
-
-    pub fn finish(self) -> Option<()> {
-        (self.pos == self.bytes.len()).then_some(())
-    }
-}
+pub(crate) use turbotokens_core::cache_dir::codec::{Reader, Writer};
 
 pub(crate) fn write_token_usage(writer: &mut Writer, usage: TokenUsageRaw) {
     writer.push_u64(usage.input_tokens);
@@ -601,10 +499,38 @@ mod tests {
     use turbotokens_test_support::fs_fixture;
 
     use super::{
-        Reader, ScanResult, Writer, cache_file_path, cached_scan_with_cache_path, decode_cache,
-        encode_cache, read_token_usage, write_token_usage,
+        Reader, ScanResult, Writer, cache_file_path, decode_cache, encode_cache, read_token_usage,
+        write_token_usage,
     };
     use crate::TokenUsageRaw;
+
+    fn cached_scan_with_cache_path(
+        path: &std::path::Path,
+        cache: &std::path::Path,
+        scan: &impl Fn(&[u8]) -> ScanResult<String>,
+        write: &impl Fn(&mut Writer, &String),
+        read: &impl Fn(&mut Reader<'_>) -> Option<String>,
+    ) -> (Option<i64>, Vec<String>) {
+        super::try_cached_scan(path, cache, scan, write, read).unwrap()
+    }
+
+    #[test]
+    fn split_lines_and_read_errors_are_not_empty_successes() {
+        use std::io::{BufReader, Cursor, Error, Read};
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(Error::other("transient read failure"))
+            }
+        }
+        let bytes = b"one\ntwo\nthree";
+        let mut entries = vec![];
+        let mut reader = BufReader::with_capacity(3, Cursor::new(bytes));
+        super::scan_chunks(&mut reader, &line_scan, &mut entries, None, None).unwrap();
+        assert_eq!(entries, ["one", "two", "three"]);
+        let mut broken = BufReader::new(Cursor::new(bytes).chain(Broken));
+        assert!(super::scan_chunks(&mut broken, &line_scan, &mut vec![], None, None).is_err());
+    }
 
     fn line_scan(bytes: &[u8]) -> ScanResult<String> {
         let mut result = ScanResult::new();
@@ -638,7 +564,7 @@ mod tests {
         let contents = "record\n".repeat(16_384);
         let fixture = fs_fixture!({ "log.jsonl": contents.clone() });
         let path = fixture.path("log.jsonl");
-        let scanned = super::with_file_bytes(&path, |bytes| {
+        let scanned = super::scan_uncached(&path, &|bytes| {
             fs::OpenOptions::new()
                 .write(true)
                 .open(&path)
@@ -646,9 +572,9 @@ mod tests {
                 .set_len(0)
                 .unwrap();
             assert_eq!(bytes, contents.as_bytes());
-            line_scan(bytes).entries.len()
+            line_scan(bytes)
         });
-        assert_eq!(scanned, Some(16_384));
+        assert_eq!(scanned.unwrap().1.len(), 16_384);
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
     }
 
@@ -915,7 +841,8 @@ mod tests {
         let path = fixture.path("log.jsonl");
         let cache = fixture.path("cache/result");
         let meta = fs::metadata(&path).unwrap();
-        let stamp = super::metadata_stamp(&path, &meta).unwrap();
+        let stamp =
+            super::verified_stamp(&path, super::metadata_stamp(&path, &meta).unwrap()).unwrap();
         let old = encode_cache(
             meta.len(),
             stamp,
@@ -1018,7 +945,9 @@ mod tests {
 
         // A from-scratch scan of the whole file agrees.
         let content = fs::read(&path).unwrap();
-        let fresh = super::finish_scan(line_scan(&content));
+        let mut scanned = line_scan(&content);
+        scanned.entries.extend(scanned.tail_entries);
+        let fresh = (None, scanned.entries);
         assert_eq!(fourth, fresh);
     }
 

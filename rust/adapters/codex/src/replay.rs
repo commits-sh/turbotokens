@@ -10,7 +10,7 @@ use std::{
 use serde_json::Value;
 use turbotokens_adapter_common::live::snapshot::{SourceFile, Stamp};
 
-use crate::{CodexRawUsage, TimestampMs, parse_ts_timestamp};
+use crate::{CodexRawUsage, TimestampMs};
 
 use super::cache::Log;
 use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
@@ -19,7 +19,7 @@ use super::positions::Origin;
 pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
-    logs: HashMap<PathBuf, OnceLock<Log>>,
+    snapshots: HashMap<PathBuf, OnceLock<Snapshot>>,
     persistent: bool,
     single_thread: bool,
     parents: OnceLock<HashMap<String, Copies>>,
@@ -29,6 +29,22 @@ pub(super) struct CodexReplayPlan {
 // Retain only native IDs and offsets across live scans. Parent usage and
 // the fork-time bound are resolved again for each new fork.
 type Segments = Vec<(String, u64)>;
+
+struct Snapshot {
+    segments: Segments,
+    verified: Option<u64>,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Snapshot {
+    fn from_log(log: &Log) -> Self {
+        Self {
+            segments: segments(log.headers()),
+            verified: log.verified,
+            modified: log.modified,
+        }
+    }
+}
 
 pub(super) type HeaderCache = HashMap<PathBuf, (Stamp, Segments)>;
 
@@ -41,13 +57,6 @@ struct Copies {
 struct Parent {
     file: usize,
     offset: u64,
-    usage: OnceLock<ParentUsage>,
-}
-
-#[derive(Default)]
-struct ParentUsage {
-    timestamps: Vec<Option<TimestampMs>>,
-    usage: Vec<CodexRawUsage>,
 }
 
 impl CodexReplayPlan {
@@ -60,7 +69,7 @@ impl CodexReplayPlan {
             .flat_map(|(dir, files)| files.iter().map(move |path| (path.clone(), dir.to_owned())))
             .collect();
         Self {
-            logs: files
+            snapshots: files
                 .iter()
                 .map(|(path, _)| (path.clone(), OnceLock::new()))
                 .collect(),
@@ -73,10 +82,32 @@ impl CodexReplayPlan {
         }
     }
 
-    // Initialize without consulting the plan. A parent lookup from another
-    // worker can request this file while the first worker is parsing it.
-    pub(super) fn log(&self, path: &Path) -> &Log {
-        self.logs[path].get_or_init(|| Log::load(path, self.persistent))
+    pub(super) fn full_report(self) -> Self {
+        turbotokens_core::cache_dir::prune_parse_cache(
+            "codex",
+            "rows-v2",
+            &["rows-v1"],
+            self.files
+                .iter()
+                .map(|(path, _)| super::cache::file_key(path)),
+        );
+        self
+    }
+
+    // A file may first be needed by the report or the lazy header index.
+    // Serialize that first scan, retain only the IDs and offsets, and let
+    // later visits read the packed cache. Never lock across replay lookups.
+    pub(super) fn log(&self, path: &Path) -> Log {
+        let mut loaded = None;
+        let snapshot = self.snapshots[path].get_or_init(|| {
+            let log = Log::load(path, self.persistent);
+            let snapshot = Snapshot::from_log(&log);
+            loaded = Some(log);
+            snapshot
+        });
+        loaded
+            .or_else(|| Log::reopen(path, snapshot.verified?, snapshot.modified))
+            .unwrap_or_else(|| Log::load(path, self.persistent))
     }
 
     // Only matching session IDs need to reconstruct the context of a
@@ -122,7 +153,7 @@ impl CodexReplayPlan {
     pub(super) fn replay_prefixes(
         &self,
         child: &CodexSessionMetadata,
-    ) -> Option<Vec<&[CodexRawUsage]>> {
+    ) -> Option<Vec<Vec<CodexRawUsage>>> {
         let id = child.parent_id.as_deref()?;
         if child.session_id.as_deref() == Some(id) {
             return None;
@@ -132,34 +163,19 @@ impl CodexReplayPlan {
             // No parent log: try the rewritten-burst heuristic for this child.
             return Some(Vec::new());
         };
-        let mut prefixes = Vec::with_capacity(parents.segments.len());
+        let mut prefixes: Vec<Vec<CodexRawUsage>> = Vec::with_capacity(parents.segments.len());
         for parent in &parents.segments {
-            let stream = parent.usage.get_or_init(|| {
-                let (path, dir) = &self.files[parent.file];
-                read_parent_usage(self, dir, path, id, parent.offset)
-            });
-            // Usage the parent recorded after the fork was never replayed, so it must
-            // not mask the child's own events.
-            let replay_len = child.timestamp_ms.map_or(stream.usage.len(), |forked_at| {
-                stream
-                    .timestamps
-                    .iter()
-                    .position(|timestamp| {
-                        timestamp.is_some_and(|timestamp| timestamp.as_millis() > forked_at)
-                    })
-                    .unwrap_or(stream.usage.len())
-            });
-            prefixes.push(&stream.usage[..replay_len]);
-        }
-        // Do not copy a short history into every live cursor when a longer
-        // version already includes it. Keep divergent candidates for the
-        // child's actual rows to disambiguate.
-        if prefixes.len() > 1
-            && let Some(&longest) = prefixes.iter().max_by_key(|prefix| prefix.len())
-            && prefixes.iter().all(|prefix| longest.starts_with(prefix))
-        {
-            prefixes.clear();
-            prefixes.push(longest);
+            let (path, dir) = &self.files[parent.file];
+            let prefix = read_parent_usage(self, dir, path, id, parent.offset, child.timestamp_ms);
+            // Only divergent prefixes can disambiguate the child's replay.
+            if prefixes
+                .iter()
+                .any(|p| p.starts_with(&prefix))
+            {
+                continue;
+            }
+            prefixes.retain(|p| !prefix.starts_with(p));
+            prefixes.push(prefix);
         }
         Some(prefixes)
     }
@@ -174,7 +190,9 @@ impl CodexReplayPlan {
                         // Live scans retain their lightweight header-only index.
                         file_segments(path, old)
                     } else {
-                        (None, segments(self.log(path).headers()))
+                        let snapshot = self.snapshots[path]
+                            .get_or_init(|| Snapshot::from_log(&Log::load(path, self.persistent)));
+                        (None, snapshot.segments.clone())
                     }
                 })
                 .collect::<Vec<_>>()
@@ -185,6 +203,7 @@ impl CodexReplayPlan {
             thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1)
+                .min(4)
                 .min(self.files.len())
         };
         let ids = if workers <= 1 {
@@ -218,11 +237,7 @@ impl CodexReplayPlan {
                     .entry(id)
                     .or_insert_with(Copies::default)
                     .segments
-                    .push(Parent {
-                        file,
-                        offset,
-                        usage: OnceLock::new(),
-                    });
+                    .push(Parent { file, offset });
             }
         }
         parents
@@ -264,10 +279,11 @@ fn read_parent_usage(
     path: &Path,
     id: &str,
     offset: u64,
-) -> ParentUsage {
+    forked_at: Option<i64>,
+) -> Vec<CodexRawUsage> {
     // Read untrimmed history, including the parent's own inherited turns.
     // This never follows another fork or re-enters an in-progress OnceLock.
-    let mut stream = ParentUsage::default();
+    let mut stream = Vec::new();
     let _ = visit_timed_file(
         dir,
         path,
@@ -275,11 +291,11 @@ fn read_parent_usage(
         ReadMode::Parent {
             id,
             offset,
+            through: forked_at,
             starts: None,
         },
         |event, _, _| {
-            stream.timestamps.push(parse_ts_timestamp(&event.timestamp));
-            stream.usage.push(CodexRawUsage {
+            stream.push(CodexRawUsage {
                 input_tokens: event.input_tokens,
                 cached_input_tokens: event.cached_input_tokens,
                 output_tokens: event.output_tokens,
@@ -301,10 +317,9 @@ pub(super) struct CodexSessionMetadata {
 }
 
 pub(super) fn fork_parents(path: &Path) -> Vec<String> {
-    session_headers(path)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, h)| h.parent_id)
+    Log::load(path, true)
+        .headers()
+        .filter_map(|(_, h)| h.parent_id.clone())
         .collect()
 }
 

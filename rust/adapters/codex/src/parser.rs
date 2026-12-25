@@ -7,7 +7,7 @@ use std::{
 };
 
 use memchr::memmem::Finder;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
@@ -60,7 +60,6 @@ pub(super) enum CodexLineKind {
 
 // Only these fields can affect accounting. In particular, never cache a raw
 // turn_context, session_meta, result object or message body.
-#[derive(Serialize, Deserialize)]
 pub(super) enum SessionRow {
     Model(String),
     Tier(Option<CodexServiceTier>),
@@ -116,12 +115,11 @@ impl SessionRow {
     }
 }
 
-#[derive(Serialize, Deserialize)]
 pub(super) struct ExecRow {
-    usage: CodexRawUsage,
-    model: Option<String>,
-    event_time: Option<String>,
-    model_time: Option<String>,
+    pub(super) usage: CodexRawUsage,
+    pub(super) model: Option<String>,
+    pub(super) event_time: Option<String>,
+    pub(super) model_time: Option<String>,
 }
 
 impl ExecRow {
@@ -148,10 +146,10 @@ impl ExecRow {
 /// Tracks how far a forked session's leading events still match the history it
 /// replayed from its parent.
 #[derive(Default)]
-pub(super) enum CodexReplayState<'a> {
+pub(super) enum CodexReplayState {
     /// Comparing the child's leading usage against the parent's usage prefix.
     MatchingParent {
-        prefixes: Vec<Cow<'a, [CodexRawUsage]>>,
+        prefixes: Vec<Vec<CodexRawUsage>>,
         child_id: String,
         index: usize,
     },
@@ -164,17 +162,13 @@ pub(super) enum CodexReplayState<'a> {
     Done,
 }
 
-impl<'a> CodexReplayState<'a> {
-    pub(super) fn for_session<'p>(
-        plan: &'p CodexReplayPlan,
-        header: &CodexSessionMetadata,
-        store: impl Fn(&'p [CodexRawUsage]) -> Cow<'a, [CodexRawUsage]>,
-    ) -> Self {
+impl CodexReplayState {
+    pub(super) fn for_session(plan: &CodexReplayPlan, header: &CodexSessionMetadata) -> Self {
         let Some(prefixes) = plan.replay_prefixes(header) else {
             return Self::Done;
         };
         Self::MatchingParent {
-            prefixes: prefixes.into_iter().map(store).collect(),
+            prefixes,
             child_id: header.session_id.clone().unwrap_or_default(),
             index: 0,
         }
@@ -286,9 +280,9 @@ enum BurstEvent {
     Usage(TimestampMs),
 }
 
-fn recorded_burst(rows: &[Record], child: &str) -> Option<TimestampMs> {
-    burst_start(rows.iter().filter_map(|row| match row {
-        Record::Header(_, header) => Some(BurstEvent::Header(
+fn recorded_burst(log: &super::cache::Log, child: &str) -> Option<TimestampMs> {
+    burst_start(log.rows_at_offset(0).filter_map(|row| match row {
+        Record::Header(header) => Some(BurstEvent::Header(
             header.session_id.as_deref() == Some(child),
         )),
         Record::Session(value) => value.usage_timestamp().map(BurstEvent::Usage),
@@ -356,6 +350,7 @@ pub(super) enum ReadMode<'a> {
     Parent {
         id: &'a str,
         offset: u64,
+        through: Option<i64>,
         starts: Option<&'a mut CopyStarts>,
     },
 }
@@ -384,10 +379,10 @@ pub(super) fn visit_timed_file(
     mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
     let log = plan.log(path);
-    let rows = match mode {
-        ReadMode::Parent { offset, .. } => log.rows_at_offset(offset),
-        _ => &log.rows,
-    };
+    let rows = log.rows_at_offset(match mode {
+        ReadMode::Parent { offset, .. } => offset,
+        _ => 0,
+    });
     let session_id = codex_session_id(sessions_dir, path);
     let home_tier = match mode {
         ReadMode::Report => plan.home_tiers.for_directory(sessions_dir),
@@ -402,9 +397,14 @@ pub(super) fn visit_timed_file(
     let mut active_session = None;
     let mut first = None;
     let mut origin = None;
+    let through = match mode {
+        ReadMode::Parent { through, .. } => through,
+        _ => None,
+    };
+    let mut past_fork = false;
 
     for row in rows {
-        if let Record::Header(_, header) = row
+        if let Record::Header(header) = row
             && let Some(id) = header.session_id.as_deref()
         {
             if let ReadMode::Parent { id: requested, .. } = mode
@@ -420,7 +420,7 @@ pub(super) fn visit_timed_file(
                 current_model_is_fallback = false;
                 current_service_tier = None;
                 if let ReadMode::Report = mode {
-                    replay = CodexReplayState::for_session(plan, header, Cow::Borrowed);
+                    replay = CodexReplayState::for_session(plan, header);
                 }
             }
             active_session = Some(id);
@@ -433,7 +433,17 @@ pub(super) fn visit_timed_file(
         }
         let mut visit_filtered =
             |mut event: CodexTokenUsageEvent, position: Position, timed: bool| {
-                if replay.skip_with(&event, |child| recorded_burst(&log.rows, child)) {
+                // A parent can continue for hours after a fork. The first
+                // event beyond the boundary ends this prefix, even if later
+                // timestamps happen to move backwards.
+                if through.is_some_and(|at| {
+                    parse_ts_timestamp(&event.timestamp)
+                        .is_some_and(|timestamp| timestamp.as_millis() > at)
+                }) {
+                    past_fork = true;
+                    return Ok(());
+                }
+                if replay.skip_with(&event, |child| recorded_burst(&log, child)) {
                     return Ok(());
                 }
                 event.service_tier = event.service_tier.or(home_tier);
@@ -445,7 +455,7 @@ pub(super) fn visit_timed_file(
                 match &mut mode {
                     ReadMode::Report if previous_totals.is_none() => {
                         if let Some(context) =
-                            opening_context(path, active_session, origin, value, || plan)
+                            opening_context(path, active_session, origin, &value, || plan)
                         {
                             previous_totals = Some(context.restore(
                                 &mut current_model,
@@ -459,7 +469,7 @@ pub(super) fn visit_timed_file(
                         ..
                     }
                     | ReadMode::Anonymous(starts) => {
-                        if let Some(key) = Opening::new(origin, value) {
+                        if let Some(key) = Opening::new(origin, &value) {
                             if let Some(baseline) = previous_totals {
                                 if first != Some(key) {
                                     starts.note(
@@ -480,7 +490,7 @@ pub(super) fn visit_timed_file(
                 }
                 visit_codex_session_entry(
                     &session_id,
-                    value,
+                    &value,
                     &mut previous_totals,
                     &mut current_model,
                     &mut current_model_is_fallback,
@@ -499,12 +509,15 @@ pub(super) fn visit_timed_file(
             }
             Record::Exec(value) => add_codex_exec_event(
                 &session_id,
-                value,
-                fallback_timestamp.get_or_insert_with(|| file_modified_timestamp(path)),
+                &value,
+                fallback_timestamp.get_or_insert_with(|| modified_timestamp(log.modified)),
                 &mut current_model,
                 &mut current_model_is_fallback,
                 &mut |event, timed| visit_filtered(event, Position::default(), timed),
             )?,
+        }
+        if past_fork {
+            break;
         }
     }
     Ok(())
@@ -1221,9 +1234,15 @@ fn normalize_headless_codex_usage_value(value: &Value) -> Option<CodexRawUsage> 
 }
 
 pub(super) fn file_modified_timestamp(path: &Path) -> String {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
+    modified_timestamp(
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok(),
+    )
+}
+
+pub(super) fn modified_timestamp(modified: Option<std::time::SystemTime>) -> String {
+    modified
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| {
             crate::format_rfc3339_millis(TimestampMs::from_millis(
@@ -1342,6 +1361,7 @@ impl CopyStarts {
                     Some(id) => ReadMode::Parent {
                         id,
                         offset,
+                        through: None,
                         starts: Some(&mut starts),
                     },
                     None => ReadMode::Anonymous(&mut starts),
@@ -1417,18 +1437,18 @@ pub(super) fn opening_context<'a>(
     key.context(plan(), id)
 }
 
-fn file_opening(rows: &[Record], id: Option<&str>) -> Option<Opening> {
+fn file_opening<'a>(rows: impl Iterator<Item = Record<'a>>, id: Option<&str>) -> Option<Opening> {
     let mut origin = None;
     for row in rows {
         match row {
-            Record::Header(_, header) => {
+            Record::Header(header) => {
                 if id.is_none() || header.session_id.as_deref() != id {
                     return None;
                 }
                 origin = header.origin;
             }
             Record::Session(value) => {
-                if let Some(key) = Opening::new(origin, value) {
+                if let Some(key) = Opening::new(origin, &value) {
                     return Some(key);
                 }
             }

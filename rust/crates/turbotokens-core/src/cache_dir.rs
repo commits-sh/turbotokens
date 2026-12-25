@@ -1,5 +1,7 @@
 //! Shared location and directory creation rules for the parse caches.
 
+pub mod codec;
+
 use std::{
     env,
     ffi::OsString,
@@ -74,6 +76,8 @@ pub fn create_cache_dir(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 pub mod windows_change_time;
 
@@ -92,9 +96,45 @@ pub fn metadata_stamp(_path: &Path, metadata: &fs::Metadata) -> Option<u64> {
         metadata.ctime().hash(&mut hasher);
         metadata.ctime_nsec().hash(&mut hasher);
     }
+    #[cfg(target_os = "macos")]
+    macos::generation(_path)?.hash(&mut hasher);
     #[cfg(windows)]
     windows_change_time::change_time(_path)?.hash(&mut hasher);
     Some(hasher.finish())
+}
+
+/// A stat tuple alone cannot distinguish writes within a coarse clock tick
+/// or repeated mmap writes. Darwin supplies a write generation. Elsewhere
+/// fold in the content hash already computed by the initial streaming scan.
+pub fn scanned_stamp(metadata: u64, content: u64) -> u64 {
+    if cfg!(target_os = "macos") {
+        metadata
+    } else {
+        let mut hash = DefaultHasher::new();
+        hash.write_u64(metadata);
+        hash.write_u64(content);
+        hash.finish()
+    }
+}
+
+/// Only verify content on a possible exact hit, never during discovery of
+/// an append or during the before/after identity checks on a cache miss.
+pub fn verified_stamp(path: &Path, metadata: u64) -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        return Some(metadata);
+    }
+    let mut reader = io::BufReader::with_capacity(128 * 1024, fs::File::open(path).ok()?);
+    let mut content = DefaultHasher::new();
+    loop {
+        let bytes = reader.fill_buf().ok()?;
+        let n = bytes.len();
+        if n == 0 {
+            break;
+        }
+        content.write(bytes);
+        reader.consume(n);
+    }
+    Some(scanned_stamp(metadata, content.finish()))
 }
 
 /// Growth cannot distinguish an append from a rewrite plus an append.
@@ -123,6 +163,68 @@ pub fn resume_prefix(
     } else {
         reader.rewind()?;
         Ok(None)
+    }
+}
+
+/// Sweep only this adapter's own generated names after a full discovery.
+/// A different set of configured roots may evict entries, which costs a
+/// cache miss. Never run this for linked, project-filtered or live subsets.
+pub fn prune_parse_cache(
+    adapter: &str,
+    current: &str,
+    obsolete: &[&str],
+    keys: impl Iterator<Item = u64>,
+) {
+    if let CacheRoot::Dir(root) = cache_root_from_env() {
+        prune_entries(
+            &root.join("parse-v1").join(adapter),
+            current,
+            obsolete,
+            keys,
+        );
+    }
+}
+
+fn prune_entries(dir: &Path, current: &str, obsolete: &[&str], keys: impl Iterator<Item = u64>) {
+    let Ok(files) = fs::read_dir(dir) else { return };
+    let keep: std::collections::HashSet<_> = keys.collect();
+    for file in files.flatten() {
+        let name = file.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let temporary = name
+            .strip_prefix('.')
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, pid)| pid.parse::<u32>().is_ok());
+        let Some(stem) = temporary.map_or(name, |(n, _)| n).strip_suffix(".bin") else {
+            continue;
+        };
+        let Some((kind, hash)) = stem.rsplit_once('-') else {
+            continue;
+        };
+        if hash.len() != 16 || (kind != current && !obsolete.contains(&kind)) {
+            continue;
+        }
+        let Ok(key) = u64::from_str_radix(hash, 16) else {
+            continue;
+        };
+        if temporary.is_some() {
+            // A killed writer may have left a partial file. Avoid live writers.
+            if file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age.as_secs() < 86_400)
+            {
+                continue;
+            }
+        } else if kind == current && keep.contains(&key) {
+            continue;
+        }
+        if file.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 
@@ -167,6 +269,31 @@ mod tests {
     use turbotokens_test_support::fs_fixture;
 
     use super::*;
+
+    #[test]
+    fn pruning_removes_only_obsolete_generated_entries() {
+        let f = fs_fixture!({
+            "rows-v2-0000000000000001.bin": "active",
+            "rows-v2-0000000000000002.bin": "moved",
+            "rows-v1-0000000000000001.bin": "previous schema",
+            ".rows-v2-0000000000000002.bin.123.tmp": "in flight",
+            "other-0000000000000002.bin": "other",
+            "rows-v2-other.bin": "other"
+        });
+        let orphan = f.write_file(".rows-v2-0000000000000001.bin.456.tmp", "interrupted");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&orphan)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        prune_entries(f.root(), "rows-v2", &["rows-v1"], [1].into_iter());
+        assert!(!orphan.exists());
+        assert!(f.path("rows-v2-0000000000000001.bin").exists());
+        assert!(!f.path("rows-v2-0000000000000002.bin").exists());
+        assert!(!f.path("rows-v1-0000000000000001.bin").exists());
+        assert_eq!(fs::read_dir(f.root()).unwrap().count(), 4);
+    }
 
     #[test]
     fn disabling_cache_takes_precedence_over_an_explicit_directory() {

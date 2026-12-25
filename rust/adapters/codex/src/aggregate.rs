@@ -77,7 +77,8 @@ fn load_groups_from_sources(
             .iter()
             .map(|group| (group.dir.as_path(), group.files.as_slice())),
         shared.single_thread,
-    );
+    )
+    .full_report();
     let mut groups = BTreeMap::new();
     let seen = create_dedupe_shards();
     for group in &file_groups {
@@ -106,7 +107,8 @@ pub(super) fn load_groups_from_directory(
 ) -> Result<BTreeMap<String, CodexGroup>> {
     let files = paths::collect_codex_usage_files(sessions_dir);
     let replay_plan =
-        CodexReplayPlan::new([(sessions_dir, files.as_slice())], shared.single_thread);
+        CodexReplayPlan::new([(sessions_dir, files.as_slice())], shared.single_thread)
+            .full_report();
     let run = CodexAggregateRun {
         sessions_dir,
         files: &files,
@@ -153,6 +155,7 @@ fn aggregate_files_parallel(
     let worker_count = thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1)
+        .min(4)
         .min(run.files.len());
     if worker_count <= 1 {
         return aggregate_files(run, seen);
@@ -654,6 +657,18 @@ pub fn aggregate_events(
     Ok(groups)
 }
 
+pub(super) fn in_window(
+    event: &CodexTokenUsageEvent,
+    shared: &SharedArgs,
+    timezone: Option<&JiffTimeZone>,
+) -> Result<bool> {
+    let timestamp = parse_ts_timestamp(&event.timestamp)
+        .ok_or_else(|| crate::cli_error(format!("Invalid Codex timestamp: {}", event.timestamp)))?;
+    let date = format_date_tz(timestamp, timezone).replace('-', "");
+    Ok(shared.since.as_ref().is_none_or(|since| &date >= since)
+        && shared.until.as_ref().is_none_or(|until| &date <= until))
+}
+
 pub fn filter_events_by_date(
     events: &mut Vec<CodexTokenUsageEvent>,
     shared: &SharedArgs,
@@ -664,13 +679,7 @@ pub fn filter_events_by_date(
     let timezone = parse_tz(shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
     let mut kept = Vec::with_capacity(events.len());
     for event in events.drain(..) {
-        let timestamp = parse_ts_timestamp(&event.timestamp).ok_or_else(|| {
-            crate::cli_error(format!("Invalid Codex timestamp: {}", event.timestamp))
-        })?;
-        let date = format_date_tz(timestamp, timezone.as_ref()).replace('-', "");
-        if shared.since.as_ref().is_none_or(|since| &date >= since)
-            && shared.until.as_ref().is_none_or(|until| &date <= until)
-        {
+        if in_window(&event, shared, timezone.as_ref())? {
             kept.push(event);
         }
     }
