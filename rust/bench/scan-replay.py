@@ -241,6 +241,26 @@ def compare(root, baseline, candidate):
                     raise SystemExit(f"JSON mismatch after read recovery: {command}")
                 comparisons += 1
         print("Claude daily and monthly read recovery passed")
+
+    # The old parallel aggregation could race over the fallback flag of
+    # duplicate counts. Its serial output defines the stable file order.
+    folder = root / "fallback/sessions"
+    folder.mkdir(parents=True)
+    env["CODEX_HOME"] = str(folder.parent)
+    env["TURBOTOKENS_CACHE_DIR"] = str(root / "fallback-cache")
+    inferred = count(1, 100, 100)
+    recorded = line(type="turn_context", payload=dict(model="gpt-5")) + inferred
+    for first, second in ((inferred, recorded), (recorded, inferred)):
+        (folder / "a.jsonl").write_text(line(text="x" * 160000) + first)
+        (folder / "b.jsonl").write_text(second)
+        expected = report(baseline, ["codex", "daily", "--single-thread"], "off")
+        if json.loads(expected)["totals"]["totalTokens"] != 100:
+            raise SystemExit("fallback fixture did not deduplicate the two copies")
+        for mode in ("on", "on", "off"):
+            if report(candidate, ["codex", "daily"], mode) != expected:
+                raise SystemExit("duplicate fallback flag differs from serial 1.6.0")
+            comparisons += 1
+    print("Codex explicit and inferred copies matched serial 1.6.0 in both orders")
     print(f"{comparisons} byte-identical candidate reports")
 
 

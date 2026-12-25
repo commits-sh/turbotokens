@@ -1,14 +1,13 @@
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
+    path::Path,
 };
 
 use compact_str::CompactString;
 use jiff::tz::TimeZone as JiffTimeZone;
 use rustc_hash::FxHasher;
+use turbotokens_adapter_common::visit_files_ordered;
 
 use crate::{
     CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
@@ -39,20 +38,10 @@ struct CodexDedupeRecord {
 }
 
 type CodexDedupeMap = crate::positions::Positions<CodexEventKey, CodexDedupeRecord>;
-type CodexDedupeShards = [Mutex<CodexDedupeMap>];
 
 struct CodexAggregation {
     groups: BTreeMap<String, CodexGroup>,
     seen: CodexDedupeMap,
-}
-
-/// Read-only inputs every file of one aggregation run shares.
-struct CodexAggregateRun<'a> {
-    sessions_dir: &'a Path,
-    files: &'a [PathBuf],
-    shared: &'a SharedArgs,
-    kind: AgentReportKind,
-    replay_plan: &'a CodexReplayPlan,
 }
 
 pub fn load_groups(
@@ -71,33 +60,11 @@ fn load_groups_from_sources(
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    let file_groups = paths::collect_deduped_codex_usage_files(sources);
-    let replay_plan = CodexReplayPlan::new(
-        file_groups
-            .iter()
-            .map(|group| (group.dir.as_path(), group.files.as_slice())),
-        shared.single_thread,
+    aggregate_groups(
+        &paths::collect_deduped_codex_usage_files(sources),
+        shared,
+        kind,
     )
-    .full_report();
-    let mut groups = BTreeMap::new();
-    let seen = create_dedupe_shards();
-    for group in &file_groups {
-        merge_groups(
-            &mut groups,
-            aggregate_files_with_dedupe(
-                &CodexAggregateRun {
-                    sessions_dir: &group.dir,
-                    files: &group.files,
-                    shared,
-                    kind,
-                    replay_plan: &replay_plan,
-                },
-                &seen,
-            )?,
-        );
-    }
-    apply_recorded_usage_from_shards(&mut groups, &seen, shared, kind);
-    Ok(groups)
 }
 
 pub(super) fn load_groups_from_directory(
@@ -105,181 +72,70 @@ pub(super) fn load_groups_from_directory(
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    let files = paths::collect_codex_usage_files(sessions_dir);
-    let replay_plan =
-        CodexReplayPlan::new([(sessions_dir, files.as_slice())], shared.single_thread)
-            .full_report();
-    let run = CodexAggregateRun {
-        sessions_dir,
-        files: &files,
-        shared,
-        kind,
-        replay_plan: &replay_plan,
+    let group = paths::CodexUsageFileGroup {
+        dir: sessions_dir.to_owned(),
+        files: paths::collect_codex_usage_files(sessions_dir),
     };
-    if shared.single_thread {
-        return aggregate_files_local(&run);
-    }
-    let seen = create_dedupe_shards();
-    let mut groups = aggregate_files_parallel(&run, &seen)?;
-    apply_recorded_usage_from_shards(&mut groups, &seen, shared, kind);
-    Ok(groups)
+    aggregate_groups(&[group], shared, kind)
 }
 
-fn aggregate_files_with_dedupe(
-    run: &CodexAggregateRun<'_>,
-    seen: &CodexDedupeShards,
+fn aggregate_groups(
+    file_groups: &[paths::CodexUsageFileGroup],
+    shared: &SharedArgs,
+    kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    if run.shared.single_thread {
-        return aggregate_files(run, seen);
-    }
-    aggregate_files_parallel(run, seen)
-}
-
-fn aggregate_files(
-    run: &CodexAggregateRun<'_>,
-    seen: &CodexDedupeShards,
-) -> Result<BTreeMap<String, CodexGroup>> {
-    let mut groups = BTreeMap::new();
-    let timezone =
-        parse_tz(run.shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
-    for file in run.files {
-        aggregate_file(run, file, timezone.as_ref(), seen, &mut groups)?;
-    }
-    Ok(groups)
-}
-
-fn aggregate_files_parallel(
-    run: &CodexAggregateRun<'_>,
-    seen: &CodexDedupeShards,
-) -> Result<BTreeMap<String, CodexGroup>> {
-    let worker_count = thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .min(4)
-        .min(run.files.len());
-    if worker_count <= 1 {
-        return aggregate_files(run, seen);
-    }
-
-    let chunks = crate::chunk_file_indexes_by_size(run.files, worker_count);
-    thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            handles.push(scope.spawn(move || {
-                let mut groups = BTreeMap::new();
-                let timezone = parse_tz(run.shared.timezone.as_deref())
-                    .or_else(|| Some(JiffTimeZone::system()));
-                for index in chunk {
-                    aggregate_file(run, &run.files[index], timezone.as_ref(), seen, &mut groups)?;
-                }
-                Result::<BTreeMap<String, CodexGroup>>::Ok(groups)
-            }));
-        }
-
-        let mut groups = BTreeMap::new();
-        for handle in handles {
-            merge_groups(
-                &mut groups,
-                handle
-                    .join()
-                    .map_err(|_| crate::cli_error("codex worker panicked"))??,
-            );
-        }
-        Ok(groups)
-    })
-}
-
-fn aggregate_file(
-    run: &CodexAggregateRun<'_>,
-    file: &Path,
-    timezone: Option<&JiffTimeZone>,
-    seen: &CodexDedupeShards,
-    groups: &mut BTreeMap<String, CodexGroup>,
-) -> Result<()> {
-    parser::visit_codex_session_file(
-        run.sessions_dir,
-        file,
-        run.replay_plan,
-        |event, position| {
-            add_event_to_groups(
-                &event, position, run.kind, timezone, run.shared, seen, groups,
-            )
-        },
+    let plan = CodexReplayPlan::new(
+        file_groups
+            .iter()
+            .map(|group| (group.dir.as_path(), group.files.as_slice())),
+        shared.single_thread,
     )
-}
-
-fn aggregate_files_local(run: &CodexAggregateRun<'_>) -> Result<BTreeMap<String, CodexGroup>> {
-    let CodexAggregation { mut groups, seen } = aggregate_files_local_with_seen(run)?;
-    apply_recorded_usage_entries(&mut groups, seen.iter(), run.shared, run.kind);
-    Ok(groups)
-}
-
-fn aggregate_files_local_with_seen(run: &CodexAggregateRun<'_>) -> Result<CodexAggregation> {
+    .full_report();
+    let timezone = parse_tz(shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
     let mut aggregation = CodexAggregation {
         groups: BTreeMap::new(),
         seen: CodexDedupeMap::default(),
     };
-    let timezone =
-        parse_tz(run.shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
-    for file in run.files {
-        aggregate_file_local(run, file, timezone.as_ref(), &mut aggregation)?;
+    for group in file_groups {
+        // Copies can agree on the model but disagree on whether it was
+        // inferred. The first file wins in the serial reader. Parallelize
+        // file I/O and parsing, then replay in that same order without
+        // queuing expanded events or racing to insert a duplicate.
+        let mut result = Ok(());
+        visit_files_ordered(
+            &group.files,
+            shared.single_thread,
+            |path| (path.to_owned(), plan.log(path)),
+            |(path, log)| {
+                if result.is_ok() {
+                    result = parser::visit_timed_log(
+                        &group.dir,
+                        &path,
+                        &plan,
+                        &log,
+                        parser::ReadMode::Report,
+                        |event, position, _| {
+                            add_event_to_groups(
+                                &event,
+                                position,
+                                kind,
+                                timezone.as_ref(),
+                                shared,
+                                &mut aggregation,
+                            )
+                        },
+                    );
+                }
+            },
+        );
+        result?;
     }
-    Ok(aggregation)
-}
-
-fn aggregate_file_local(
-    run: &CodexAggregateRun<'_>,
-    file: &Path,
-    timezone: Option<&JiffTimeZone>,
-    aggregation: &mut CodexAggregation,
-) -> Result<()> {
-    parser::visit_codex_session_file(
-        run.sessions_dir,
-        file,
-        run.replay_plan,
-        |event, position| {
-            add_event_to_groups_local(
-                &event,
-                position,
-                run.kind,
-                timezone,
-                run.shared,
-                aggregation,
-            )
-        },
-    )
+    let CodexAggregation { mut groups, seen } = aggregation;
+    apply_recorded_usage_entries(&mut groups, seen.iter(), shared, kind);
+    Ok(groups)
 }
 
 fn add_event_to_groups(
-    event: &CodexTokenUsageEvent,
-    position: Position,
-    kind: AgentReportKind,
-    timezone: Option<&JiffTimeZone>,
-    shared: &SharedArgs,
-    seen: &CodexDedupeShards,
-    groups: &mut BTreeMap<String, CodexGroup>,
-) -> Result<()> {
-    let Some(model) = event.model.as_deref().filter(|model| !model.is_empty()) else {
-        return Ok(());
-    };
-    let model = crate::model_aliases::resolve_model_name(model);
-    let timestamp = parse_ts_timestamp(&event.timestamp)
-        .ok_or_else(|| crate::cli_error(format!("Invalid Codex timestamp: {}", event.timestamp)))?;
-    if !insert_event_key(event, position, timestamp, model.as_ref(), kind, seen) {
-        return Ok(());
-    }
-    add_deduped_event_to_groups(
-        event,
-        model.as_ref(),
-        timestamp,
-        kind,
-        timezone,
-        shared,
-        groups,
-    )
-}
-
-fn add_event_to_groups_local(
     event: &CodexTokenUsageEvent,
     position: Position,
     kind: AgentReportKind,
@@ -300,26 +156,6 @@ fn add_event_to_groups_local(
     if !insert_dedupe_record(&mut aggregation.seen, key, event, model.as_ref(), kind) {
         return Ok(());
     }
-    add_deduped_event_to_groups(
-        event,
-        model.as_ref(),
-        timestamp,
-        kind,
-        timezone,
-        shared,
-        &mut aggregation.groups,
-    )
-}
-
-fn add_deduped_event_to_groups(
-    event: &CodexTokenUsageEvent,
-    model: &str,
-    timestamp: crate::TimestampMs,
-    kind: AgentReportKind,
-    timezone: Option<&JiffTimeZone>,
-    shared: &SharedArgs,
-    groups: &mut BTreeMap<String, CodexGroup>,
-) -> Result<()> {
     let Some(period) = codex_period_for(
         timestamp,
         Some(event.session_id.as_str()),
@@ -329,8 +165,8 @@ fn add_deduped_event_to_groups(
     ) else {
         return Ok(());
     };
-    let group = groups.entry(period).or_default();
-    accumulate_codex_event_into_group(group, event, model, false);
+    let group = aggregation.groups.entry(period).or_default();
+    accumulate_codex_event_into_group(group, event, model.as_ref(), false);
     Ok(())
 }
 
@@ -442,18 +278,6 @@ fn merge_codex_usage_bucket(target: &mut CodexUsageBucket, source: CodexUsageBuc
     target.long_context_output_tokens += source.long_context_output_tokens;
 }
 
-fn apply_recorded_usage_from_shards(
-    groups: &mut BTreeMap<String, CodexGroup>,
-    seen: &CodexDedupeShards,
-    shared: &SharedArgs,
-    kind: AgentReportKind,
-) {
-    for shard in seen {
-        let records = shard.lock().unwrap();
-        apply_recorded_usage_entries(groups, records.iter(), shared, kind);
-    }
-}
-
 fn apply_recorded_usage_entries<'a>(
     groups: &mut BTreeMap<String, CodexGroup>,
     records: impl IntoIterator<Item = (&'a CodexEventKey, &'a CodexDedupeRecord)>,
@@ -507,36 +331,6 @@ fn apply_recorded_usage_entries<'a>(
     }
 }
 
-fn create_dedupe_shards() -> Vec<Mutex<CodexDedupeMap>> {
-    let shard_count = thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1);
-    (0..shard_count.max(1))
-        .map(|_| Mutex::new(CodexDedupeMap::default()))
-        .collect()
-}
-
-fn insert_event_key(
-    event: &CodexTokenUsageEvent,
-    position: Position,
-    timestamp: crate::TimestampMs,
-    model: &str,
-    kind: AgentReportKind,
-    seen: &CodexDedupeShards,
-) -> bool {
-    let key = (codex_event_key(event, timestamp, model, kind), position);
-    let mut hasher = FxHasher::default();
-    key.0.hash(&mut hasher);
-    let shard_index = hasher.finish() as usize % seen.len();
-    insert_dedupe_record(
-        &mut seen[shard_index].lock().unwrap(),
-        key,
-        event,
-        model,
-        kind,
-    )
-}
-
 fn insert_dedupe_record(
     seen: &mut CodexDedupeMap,
     key: (CodexEventKey, Position),
@@ -588,45 +382,6 @@ fn hash_text(value: &str) -> u64 {
     let mut hasher = FxHasher::default();
     value.hash(&mut hasher);
     hasher.finish()
-}
-
-fn merge_groups(target: &mut BTreeMap<String, CodexGroup>, source: BTreeMap<String, CodexGroup>) {
-    for (period, group) in source {
-        let target_group = target.entry(period).or_default();
-        target_group.input_tokens += group.input_tokens;
-        target_group.cached_input_tokens += group.cached_input_tokens;
-        target_group.output_tokens += group.output_tokens;
-        target_group.reasoning_output_tokens += group.reasoning_output_tokens;
-        target_group.total_tokens += group.total_tokens;
-        if target_group.last_activity.as_deref().is_none_or(|current| {
-            group
-                .last_activity
-                .as_deref()
-                .is_some_and(|next| next > current)
-        }) {
-            target_group.last_activity = group.last_activity;
-        }
-        for (model, usage) in group.models {
-            let target_usage = target_group.models.entry(model).or_default();
-            target_usage.input_tokens += usage.input_tokens;
-            target_usage.cached_input_tokens += usage.cached_input_tokens;
-            target_usage.output_tokens += usage.output_tokens;
-            target_usage.reasoning_output_tokens += usage.reasoning_output_tokens;
-            target_usage.total_tokens += usage.total_tokens;
-            target_usage.long_context_input_tokens += usage.long_context_input_tokens;
-            target_usage.long_context_cached_input_tokens += usage.long_context_cached_input_tokens;
-            target_usage.long_context_output_tokens += usage.long_context_output_tokens;
-            merge_codex_usage_bucket(
-                &mut target_usage.recorded_standard_usage,
-                usage.recorded_standard_usage,
-            );
-            merge_codex_usage_bucket(
-                &mut target_usage.recorded_fast_usage,
-                usage.recorded_fast_usage,
-            );
-            target_usage.is_fallback |= usage.is_fallback;
-        }
-    }
 }
 
 pub fn aggregate_events(
@@ -849,6 +604,38 @@ mod tests {
             }
         }
         assert!(costs.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn copied_model_fallback_follows_file_order_in_parallel_too() {
+        let count = r#"{"type":"event_msg","timestamp":"2026-12-11T12:00:01Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100}}}}"#;
+        let context = r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#;
+        let explicit = format!("{context}\n{count}");
+        for (first, second, fallback) in [
+            (count, explicit.as_str(), true),
+            (explicit.as_str(), count, false),
+        ] {
+            let f = fs_fixture!({
+                "sessions/a.jsonl": format!("{}\n{first}", " ".repeat(150_000)),
+                "sessions/b.jsonl": second,
+            });
+            for single_thread in [true, false] {
+                let shared = SharedArgs {
+                    single_thread,
+                    timezone: Some("UTC".to_string()),
+                    ..SharedArgs::default()
+                };
+                let groups = load_groups_from_directory(
+                    &f.path("sessions"),
+                    &shared,
+                    AgentReportKind::Daily,
+                )
+                .unwrap();
+                let group = &groups["2026-12-11"];
+                assert_eq!(group.input_tokens, 100);
+                assert_eq!(group.models["gpt-5"].is_fallback, fallback);
+            }
+        }
     }
 
     #[test]

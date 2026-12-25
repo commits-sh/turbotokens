@@ -1,4 +1,4 @@
-use turbotokens_adapter_common::{chunk_file_indexes_by_size, collect_usage_files};
+use turbotokens_adapter_common::collect_usage_files;
 use turbotokens_core::*;
 
 mod aggregate;

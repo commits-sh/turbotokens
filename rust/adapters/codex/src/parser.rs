@@ -375,10 +375,20 @@ pub(super) fn visit_timed_file(
     sessions_dir: &Path,
     path: &Path,
     plan: &CodexReplayPlan,
+    mode: ReadMode<'_>,
+    visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
+) -> Result<()> {
+    visit_timed_log(sessions_dir, path, plan, &plan.log(path), mode, visit)
+}
+
+pub(super) fn visit_timed_log(
+    sessions_dir: &Path,
+    path: &Path,
+    plan: &CodexReplayPlan,
+    log: &super::cache::Log,
     mut mode: ReadMode<'_>,
     mut visit: impl FnMut(CodexTokenUsageEvent, Position, bool) -> Result<()>,
 ) -> Result<()> {
-    let log = plan.log(path);
     let rows = log.rows_at_offset(match mode {
         ReadMode::Parent { offset, .. } => offset,
         _ => 0,
@@ -443,7 +453,7 @@ pub(super) fn visit_timed_file(
                     past_fork = true;
                     return Ok(());
                 }
-                if replay.skip_with(&event, |child| recorded_burst(&log, child)) {
+                if replay.skip_with(&event, |child| recorded_burst(log, child)) {
                     return Ok(());
                 }
                 event.service_tier = event.service_tier.or(home_tier);
