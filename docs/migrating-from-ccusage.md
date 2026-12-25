@@ -167,7 +167,7 @@ usage.
 
 `CLAUDE_CONFIG_DIR` chooses Claude history directories. The
 [adapter guides](../rust/adapters/README.md) describe other sources.
-`TURBOTOKENS_CACHE_DIR` overrides the Claude parse and report cache location.
+`TURBOTOKENS_CACHE_DIR` selects the directory for the Claude and Codex parse caches and the Claude report cache.
 From v1.1.3, each user gets a platform cache directory unless overridden:
 
 | Platform | Default cache directory |
@@ -177,7 +177,7 @@ From v1.1.3, each user gets a platform cache directory unless overridden:
 | Linux | `$XDG_CACHE_HOME/turbotokens`, or `~/.cache/turbotokens` |
 
 Give independent users separate directories if overriding this location.
-In v1.1.3 and later, `TURBOTOKENS_CACHE=off` bypasses both caches, even when a cache directory is set.
+`TURBOTOKENS_CACHE=off` bypasses these caches, even when a cache directory is set.
 The cached daily speed measurements are Claude-specific.
 
 Local reports can use embedded or cached pricing with `--offline` where the

@@ -321,8 +321,15 @@ fn parse_command(
                         .to_string(),
                 );
             }
-            if args.totals && (args.shared.since.is_some() || args.shared.until.is_some()) {
-                return Err("--totals covers today. Use daily --json with --since or --until to select a date range.".into());
+            if args.shared.since.is_some() || args.shared.until.is_some() {
+                let reason = if args.totals {
+                    "--totals covers today."
+                } else {
+                    "Live streams do not support date filters."
+                };
+                return Err(format!(
+                    "{reason} Use daily --json with --since or --until to select a date range."
+                ));
             }
             Ok(Command::Live(args))
         }

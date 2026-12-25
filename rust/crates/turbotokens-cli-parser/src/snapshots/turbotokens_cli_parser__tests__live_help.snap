@@ -8,8 +8,6 @@ USAGE:
   turbotokens live <OPTIONS>
 
 OPTIONS:
-  -s, --since <since>                  Filter from date (YYYYMMDD format)
-  -u, --until <until>                  Filter until date (YYYYMMDD format)
   -j, --json                           Output in JSON format (default: false)
   -m, --mode [mode]                    Cost calculation mode (default: auto, choices: auto | calculate | display)
   -d, --debug                          Show pricing mismatch information for debugging (default: false)

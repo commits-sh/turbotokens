@@ -1,7 +1,8 @@
-use turbotokens_adapter_common::{chunk_file_indexes_by_size, collect_usage_files};
+use turbotokens_adapter_common::collect_usage_files;
 use turbotokens_core::*;
 
 mod aggregate;
+mod cache;
 mod linked;
 mod live;
 pub use linked::{SelectedFiles, selected_entries};
@@ -18,9 +19,9 @@ use crate::{PricingMap, Result, cli::AgentCommandArgs, log_level, print_json_or_
 
 pub use aggregate::{aggregate_events, filter_events_by_date, load_groups};
 pub use live::run_live;
-pub use loader::load_codex_events;
 #[doc(hidden)]
 pub use loader::load_codex_events_from_directory;
+pub use loader::{load_codex_events, load_window_events};
 pub use report::{
     calculate_codex_model_cost, calculate_group_cost, codex_model_missing_pricing,
     non_cached_input_tokens,

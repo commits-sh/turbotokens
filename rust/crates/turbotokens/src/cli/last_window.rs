@@ -22,7 +22,9 @@ fn resolve_at(cli: &mut Cli, now: TimestampMs) -> Result<(), String> {
     };
     let today = format_date(now, shared.timezone.as_deref());
     let Some(since) = last_periods_since(unit, last, &today, start_of_week) else {
-        return Err(format!("Could not resolve --last {last} from today's date"));
+        return Err(format!(
+            "--last {last} exceeds the supported date range. Use --since for a start date."
+        ));
     };
     shared.since = Some(since);
     shared.until = Some(today.replace('-', ""));

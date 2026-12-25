@@ -25,16 +25,16 @@ use crate::{
 };
 
 use super::parser::{
-    CodexBaseline, CodexLineKind, CodexReplayState, Opening, add_codex_exec_event,
-    add_codex_exec_event_from_value, codex_line_usage_kind, codex_session_id,
-    file_modified_timestamp, visit_codex_session_entry,
+    CodexBaseline, CodexLineKind, CodexReplayState, ExecRow, Opening, SessionRow,
+    add_codex_exec_event, codex_line_usage_kind, codex_session_id, file_modified_timestamp,
+    visit_codex_session_entry,
 };
 use super::paths::{
     CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_deduped_codex_usage_files,
 };
 use super::positions::{Origin, Position};
 use super::replay::{CodexReplayPlan, CodexSessionMetadata, HeaderCache, HeaderTracker};
-use super::types::{CodexLogEntry, CodexSessionLogEntry};
+use super::types::CodexSessionLogEntry;
 use super::{
     CodexModelUsage, CodexServiceTier, CodexSpeedPolicy, CodexTokenUsageEvent,
     aggregate::{CodexEventKey, add_model_usage, codex_event_key},
@@ -296,7 +296,7 @@ impl ForkStart {
         self,
         scan: &LiveScan<'_>,
         path: &Path,
-        fork: &mut CodexReplayState<'static>,
+        fork: &mut CodexReplayState,
         parsed: &mut Vec<ParsedEvent>,
     ) {
         *fork = scan.fork(&self.header);
@@ -321,8 +321,8 @@ impl LiveScan<'_> {
         })
     }
 
-    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState<'static> {
-        CodexReplayState::for_session(self.plan(), header, |prefix| Cow::Owned(prefix.to_vec()))
+    fn fork(&self, header: &CodexSessionMetadata) -> CodexReplayState {
+        CodexReplayState::for_session(self.plan(), header)
     }
 }
 
@@ -334,7 +334,7 @@ struct CodexFileState {
     logical_session_id: Option<String>,
     headers: HeaderTracker,
     origin: Option<Origin>,
-    fork: CodexReplayState<'static>,
+    fork: CodexReplayState,
     fork_start: Option<Box<ForkStart>>,
     project: Arc<str>,
     previous_totals: Option<CodexBaseline>,
@@ -1078,8 +1078,10 @@ fn feed_file(
         }
         match codex_line_usage_kind(line) {
             Some(CodexLineKind::Session) => {
-                if let Ok(value) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(line) {
-                    if let Some(checkpoint) = CounterCheckpoint::from_entry(&value)
+                if let Ok(entry) = serde_json::from_slice::<CodexSessionLogEntry<'_>>(line)
+                    && let Some(value) = SessionRow::from_entry(&entry)
+                {
+                    if let Some(checkpoint) = CounterCheckpoint::from_entry(&entry)
                         && !seen_counters.insert(checkpoint)
                     {
                         // Replayed token_count rows may carry a model switch.
@@ -1088,7 +1090,7 @@ fn feed_file(
                         let mut replay_totals = None;
                         let _ = visit_codex_session_entry(
                             session_id,
-                            value,
+                            &value,
                             &mut replay_totals,
                             current_model,
                             current_model_is_fallback,
@@ -1124,7 +1126,7 @@ fn feed_file(
                     };
                     let _ = visit_codex_session_entry(
                         session_id,
-                        value,
+                        &value,
                         previous_totals,
                         current_model,
                         current_model_is_fallback,
@@ -1178,19 +1180,10 @@ fn feed_file(
                     }
                     Ok(())
                 };
-                if let Ok(value) = serde_json::from_slice::<CodexLogEntry<'_>>(line) {
+                if let Some(value) = ExecRow::parse(line) {
                     let _ = add_codex_exec_event(
                         session_id,
                         &value,
-                        fallback_timestamp,
-                        current_model,
-                        current_model_is_fallback,
-                        &mut accept,
-                    );
-                } else {
-                    let _ = add_codex_exec_event_from_value(
-                        session_id,
-                        line,
                         fallback_timestamp,
                         current_model,
                         current_model_is_fallback,

@@ -94,6 +94,15 @@ pub fn selected_entries(
             .map(|g| (g.dir.as_path(), g.files.as_slice())),
         shared.single_thread,
     );
+    replay.report(|plan| selected_entries_once(files, shared, pricing, plan))
+}
+
+fn selected_entries_once(
+    files: &SelectedFiles,
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+    replay: &CodexReplayPlan,
+) -> Result<Vec<Sample>> {
     let mut events = Vec::<(CodexTokenUsageEvent, Position, bool)>::new();
     let mut indexes = crate::positions::Positions::<_, usize>::default();
     for group in &files.groups {
@@ -101,7 +110,8 @@ pub fn selected_entries(
             visit_timed_file(
                 &group.dir,
                 path,
-                ReadMode::Report(&replay),
+                replay,
+                ReadMode::Report,
                 |mut event, position, timed| {
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());

@@ -39,7 +39,9 @@ fn use_color(style: &TerminalStyle) -> bool {
     if style.no_color || env::var_os("NO_COLOR").is_some() {
         return false;
     }
-    style.color || env::var_os("FORCE_COLOR").is_some() || io::stdout().is_terminal()
+    style.color
+        || env::var_os("FORCE_COLOR").is_some()
+        || (io::stdout().is_terminal() && env::var_os("TERM").is_none_or(|term| term != "dumb"))
 }
 
 #[cfg(test)]

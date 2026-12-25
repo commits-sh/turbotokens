@@ -711,10 +711,10 @@ fn filtered_pi_format_agent_rows(
 
 fn load_claude_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<AgentRows> {
     if kind == AgentReportKind::Session {
-        let entries = claude::load_entries(shared, None)?;
+        let mut entries = claude::load_entries(shared, None)?;
         let detected = !entries.is_empty();
-        let mut summaries = summarize_entry_sessions(&entries)?;
-        filter_session_summaries(&mut summaries, shared);
+        filter_loaded_entries_by_date(&mut entries, shared);
+        let summaries = summarize_entry_sessions(&entries)?;
         return Ok(AgentRows {
             rows: summary_rows("claude", summaries, shared, false),
             detected,
@@ -759,9 +759,7 @@ fn load_codex_rows(
         });
     }
 
-    let mut events = codex::load_codex_events(shared)?;
-    let detected = !events.is_empty();
-    codex::filter_events_by_date(&mut events, shared)?;
+    let (events, detected) = codex::load_window_events(shared)?;
     let groups = codex::aggregate_events(&events, kind, shared.timezone.as_deref())?;
     let speed = codex::resolve_codex_speed(CodexSpeed::Auto);
     Ok(AgentRows {

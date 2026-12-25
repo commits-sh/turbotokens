@@ -8,6 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use turbotokens_adapter_common::filter_loaded_entries_by_date;
 
 mod chat_import;
 mod completions;
@@ -153,7 +154,8 @@ pub(crate) fn run_session(args: SessionArgs) -> Result<()> {
 
     let mut session_shared = shared.clone();
     session_shared.order = SortOrder::Desc;
-    let entries = load_entries(&session_shared, None)?;
+    let mut entries = load_entries(&session_shared, None)?;
+    filter_loaded_entries_by_date(&mut entries, &session_shared);
     let mut grouped = Vec::<SessionAccumulator>::new();
     let mut group_indexes = FxHashMap::<(Arc<str>, Arc<str>), usize>::default();
     for entry in &entries {
@@ -172,23 +174,6 @@ pub(crate) fn run_session(args: SessionArgs) -> Result<()> {
     let mut rows = Vec::with_capacity(grouped.len());
     for group in grouped {
         rows.push(group.into_summary()?);
-    }
-    if session_shared.since.is_some() || session_shared.until.is_some() {
-        rows.retain(|row| {
-            let date = row
-                .last_activity
-                .as_deref()
-                .unwrap_or_default()
-                .replace('-', "");
-            session_shared
-                .since
-                .as_ref()
-                .is_none_or(|since| &date >= since)
-                && session_shared
-                    .until
-                    .as_ref()
-                    .is_none_or(|until| &date <= until)
-        });
     }
     rows.retain(|row| {
         row.input_tokens + row.output_tokens + row.cache_creation_tokens + row.cache_read_tokens > 0
@@ -218,7 +203,8 @@ pub(crate) fn run_session(args: SessionArgs) -> Result<()> {
 }
 
 fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
-    let entries = load_entries(shared, None)?;
+    let mut entries = load_entries(shared, None)?;
+    filter_loaded_entries_by_date(&mut entries, shared);
     let mut session_entries = entries
         .into_iter()
         .filter(|entry| {
@@ -231,7 +217,9 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
         if wants_json(shared) {
             println!("null");
         } else {
-            eprintln!("No session found with ID: {id}");
+            eprintln!(
+                "No Claude Code session found with ID: {id}. For other agents, use turbotokens <agent> session (for example, turbotokens codex session)."
+            );
         }
         return Ok(());
     }

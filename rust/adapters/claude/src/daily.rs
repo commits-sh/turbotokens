@@ -1,6 +1,6 @@
 use std::{
     fs,
-    hash::Hasher,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
-use memchr::{memchr, memmem};
+use memchr::memmem;
 use rustc_hash::FxHasher;
 use serde::Deserialize;
 
@@ -22,10 +22,10 @@ use crate::{
 };
 
 use super::{
-    advisor_usages_from_line, cache, chunk_file_indexes_by_size, has_unsupported_null_field,
-    has_usage_object, is_semver_prefix,
-    paths::{claude_paths, extract_project, usage_files},
-    usage_dedupe_hash,
+    advisor_usages_from_line, cache, has_unsupported_null_field, has_usage_object,
+    is_semver_prefix,
+    paths::{extract_project, resolve_claude_paths, usage_files},
+    usage_dedupe_hash, visit_files_ordered,
 };
 
 pub(super) fn load_daily_summaries_inner(
@@ -33,8 +33,11 @@ pub(super) fn load_daily_summaries_inner(
     project_filter: Option<&str>,
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
-    let paths = claude_paths()?;
+    let paths = resolve_claude_paths(false, project_filter)?;
     let files = usage_files(&paths, project_filter);
+    if project_filter.is_none() {
+        cache::prune(&files);
+    }
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -63,29 +66,29 @@ pub(super) fn load_daily_summaries_inner(
         ))
     };
     let mode = shared.mode;
-    let loaded_files = if shared.single_thread {
-        files
-            .iter()
-            .map(|file| read_daily_usage_file(file, Some(&tz), mode, pricing.as_ref()))
-            .collect::<Vec<_>>()
-    } else {
-        read_daily_usage_files_parallel(&files, Some(&tz), mode, pricing.as_ref())
-    };
-
-    let entry_capacity = loaded_files.iter().map(|file| file.entries.len()).sum();
-    let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> =
-        FxHashMap::with_capacity_and_hasher(entry_capacity, Default::default());
-    let mut deduped = Vec::with_capacity(entry_capacity);
-    for loaded_file in loaded_files {
-        for entry in loaded_file.entries {
-            if let Some(filter) = project_filter
-                && entry.project.as_ref() != filter
-            {
-                continue;
+    let mut complete = true;
+    let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> = FxHashMap::default();
+    let mut deduped = Vec::new();
+    visit_files_ordered(
+        &files,
+        shared.single_thread,
+        |file| read_daily_usage_file(file, Some(&tz), mode, pricing.as_ref()),
+        |loaded_file| {
+            let Some(loaded_file) = loaded_file else {
+                complete = false;
+                return;
+            };
+            for entry in loaded_file.entries {
+                if let Some(filter) = project_filter
+                    && entry.project.as_ref() != filter
+                {
+                    continue;
+                }
+                push_deduped_daily_entry(entry, &mut deduped_indexes, &mut deduped);
             }
-            push_deduped_daily_entry(entry, &mut deduped_indexes, &mut deduped);
-        }
-    }
+        },
+    );
+    drop(deduped_indexes);
 
     let summaries: Vec<UsageSummary> = if group_by_project {
         // FxHashMap + a final key sort produces the same date/project-ordered
@@ -128,7 +131,10 @@ pub(super) fn load_daily_summaries_inner(
             })
             .collect()
     };
-    if let Some(key) = report_key {
+    if complete
+        && let Some(key) = report_key
+        && daily_report_key(shared, &files, project_filter, group_by_project, &tz) == Some(key)
+    {
         cache::write_report_blob("claude-daily", key, &encode_summaries(&summaries));
     }
     Ok(summaries)
@@ -154,13 +160,14 @@ pub(super) fn load_period_days(
         return Ok(days);
     }
 
-    let entries = super::load_entries_from_files(shared, None, files)?;
+    let (entries, complete) = super::load_entries_from_files(shared, None, files)?;
     let days = crate::summarize_by_key(
         &entries,
         |entry| entry.date.clone(),
         |date| (date.to_string(), None),
     )?;
-    if let Some(key) = key
+    if complete
+        && let Some(key) = key
         && daily_report_key(shared, files, None, false, &tz) == Some(key)
     {
         cache::write_report_blob(KIND, key, &encode_summaries(&days));
@@ -178,12 +185,18 @@ fn daily_report_key(
     group_by_project: bool,
     timezone: &JiffTimeZone,
 ) -> Option<u64> {
-    if !shared.offline {
+    if !shared.offline
+        || !matches!(
+            crate::cache_dir::cache_root_from_env(),
+            crate::cache_dir::CacheRoot::Dir(_)
+        )
+    {
         return None;
     }
     let mut hasher = FxHasher::default();
-    hasher.write(b"report-v3");
-    // Binary identity: a rebuild can change the embedded pricing snapshot.
+    hasher.write(b"report-v4");
+    hasher.write_u64(crate::pricing::report_pricing_fingerprint());
+    // Rebuilds can also change built-in pricing rules and parser behavior.
     if let Ok(exe) = std::env::current_exe()
         && let Ok(metadata) = exe.metadata()
     {
@@ -200,16 +213,17 @@ fn daily_report_key(
     let timezone = jiff::fmt::temporal::DateTimePrinter::new()
         .time_zone_to_string(timezone)
         .ok()?;
-    hasher.write(timezone.as_bytes());
+    timezone.hash(&mut hasher);
     hasher.write_u8(match shared.mode {
         CostMode::Auto => 0,
         CostMode::Calculate => 1,
         CostMode::Display => 2,
     });
     hasher.write_u8(u8::from(group_by_project));
-    hasher.write(project_filter.unwrap_or_default().as_bytes());
+    project_filter.hash(&mut hasher);
+    shared.pricing_overrides.len().hash(&mut hasher);
     for (model, override_) in &shared.pricing_overrides {
-        hasher.write(model.as_bytes());
+        model.hash(&mut hasher);
         for value in [
             override_.input_cost_per_token,
             override_.output_cost_per_token,
@@ -221,15 +235,17 @@ fn daily_report_key(
             override_.cache_read_input_token_cost_above_200k_tokens,
             override_.fast_multiplier,
         ] {
-            hasher.write_u64(value.map_or(u64::MAX, f64::to_bits));
+            value.map(f64::to_bits).hash(&mut hasher);
         }
-        hasher.write_u64(override_.max_input_tokens.unwrap_or(u64::MAX));
+        override_.max_input_tokens.hash(&mut hasher);
     }
     // Statting thousands of log files serially dominates a report-cache hit,
     // so metadata is gathered in parallel and folded in file order.
+    // Full paths include the contributing account roots, in scan order.
+    files.len().hash(&mut hasher);
     let metadata = parallel_metadata(files, shared.single_thread);
     for (file, entry) in files.iter().zip(metadata) {
-        hasher.write(file.as_os_str().as_encoded_bytes());
+        file.as_os_str().as_encoded_bytes().hash(&mut hasher);
         match entry {
             Some((len, stamp)) => {
                 hasher.write_u64(len);
@@ -243,7 +259,11 @@ fn daily_report_key(
 
 fn file_metadata(file: &PathBuf) -> Option<(u64, u64)> {
     let metadata = fs::metadata(file).ok()?;
-    Some((metadata.len(), cache::metadata_stamp(file, &metadata)?))
+    let stamp = cache::metadata_stamp(file, &metadata)?;
+    Some((
+        metadata.len(),
+        crate::cache_dir::verified_stamp(file, stamp)?,
+    ))
 }
 
 fn parallel_metadata(files: &[PathBuf], single_thread: bool) -> Vec<Option<(u64, u64)>> {
@@ -420,7 +440,7 @@ fn decode_summaries(bytes: &[u8]) -> Option<Vec<UsageSummary>> {
 }
 
 #[derive(Debug)]
-struct DailyLoadedFile {
+pub(super) struct DailyLoadedFile {
     entries: Vec<DailyLoadedEntry>,
 }
 
@@ -506,69 +526,14 @@ struct DailyUsageMessage {
     id: Option<String>,
 }
 
-fn read_daily_usage_files_parallel(
-    files: &[PathBuf],
-    tz: Option<&JiffTimeZone>,
-    mode: CostMode,
-    pricing: Option<&PricingMap>,
-) -> Vec<DailyLoadedFile> {
-    let worker_count = thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .min(files.len());
-    if worker_count <= 1 {
-        return files
-            .iter()
-            .map(|file| read_daily_usage_file(file, tz, mode, pricing))
-            .collect();
-    }
-
-    let chunks = chunk_file_indexes_by_size(files, worker_count);
-    thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in chunks {
-            let tz = tz.cloned();
-            handles.push(scope.spawn(move || {
-                chunk
-                    .into_iter()
-                    .map(|index| {
-                        (
-                            index,
-                            read_daily_usage_file(&files[index], tz.as_ref(), mode, pricing),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }));
-        }
-        let mut loaded_files = Vec::with_capacity(files.len());
-        loaded_files.resize_with(files.len(), || None);
-        for (index, file) in handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("daily usage worker panicked"))
-        {
-            loaded_files[index] = Some(file);
-        }
-        loaded_files
-            .into_iter()
-            .map(|file| file.expect("daily usage worker returned every file"))
-            .collect()
-    })
-}
-
-fn read_daily_usage_file(
+pub(super) fn read_daily_usage_file(
     path: &Path,
     tz: Option<&JiffTimeZone>,
     mode: CostMode,
     pricing: Option<&PricingMap>,
-) -> DailyLoadedFile {
+) -> Option<DailyLoadedFile> {
     let project: Arc<str> = Arc::from(extract_project(path));
-    let (_, raw_entries) = cache::cached_scan(
-        path,
-        "daily",
-        scan_daily_bytes,
-        write_daily_raw_entry,
-        read_daily_raw_entry,
-    );
+    let (_, raw_entries) = super::read_records(path)?;
     let mut loaded_file = DailyLoadedFile {
         entries: Vec::with_capacity(raw_entries.len()),
     };
@@ -578,7 +543,7 @@ fn read_daily_usage_file(
     let mut date_interner = DateInterner::new();
     for raw_entry in raw_entries {
         finish_daily_raw_entry_owned(
-            raw_entry,
+            raw_entry.into_daily(),
             &project,
             tz,
             mode,
@@ -587,7 +552,7 @@ fn read_daily_usage_file(
             &mut loaded_file.entries,
         );
     }
-    loaded_file
+    Some(loaded_file)
 }
 
 /// Hands out one shared `Arc<str>` per distinct local date. A tiny ring is
@@ -638,42 +603,24 @@ pub(super) struct DailyRawEntry {
     pub(super) advisors: Vec<(String, TokenUsageRaw)>,
 }
 
+#[cfg(test)]
 fn scan_daily_bytes(bytes: &[u8]) -> cache::ScanResult<DailyRawEntry> {
-    let usage_marker = memmem::Finder::new(br#""usage""#);
-    let mut result = cache::ScanResult::new();
-    // One SIMD pass for the usage marker instead of walking all ~2M lines and
-    // probing each: hits map back to their containing line with localized
-    // memchr searches. Complete lines (up to the last newline) feed `entries`,
-    // the trailing fragment feeds `tail_entries`, exactly as a line walk would.
-    let tail_start = memchr::memrchr(b'\n', bytes).map_or(0, |index| index + 1);
-    let mut scanned_lines_up_to = 0_usize;
-    let mut tail_scanned = false;
-    for hit in usage_marker.find_iter(bytes) {
-        if hit < tail_start {
-            if hit < scanned_lines_up_to {
-                continue;
-            }
-            let line_start = memchr::memrchr(b'\n', &bytes[..hit]).map_or(0, |index| index + 1);
-            let line_end = memchr(b'\n', &bytes[hit..]).map_or(bytes.len(), |index| hit + index);
-            scan_daily_line(
-                &bytes[line_start..line_end],
-                &usage_marker,
-                &mut result.min_timestamp_ms,
-                &mut result.entries,
-            );
-            scanned_lines_up_to = line_end + 1;
-        } else if !tail_scanned {
-            tail_scanned = true;
-            scan_daily_line(
-                &bytes[tail_start..],
-                &usage_marker,
-                &mut result.tail_min_timestamp_ms,
-                &mut result.tail_entries,
-            );
-        }
+    let scan = super::scan_usage_bytes(bytes);
+    cache::ScanResult {
+        consumed: scan.consumed,
+        min_timestamp_ms: scan.min_timestamp_ms,
+        entries: scan
+            .entries
+            .into_iter()
+            .map(super::Parsed::into_daily)
+            .collect(),
+        tail_min_timestamp_ms: scan.tail_min_timestamp_ms,
+        tail_entries: scan
+            .tail_entries
+            .into_iter()
+            .map(super::Parsed::into_daily)
+            .collect(),
     }
-    result.consumed = tail_start as u64;
-    result
 }
 
 pub(super) fn scan_daily_line(
@@ -731,13 +678,13 @@ pub(super) fn finish_daily_raw_entry_owned(
     let usage = raw.usage;
     let date = interner.intern(raw.timestamp_ms, tz);
     let timestamp = crate::TimestampMs::from_millis(raw.timestamp_ms);
-    let (cost, missing_pricing_model) = cost_and_missing_model_for_usage_at(
+    let (cost, missing_pricing_model) = super::claude_usage_cost(
         raw.model.as_deref(),
         usage,
         raw.cost_usd,
         mode,
         pricing,
-        Some(timestamp),
+        timestamp,
     );
     let model = raw.model.and_then(|model| {
         if model == "<synthetic>" {
@@ -802,7 +749,7 @@ pub(super) fn finish_daily_raw_entry_owned(
     }
 }
 
-fn write_daily_raw_entry(writer: &mut cache::Writer, entry: &DailyRawEntry) {
+pub(super) fn write_daily_raw_entry(writer: &mut cache::Writer, entry: &DailyRawEntry) {
     writer.push_i64(entry.timestamp_ms);
     cache::write_token_usage(writer, entry.usage);
     writer.push_opt_f64(entry.cost_usd);
@@ -817,7 +764,7 @@ fn write_daily_raw_entry(writer: &mut cache::Writer, entry: &DailyRawEntry) {
     }
 }
 
-fn read_daily_raw_entry(reader: &mut cache::Reader<'_>) -> Option<DailyRawEntry> {
+pub(super) fn read_daily_raw_entry(reader: &mut cache::Reader<'_>) -> Option<DailyRawEntry> {
     let timestamp_ms = reader.read_i64()?;
     let usage = cache::read_token_usage(reader)?;
     let cost_usd = reader.read_opt_f64()?;
@@ -1125,6 +1072,48 @@ mod tests {
         assert_ne!(before_key, key());
         fs::remove_file(&path).unwrap();
         assert!(key().is_none());
+    }
+
+    #[test]
+    fn report_key_separates_account_paths_modes_projects_and_price_overrides() {
+        let fixture = turbotokens_test_support::fs_fixture!({ "a.jsonl": "same" });
+        let a = fixture.path("a.jsonl");
+        let b = fixture.path("b.jsonl");
+        std::fs::hard_link(&a, &b).unwrap();
+        let mut shared = crate::cli::SharedArgs {
+            offline: true,
+            ..Default::default()
+        };
+        let key = |shared: &crate::cli::SharedArgs, path: &std::path::PathBuf, project| {
+            super::daily_report_key(
+                shared,
+                std::slice::from_ref(path),
+                project,
+                true,
+                &jiff::tz::TimeZone::UTC,
+            )
+            .unwrap()
+        };
+        let original = key(&shared, &a, None);
+        assert_ne!(original, key(&shared, &b, None));
+        assert_ne!(original, key(&shared, &a, Some("")));
+        assert_ne!(original, key(&shared, &a, Some("demo")));
+        shared.mode = crate::cli::CostMode::Display;
+        assert_ne!(original, key(&shared, &a, None));
+        shared.mode = crate::cli::CostMode::Auto;
+        let price = crate::cli::PricingOverride {
+            input_cost_per_token: Some(0.01),
+            ..Default::default()
+        };
+        shared.pricing_overrides.insert("example".into(), price);
+        let priced = key(&shared, &a, None);
+        assert_ne!(original, priced);
+        shared
+            .pricing_overrides
+            .get_mut("example")
+            .unwrap()
+            .input_cost_per_token = Some(0.02);
+        assert_ne!(priced, key(&shared, &a, None));
     }
 
     #[test]

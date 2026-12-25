@@ -24,14 +24,21 @@ fn run_with_stderr(f: &Fixture, args: &[&str]) -> (String, String) {
             cmd.env(name, value);
         }
     }
+    for (key, path) in [
+        ("OPENROUTER_USAGE_DIR", "receipts"),
+        ("T3CODE_STATE_DB", "statev2.sqlite"),
+        ("GROK_BOT_USAGE_CSV", "usage.csv"),
+    ] {
+        let source = f.path(path);
+        if source.exists() {
+            cmd.env(key, source);
+        }
+    }
     let result = cmd
         .current_dir(f.root())
         .env("HOME", f.root())
         .env("USERPROFILE", f.root())
         .env("CLAUDE_CONFIG_DIR", f.root())
-        .env("OPENROUTER_USAGE_DIR", f.path("receipts"))
-        .env("T3CODE_STATE_DB", f.path("statev2.sqlite"))
-        .env("GROK_BOT_USAGE_CSV", f.path("usage.csv"))
         .env("NO_COLOR", "1")
         .env("TZ", "UTC")
         .env("COLUMNS", "120")
@@ -257,4 +264,77 @@ fn weekend_charges_stay_together_until_the_next_monday() {
     assert_eq!(rows[0]["messageCount"], 2);
     assert_eq!(rows[1]["week"], "2026-12-14");
     assert_eq!(rows[1]["messageCount"], 1);
+}
+
+#[test]
+fn claude_session_windows_filter_individual_turns_including_the_end_day() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let turn = |id: &str, time: &str, input: u64| {
+        json!({"timestamp":time,"sessionId":"alpha","requestId":id,"costUSD":0.02,
+            "message":{"id":id,"model":"sample-model","usage":{"input_tokens":input,"output_tokens":200}}})
+    };
+    let before = turn("a", "2026-12-19T23:59:59Z", 1800);
+    let after = turn("b", "2026-12-20T00:00:01Z", 2800);
+    let _ = f.write_file("projects/demo/alpha.jsonl", format!("{before}\n{after}\n"));
+    for (flag, date, expected) in [("--until", "20261219", 2000), ("--since", "20261220", 3000)] {
+        for command in [
+            vec!["claude", "session"],
+            vec!["session"],
+            vec!["session", "--id", "alpha"],
+        ] {
+            let mut args = command.clone();
+            args.extend([flag, date, "--json"]);
+            let report: Value = serde_json::from_str(&run(&f, &args)).unwrap();
+            if command.contains(&"--id") {
+                assert_eq!(report["totalTokens"], expected);
+                assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+            } else {
+                assert_eq!(report["totals"]["totalTokens"], expected, "{args:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn grok_reasoning_appears_in_the_model_agent_day_and_footer() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let _ = f.write_file(".grok/sessions/work/g1/events.jsonl", r#"{"ts":"2026-12-25T08:00:00Z","session_id":"g1","type":"turn_started","model_id":"grok-4.5"}"#);
+    let _ = f.write_file(".grok/logs/unified.jsonl", r#"{"ts":"2026-12-25T08:00:00Z","sid":"g1","msg":"shell.turn.inference_done","ctx":{"prompt_tokens":1000,"cached_prompt_tokens":400,"completion_tokens":200,"reasoning_tokens":800,"loop_index":1}}"#);
+    let report: Value = serde_json::from_str(&run(&f, &["daily", "--json"])).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 2000);
+    let table = run(&f, &["daily", "--breakdown"]);
+    assert_eq!(table.matches("2,000").count(), 4, "{table}");
+}
+
+#[test]
+fn pi_extra_tokens_without_a_model_reach_the_agent_day_and_footer() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let reply = json!({"type":"message","timestamp":"2026-12-25T08:00:00Z",
+        "message":{"role":"assistant","usage":{"input":300,"output":100,
+            "cacheRead":50,"totalTokens":600}}});
+    let _ = f.write_file(".pi/agent/sessions/project/one.jsonl", format!("{reply}\n"));
+    let report: Value = serde_json::from_str(&run(&f, &["daily", "--json"])).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 600);
+    let table = run(&f, &["daily", "--breakdown"]);
+    assert_eq!(table.matches("600").count(), 3, "{table}");
+}
+
+#[test]
+fn session_id_misses_explain_the_claude_scope_and_preserve_json_null() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let (out, message) = run_with_stderr(&f, &["session", "--id", "rollout-beta"]);
+    assert!(out.is_empty());
+    assert!(message.contains("Claude Code"));
+    assert!(message.contains("turbotokens codex session"));
+    assert_eq!(
+        run(&f, &["session", "--id", "rollout-beta", "--json"]),
+        "null\n"
+    );
 }

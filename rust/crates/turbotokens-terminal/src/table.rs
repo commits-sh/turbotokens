@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use crate::{
     style::{Color, TerminalStyle, color},
@@ -58,14 +58,16 @@ impl SimpleTable {
     pub fn print(&self) -> io::Result<()> {
         let stdout = io::stdout();
         let mut stdout = stdout.lock();
-        for line in self.render_lines() {
+        for line in self.render_lines(stdout.is_terminal()) {
             writeln!(stdout, "{line}")?;
         }
         Ok(())
     }
 
-    fn render_lines(&self) -> Vec<String> {
+    fn render_lines(&self, terminal: bool) -> Vec<String> {
         let widths = self.column_widths();
+        // Preserve the existing physical lines for piped table consumers.
+        let preserve_pipe_dates = !terminal && widths.first() == Some(&11);
         let mut lines = Vec::new();
         lines.push(border('┌', '┬', '┐', &widths));
         for header_row in expand_multiline_row(&self.headers, self.headers.len(), &widths) {
@@ -79,7 +81,11 @@ impl SimpleTable {
         for (row_index, row) in self.rows.iter().enumerate() {
             match row {
                 Some(row) => {
-                    let row = self.compact_date_row(row, &widths);
+                    let row = if preserve_pipe_dates {
+                        row.clone()
+                    } else {
+                        self.compact_date_row(row, &widths)
+                    };
                     for physical_row in expand_multiline_row(&row, self.headers.len(), &widths) {
                         lines.push(table_line(&physical_row, &self.aligns, &widths));
                     }
@@ -144,7 +150,7 @@ impl SimpleTable {
     }
 
     fn compact_date_row(&self, row: &[String], widths: &[usize]) -> Vec<String> {
-        if !self.compact_dates || widths.first().copied().unwrap_or_default() > 10 {
+        if !self.compact_dates || widths.first().copied().unwrap_or_default() >= 12 {
             return row.to_vec();
         }
         let mut row = row.to_vec();
@@ -359,6 +365,20 @@ mod tests {
     }
 
     #[test]
+    fn dates_fit_after_both_padding_cells_are_reserved() {
+        let table = SimpleTable::new(vec!["Date"], vec![Align::Left], TerminalStyle::default())
+            .with_date_compaction(true);
+        for day in 19..=25 {
+            let row = vec![format!("2026-12-{day}")];
+            assert_eq!(
+                table.compact_date_row(&row, &[11]),
+                [format!("2026\n12-{day}")]
+            );
+            assert_eq!(table.compact_date_row(&row, &[12]), row);
+        }
+    }
+
+    #[test]
     fn width_fitting_keeps_table_within_terminal_when_possible() {
         let widths = fit_widths_to_terminal(
             vec![20, 40, 14, 14],
@@ -410,7 +430,7 @@ mod tests {
             "$0.42".to_string(),
         ]);
 
-        insta::assert_snapshot!(table.render_lines().join("\n"));
+        insta::assert_snapshot!(table.render_lines(true).join("\n"));
     }
 
     #[test]
@@ -439,7 +459,7 @@ mod tests {
             "$12345.67".to_string(),
         ]);
 
-        insta::assert_snapshot!(table.render_lines().join("\n"));
+        insta::assert_snapshot!(table.render_lines(true).join("\n"));
     }
 
     #[test]

@@ -517,6 +517,22 @@ fn totals_is_opt_in_and_always_machine_readable() {
 }
 
 #[test]
+fn raw_streams_reject_date_filters_before_emitting_history() {
+    for command in ["live", "stream"] {
+        let help = help_text_for_args(&["turbotokens".into(), command.into()]);
+        for flag in ["--since", "--until"] {
+            assert!(
+                parse_error(&["turbotokens", command, flag, "20261219"]).contains("daily --json")
+            );
+            assert!(
+                parse_error(&["turbotokens", flag, "20261219", command]).contains("daily --json")
+            );
+            assert!(!help.contains(flag));
+        }
+    }
+}
+
+#[test]
 fn stream_is_live_with_json_forced() {
     let cli = parse(&["turbotokens", "stream"]);
     let Some(Command::Live(args)) = cli.command else {
@@ -1101,6 +1117,7 @@ fn contextual_root_session_help_lists_id_option() {
     let help = help_text_for_args(&["turbotokens".to_string(), "session".to_string()]);
 
     assert!(help.contains("--id"));
+    assert!(help.contains("Claude Code session ID only"));
 }
 
 #[test]

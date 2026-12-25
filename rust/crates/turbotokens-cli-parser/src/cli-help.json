@@ -601,10 +601,10 @@
 	"session_options": [
 		{
 			"flags": "-i, --id <id>",
-			"description": "Filter to specific session ID"
+			"description": "Show details for a Claude Code session ID only"
 		}
 	],
-	"shared_claude_options": [
+	"claude_date_options": [
 		{
 			"flags": "-s, --since <since>",
 			"description": "Filter from date (YYYYMMDD format)"
@@ -612,7 +612,9 @@
 		{
 			"flags": "-u, --until <until>",
 			"description": "Filter until date (YYYYMMDD format)"
-		},
+		}
+	],
+	"shared_claude_options": [
 		{
 			"flags": "-j, --json",
 			"description": "Output in JSON format",

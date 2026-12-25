@@ -451,3 +451,49 @@ fn hidden_claude_usage_retains_pricing_flags_without_changing_json() {
         assert!(String::from_utf8_lossy(&strict.stderr).contains("<synthetic>"));
     }
 }
+
+#[test]
+fn strict_claude_pricing_requires_a_model_unless_the_charge_is_known() {
+    let fixture = fs_fixture!({"projects/demo/alpha.jsonl": "", "config.json": "{}"});
+    let mut event = json!({"timestamp":"2026-12-25T08:00:00Z","sessionId":"alpha",
+        "requestId":"r","version":"2.1.0","message":{"id":"a","usage":{"input_tokens":1800,"output_tokens":200}}});
+    let run = |args: &[&str], mode: &str| {
+        Command::new(env!("CARGO_BIN_EXE_turbotokens"))
+            .current_dir(fixture.root())
+            .env_clear()
+            .env("HOME", fixture.root())
+            .env("USERPROFILE", fixture.root())
+            .env("CLAUDE_CONFIG_DIR", fixture.root())
+            .env("TURBOTOKENS_REQUIRE_PRICING", "1")
+            .args(args)
+            .args([
+                "--offline",
+                "--json",
+                "--config",
+                "config.json",
+                "--mode",
+                mode,
+            ])
+            .output()
+            .unwrap()
+    };
+    let path = fixture.path("projects/demo/alpha.jsonl");
+    std::fs::write(&path, format!("{event}\n")).unwrap();
+    for args in [
+        &["daily"][..],
+        &["claude", "session"],
+        &["session", "--id", "alpha"],
+    ] {
+        let denied = run(args, "auto");
+        assert_eq!(denied.status.code(), Some(1), "{args:?}");
+        assert!(denied.stdout.is_empty());
+        let warning = String::from_utf8_lossy(&denied.stderr);
+        assert!(warning.contains("TURBOTOKENS_REQUIRE_PRICING"));
+        assert!(warning.contains("Missing model name"), "{warning}");
+        assert!(!warning.contains("Run without --offline"), "{warning}");
+    }
+    event["costUSD"] = json!(0);
+    std::fs::write(path, format!("{event}\n")).unwrap();
+    assert!(run(&["daily"], "auto").status.success());
+    assert!(!run(&["daily"], "calculate").status.success());
+}

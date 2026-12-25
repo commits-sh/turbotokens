@@ -463,6 +463,18 @@ pub(super) fn all_table_row(
 }
 
 fn table_total_tokens(row: &AllRow) -> u64 {
+    if let Some(agents) = &row.agent_breakdowns {
+        return agents
+            .iter()
+            .map(table_total_tokens)
+            .fold(0, u64::saturating_add);
+    }
+    // A Pi reply without a model contributes to its summary but has no
+    // model breakdown. Use the summary, including any extra tokens.
+    if row.agent != "codex" {
+        return row.total_tokens;
+    }
+    // Keep the Codex table's cache-inclusive sum. Reasoning is in output.
     row.input_tokens
         .saturating_add(row.output_tokens)
         .saturating_add(row.cache_creation_tokens)
@@ -476,8 +488,12 @@ fn push_model_breakdown_rows(
     shared: &SharedArgs,
 ) {
     for b in breakdowns {
-        let total =
-            b.input_tokens + b.output_tokens + b.cache_creation_tokens + b.cache_read_tokens;
+        let total = b
+            .input_tokens
+            .saturating_add(b.output_tokens)
+            .saturating_add(b.cache_creation_tokens)
+            .saturating_add(b.cache_read_tokens)
+            .saturating_add(b.extra_total_tokens);
         let model = color(
             shared,
             format!("- {}", short_model_name(&b.model_name)),

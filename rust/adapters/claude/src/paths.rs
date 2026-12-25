@@ -5,35 +5,59 @@ use std::{
 
 use memchr::memmem;
 
-use crate::{Result, cli_error, fast::FxHashSet, home, path_utils::expand_home_path};
+use crate::{Result, cli_error, home, path_utils::expand_home_path};
 use crate::{TimestampMs, parse_ts_timestamp};
 use turbotokens_adapter_common::collect_usage_files;
 
 pub fn claude_paths() -> Result<Vec<PathBuf>> {
-    resolve_claude_paths(false)
+    resolve_claude_paths(false, None)
 }
 
 /// Keep default roots on the watch list even before the first session exists.
 /// A configured directory still gets the usual typo and existence checks.
 pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
-    resolve_claude_paths(true)
+    resolve_claude_paths(true, None)
 }
 
-fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    let mut seen = FxHashSet::default();
+pub(super) fn resolve_claude_paths(watch: bool, project: Option<&str>) -> Result<Vec<PathBuf>> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut seen = Vec::new();
+    let mut valid = false;
+    // An ancestor named "projects" changes the project and session names
+    // extracted from a path. Of several spellings of one account keep the
+    // first that reads correctly, or the first of all when none does.
+    let mut add = |path: PathBuf, watch_missing: bool| {
+        let projects = path.join("projects");
+        if !watch_missing && !projects.is_dir() {
+            return;
+        }
+        valid = true;
+        if project.is_some_and(|name| extract_project(&projects.join(name)) != name) {
+            return;
+        }
+        let exact = !path.components().any(|part| part.as_os_str() == "projects");
+        let account = projects.canonicalize().unwrap_or(projects);
+        match seen.iter().position(|(known, _)| *known == account) {
+            None => {
+                seen.push((account, exact));
+                paths.push(path);
+            }
+            Some(at) if exact && !seen[at].1 => {
+                seen[at].1 = true;
+                paths[at] = path;
+            }
+            Some(_) => {}
+        }
+    };
     if let Ok(env_paths) = env::var("CLAUDE_CONFIG_DIR") {
         for raw in env_paths
             .split(',')
             .map(str::trim)
             .filter(|path| !path.is_empty())
         {
-            let path = normalize_claude_config_path(raw);
-            if path.join("projects").is_dir() && seen.insert(path.clone()) {
-                paths.push(path);
-            }
+            add(normalize_claude_config_path(raw), false);
         }
-        if !paths.is_empty() {
+        if valid {
             return Ok(paths);
         }
         return Err(cli_error(format!(
@@ -46,9 +70,7 @@ fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join(".config"));
     for path in [xdg.join("claude"), home.join(".claude")] {
-        if (watch || path.join("projects").is_dir()) && seen.insert(path.clone()) {
-            paths.push(path);
-        }
+        add(path, watch);
     }
     Ok(paths)
 }

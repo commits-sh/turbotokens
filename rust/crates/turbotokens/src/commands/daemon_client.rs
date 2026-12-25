@@ -229,6 +229,8 @@ pub(crate) struct StartedWith {
     pub(crate) resolved_timezone: Option<String>,
     pub(crate) mode: String,
     pub(crate) offline: bool,
+    #[serde(rename = "pricingFingerprint", default)]
+    pricing_fingerprint: Option<u64>,
     #[serde(rename = "pricingOverrides", default)]
     pub(crate) pricing_overrides: BTreeMap<String, Value>,
     #[serde(rename = "sourcePaths", default)]
@@ -245,6 +247,7 @@ impl StartedWith {
             ),
             mode: cost_mode_name(shared.mode).to_string(),
             offline: shared.offline,
+            pricing_fingerprint: Some(crate::pricing::report_pricing_fingerprint()),
             pricing_overrides: pricing_overrides_json(shared),
             source_paths: normalized_source_paths(source_paths),
         }
@@ -257,6 +260,7 @@ impl StartedWith {
                 == turbotokens_core::date_utils::timezone_identity(shared.timezone.as_deref())
             && self.offline == shared.offline
             && self.mode == cost_mode_name(shared.mode)
+            && self.pricing_fingerprint == Some(crate::pricing::report_pricing_fingerprint())
             && self.pricing_overrides == pricing_overrides_json(shared)
             && self.source_paths.is_some()
             && self.source_paths == normalized_source_paths(source_paths)
@@ -352,6 +356,16 @@ mod tests {
     fn matches_identical_start_args() {
         let shared = shared_with(CostMode::Auto, true, Some("UTC"));
         assert!(StartedWith::from_shared(&shared, &[]).compatible_with(&shared, &[]));
+    }
+
+    #[test]
+    fn stale_or_unknown_alias_and_pricing_identity_requires_a_direct_report() {
+        let shared = shared_with(CostMode::Auto, true, Some("UTC"));
+        let mut daemon = StartedWith::from_shared(&shared, &[]);
+        daemon.pricing_fingerprint = daemon.pricing_fingerprint.map(|key| !key);
+        assert!(!daemon.compatible_with(&shared, &[]));
+        daemon.pricing_fingerprint = None;
+        assert!(!daemon.compatible_with(&shared, &[]));
     }
 
     #[test]

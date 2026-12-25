@@ -1,4 +1,4 @@
-use turbotokens_adapter_common::{chunk_file_indexes_by_size, read_files_parallel};
+use turbotokens_adapter_common::visit_files_ordered;
 use turbotokens_core::*;
 
 mod cache;
@@ -8,7 +8,7 @@ mod paths;
 mod resident;
 mod watch;
 #[cfg(windows)]
-mod windows_change_time;
+use turbotokens_core::cache_dir::windows_change_time;
 
 use std::{
     hash::{Hash, Hasher},
@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, LoadedFile, PricingMap, Result, Speed, TimestampMs, TokenUsageRaw, UsageEntry,
-    UsageSummary, calculate_cost_at, calculate_cost_for_usage_at,
+    UsageSummary, calculate_cost_for_usage_at,
     cli::{CostMode, SharedArgs},
     debug_log,
     fast::{FxHashMap, SmallIndexVec, suffix_string},
@@ -67,7 +67,7 @@ fn load_entries_inner(
     shared: &SharedArgs,
     project_filter: Option<&str>,
 ) -> Result<Vec<LoadedEntry>> {
-    let paths = claude_paths()?;
+    let paths = paths::resolve_claude_paths(false, project_filter)?;
     debug_log(
         shared,
         format!(
@@ -81,7 +81,7 @@ fn load_entries_inner(
     );
     let files = usage_files(&paths, project_filter);
     debug_log(shared, format!("Found {} JSONL usage files", files.len()));
-    load_entries_from_files(shared, project_filter, &files)
+    load_entries_from_files(shared, project_filter, &files).map(|(entries, _)| entries)
 }
 
 /// Load a metadata-selected subset with the caller's already loaded prices.
@@ -98,15 +98,19 @@ pub fn selected_entries(
         (shared.mode != CostMode::Display).then_some(pricing),
         true,
     )
+    .map(|(entries, _)| entries)
 }
 
 fn load_entries_from_files(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     files: &[PathBuf],
-) -> Result<Vec<LoadedEntry>> {
+) -> Result<(Vec<LoadedEntry>, bool)> {
+    if project_filter.is_none() {
+        cache::prune(files);
+    }
     if files.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), true));
     }
 
     let pricing = if shared.mode == CostMode::Display {
@@ -127,49 +131,54 @@ fn parse_selected(
     project_filter: Option<&str>,
     pricing: Option<&PricingMap>,
     linked: bool,
-) -> Result<Vec<LoadedEntry>> {
+) -> Result<(Vec<LoadedEntry>, bool)> {
     let tz = parse_tz(shared.timezone.as_deref());
     let mode = shared.mode;
-    let loaded_files = read_files_parallel(files, shared.single_thread, |file| {
-        let mut result = read_usage_file(file, tz.as_ref(), mode, pricing);
-        if linked && let Some(id) = native_session_id(file) {
-            let session = Arc::<str>::from(id);
-            for entry in &mut result.entries {
-                entry.session_id = session.clone();
+    let mut complete = true;
+    let mut loaded_entry_count = 0;
+    let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> = FxHashMap::default();
+    let mut deduped = Vec::new();
+    visit_files_ordered(
+        files,
+        shared.single_thread,
+        |file| {
+            let mut result = read_usage_file(file, tz.as_ref(), mode, pricing)?;
+            if linked && let Some(id) = native_session_id(file) {
+                let session = Arc::<str>::from(id);
+                for entry in &mut result.entries {
+                    entry.session_id = session.clone();
+                }
             }
-        }
-        result
-    });
-    let loaded_entry_count = loaded_files
-        .iter()
-        .map(|file| file.entries.len())
-        .sum::<usize>();
+            Some(result)
+        },
+        |loaded_file| {
+            let Some(loaded_file) = loaded_file else {
+                complete = false;
+                return;
+            };
+            loaded_entry_count += loaded_file.entries.len();
+            for entry in loaded_file.entries {
+                if let Some(filter) = project_filter
+                    && entry.project.as_ref() != filter
+                {
+                    continue;
+                }
+                push_deduped_entry(entry, &mut deduped_indexes, &mut deduped);
+            }
+        },
+    );
     debug_log(
         shared,
         format!(
             "Loaded {loaded_entry_count} usage entries from {} JSONL files",
-            loaded_files.len()
+            files.len()
         ),
     );
-
-    let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> = FxHashMap::default();
-    let mut deduped: Vec<LoadedEntry> =
-        Vec::with_capacity(loaded_files.iter().map(|file| file.entries.len()).sum());
-    for loaded_file in loaded_files {
-        for entry in loaded_file.entries {
-            if let Some(filter) = project_filter
-                && entry.project.as_ref() != filter
-            {
-                continue;
-            }
-            push_deduped_entry(entry, &mut deduped_indexes, &mut deduped);
-        }
-    }
     debug_log(
         shared,
         format!("Kept {} usage entries after deduplication", deduped.len()),
     );
-    Ok(deduped)
+    Ok((deduped, complete))
 }
 
 fn usage_token_total(data: &UsageEntry) -> u64 {
@@ -294,25 +303,22 @@ fn read_usage_file(
     tz: Option<&JiffTimeZone>,
     mode: CostMode,
     pricing: Option<&PricingMap>,
-) -> LoadedFile {
+) -> Option<LoadedFile> {
     let (session_id, project_path) = extract_session_parts(path);
     let idents = UsageFileIdents {
         project: Arc::from(extract_project(path)),
         session_id: Arc::from(session_id),
         project_path: Arc::from(project_path),
     };
-    let (min_timestamp_ms, raw_entries) = cache::cached_scan(
-        path,
-        "full",
-        scan_usage_bytes,
-        write_raw_usage_entry,
-        read_raw_usage_entry,
-    );
+    let (min_timestamp_ms, raw_entries) = read_records(path)?;
     let mut loaded_file = LoadedFile {
         timestamp: min_timestamp_ms.map(TimestampMs::from_millis),
         entries: Vec::new(),
     };
-    for raw_entry in &raw_entries {
+    for row in raw_entries {
+        let Parsed::Full(raw_entry) = row else {
+            continue;
+        };
         finish_raw_usage_entry(
             raw_entry,
             &idents,
@@ -322,7 +328,57 @@ fn read_usage_file(
             &mut loaded_file.entries,
         );
     }
-    loaded_file
+    Some(loaded_file)
+}
+
+// The daily parser also accepts agent-progress wrappers and ignores
+// isApiErrorMessage. Preserve those rows in order, but never expose them to
+// sessions/periods. A successful full parse has identical daily fields.
+enum Parsed {
+    Full(RawUsageEntry),
+    DailyOnly(daily::DailyRawEntry),
+}
+
+impl Parsed {
+    fn into_daily(self) -> daily::DailyRawEntry {
+        let raw = match self {
+            Self::DailyOnly(entry) => return entry,
+            Self::Full(raw) => raw,
+        };
+        daily::DailyRawEntry {
+            timestamp_ms: raw.timestamp_ms,
+            usage: raw.usage,
+            cost_usd: raw.cost_usd,
+            model: raw.model,
+            message_id: raw.message_id,
+            request_id: raw.request_id,
+            is_sidechain: raw.is_sidechain,
+            advisors: raw.advisors,
+        }
+    }
+}
+
+fn read_records(path: &Path) -> Option<(Option<i64>, Vec<Parsed>)> {
+    cache::cached_scan(
+        path,
+        "combined",
+        scan_usage_bytes,
+        |writer, row| match row {
+            Parsed::Full(entry) => {
+                writer.push_u8(0);
+                write_raw_usage_entry(writer, entry);
+            }
+            Parsed::DailyOnly(entry) => {
+                writer.push_u8(1);
+                daily::write_daily_raw_entry(writer, entry);
+            }
+        },
+        |reader| match reader.read_u8()? {
+            0 => read_raw_usage_entry(reader).map(Parsed::Full),
+            1 => daily::read_daily_raw_entry(reader).map(Parsed::DailyOnly),
+            _ => None,
+        },
+    )
 }
 
 /// Per-source-file identifiers shared by every entry parsed from that file.
@@ -351,28 +407,41 @@ struct RawUsageEntry {
     advisors: Vec<(String, TokenUsageRaw)>,
 }
 
-fn scan_usage_bytes(bytes: &[u8]) -> cache::ScanResult<RawUsageEntry> {
+fn scan_usage_bytes(bytes: &[u8]) -> cache::ScanResult<Parsed> {
     let usage_marker = memmem::Finder::new(br#""usage""#);
     let mut result = cache::ScanResult::new();
-    let mut offset = 0;
-    while let Some(newline) = memchr(b'\n', &bytes[offset..]) {
-        scan_usage_line(
-            &bytes[offset..offset + newline],
-            &usage_marker,
-            &mut result.min_timestamp_ms,
-            &mut result.entries,
-        );
-        offset += newline + 1;
+    // One SIMD pass for the usage marker instead of walking all ~2M lines and
+    // probing each: hits map back to their containing line with localized
+    // memchr searches. Complete lines (up to the last newline) feed `entries`,
+    // the trailing fragment feeds `tail_entries`, exactly as a line walk would.
+    let tail_start = memchr::memrchr(b'\n', bytes).map_or(0, |index| index + 1);
+    let mut scanned_lines_up_to = 0_usize;
+    let mut tail_scanned = false;
+    for hit in usage_marker.find_iter(bytes) {
+        if hit < tail_start {
+            if hit < scanned_lines_up_to {
+                continue;
+            }
+            let line_start = memchr::memrchr(b'\n', &bytes[..hit]).map_or(0, |index| index + 1);
+            let line_end = memchr(b'\n', &bytes[hit..]).map_or(bytes.len(), |index| hit + index);
+            scan_usage_line(
+                &bytes[line_start..line_end],
+                &usage_marker,
+                &mut result.min_timestamp_ms,
+                &mut result.entries,
+            );
+            scanned_lines_up_to = line_end + 1;
+        } else if !tail_scanned {
+            tail_scanned = true;
+            scan_usage_line(
+                &bytes[tail_start..],
+                &usage_marker,
+                &mut result.tail_min_timestamp_ms,
+                &mut result.tail_entries,
+            );
+        }
     }
-    if offset < bytes.len() {
-        scan_usage_line(
-            &bytes[offset..],
-            &usage_marker,
-            &mut result.tail_min_timestamp_ms,
-            &mut result.tail_entries,
-        );
-    }
-    result.consumed = offset as u64;
+    result.consumed = tail_start as u64;
     result
 }
 
@@ -380,7 +449,7 @@ fn scan_usage_line(
     line: &[u8],
     usage_marker: &memmem::Finder,
     min_timestamp_ms: &mut Option<i64>,
-    out: &mut Vec<RawUsageEntry>,
+    out: &mut Vec<Parsed>,
 ) {
     if !has_usage_object(line, usage_marker) {
         return;
@@ -389,6 +458,9 @@ fn scan_usage_line(
         return;
     }
     let Ok(data) = serde_json::from_slice::<UsageEntry>(line) else {
+        let mut extra = Vec::new();
+        daily::scan_daily_line(line, usage_marker, &mut None, &mut extra);
+        out.extend(extra.into_iter().map(Parsed::DailyOnly));
         return;
     };
     let Some(timestamp) = parse_ts_timestamp(&data.timestamp) else {
@@ -409,7 +481,7 @@ fn scan_usage_line(
         .into_iter()
         .map(|advisor| (advisor.model, advisor.usage))
         .collect();
-    out.push(RawUsageEntry {
+    out.push(Parsed::Full(RawUsageEntry {
         timestamp_ms: timestamp.as_millis(),
         timestamp: data.timestamp,
         session_id: data.session_id,
@@ -423,7 +495,7 @@ fn scan_usage_line(
         is_sidechain: data.is_sidechain,
         usage_limit_reset_time_ms,
         advisors,
-    });
+    }));
 }
 
 /// Keep the compact JSON check cheap while allowing JSON whitespace around
@@ -439,8 +511,30 @@ pub(crate) fn has_usage_object(line: &[u8], usage_marker: &memmem::Finder) -> bo
     })
 }
 
+// Keep missing model names out of the public breakdown, but signal the
+// same unattributed pricing gap to both daily and full-entry accumulators.
+fn claude_usage_cost(
+    model: Option<&str>,
+    usage: TokenUsageRaw,
+    recorded: Option<f64>,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+    timestamp: TimestampMs,
+) -> (f64, Option<String>) {
+    let (cost, missing) =
+        cost_and_missing_model_for_usage_at(model, usage, recorded, mode, pricing, Some(timestamp));
+    if model.is_none()
+        && mode != CostMode::Display
+        && !(mode == CostMode::Auto && recorded.is_some())
+        && total_usage_tokens(usage) > 0
+    {
+        return (cost, Some("<unknown>".to_string()));
+    }
+    (cost, missing)
+}
+
 fn finish_raw_usage_entry(
-    raw: &RawUsageEntry,
+    raw: RawUsageEntry,
     idents: &UsageFileIdents,
     tz: Option<&JiffTimeZone>,
     mode: CostMode,
@@ -453,28 +547,28 @@ fn finish_raw_usage_entry(
         project_path,
     } = idents;
     let data = UsageEntry {
-        session_id: raw.session_id.clone(),
-        timestamp: raw.timestamp.clone(),
-        version: raw.version.clone(),
+        session_id: raw.session_id,
+        timestamp: raw.timestamp,
+        version: raw.version,
         message: UsageMessage {
             usage: raw.usage,
-            model: raw.model.clone(),
-            id: raw.message_id.clone(),
+            model: raw.model,
+            id: raw.message_id,
         },
         cost_usd: raw.cost_usd,
-        request_id: raw.request_id.clone(),
+        request_id: raw.request_id,
         is_api_error_message: raw.is_api_error_message,
         is_sidechain: raw.is_sidechain,
     };
     let timestamp = TimestampMs::from_millis(raw.timestamp_ms);
     let date = format_date_tz(timestamp, tz);
-    let cost = calculate_cost_at(&data, mode, pricing, Some(timestamp));
-    let missing_pricing_model = missing_pricing_model_for_usage(
+    let (cost, missing_pricing_model) = claude_usage_cost(
         data.message.model.as_deref(),
         data.message.usage,
         data.cost_usd,
         mode,
         pricing,
+        timestamp,
     );
     let usage_limit_reset_time = raw.usage_limit_reset_time_ms.map(TimestampMs::from_millis);
     let model = data.message.model.as_ref().and_then(|model| {
@@ -838,7 +932,7 @@ mod tests {
     use crate::{
         LoadedEntry, PricingMap, TimestampMs, TokenUsageRaw, UsageEntry, UsageMessage,
         cache::{Reader, Writer},
-        cli::CostMode,
+        cli::{CostMode, SharedArgs},
     };
     use turbotokens_test_support::fs_fixture;
 
@@ -983,6 +1077,25 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_file_load_vetoes_period_and_daily_cache_publication() {
+        let f = fs_fixture!({"projects/a/data.jsonl": ""});
+        let missing = f.path("projects/a/transient.jsonl");
+        let files = [f.path("projects/a/data.jsonl"), missing.clone()];
+        let args = SharedArgs {
+            mode: CostMode::Display,
+            ..SharedArgs::default()
+        };
+        let (_, complete) = super::parse_selected(&files, &args, None, None, false).unwrap();
+        assert!(!complete);
+        assert!(super::daily::read_daily_usage_file(&missing, None, args.mode, None).is_none());
+        std::fs::write(&missing, r#"{"timestamp":"2026-12-11T12:00:00Z","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#).unwrap();
+        let (entries, complete) = super::parse_selected(&files, &args, None, None, false).unwrap();
+        assert!(complete);
+        assert_eq!(entries.len(), 1);
+        assert!(super::daily::read_daily_usage_file(&missing, None, args.mode, None).is_some());
+    }
+
+    #[test]
     fn rejects_null_schema_fields_like_typescript_loader() {
         assert!(has_unsupported_null_field(
             br#"{"message":{"usage":{"speed":null}}}"#
@@ -1001,7 +1114,16 @@ mod tests {
         assert!(!has_unsupported_null_field(line.as_bytes()));
         let scan = super::scan_usage_bytes(format!("{line}\n").as_bytes());
         assert_eq!(scan.entries.len(), 1);
-        assert_eq!(scan.entries[0].usage.cache_creation_input_tokens, 39259);
+        assert_eq!(
+            scan.entries
+                .into_iter()
+                .next()
+                .unwrap()
+                .into_daily()
+                .usage
+                .cache_creation_input_tokens,
+            39259
+        );
         let top_level = line.replace(r#""model":"claude-opus-5-5""#, r#""model":null"#);
         assert!(has_unsupported_null_field(top_level.as_bytes()));
     }
@@ -1020,7 +1142,12 @@ mod tests {
             let line = compact.replace("\":", separator);
             for ending in ["", "\n", "\r\n"] {
                 let scan = super::scan_usage_bytes(format!("{line}{ending}").as_bytes());
-                let entries: Vec<_> = scan.entries.into_iter().chain(scan.tail_entries).collect();
+                let entries: Vec<_> = scan
+                    .entries
+                    .into_iter()
+                    .chain(scan.tail_entries)
+                    .map(super::Parsed::into_daily)
+                    .collect();
 
                 assert_eq!(
                     entries.len(),
@@ -1072,7 +1199,8 @@ mod tests {
             None,
             CostMode::Auto,
             Some(&pricing),
-        );
+        )
+        .unwrap();
 
         assert_eq!(loaded.entries.len(), 2);
         assert_eq!(loaded.entries[0].cost, 1.23);

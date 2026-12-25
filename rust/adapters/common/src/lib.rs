@@ -110,6 +110,49 @@ fn file_sizes(files: &[PathBuf], worker_count: usize) -> Vec<u64> {
     })
 }
 
+/// Consume in discovery order (duplicate precedence depends on it) with
+/// backpressure. Each worker can hold at most one file awaiting its turn.
+/// Do not let a slow first file queue up an entire history behind it.
+pub fn visit_files_ordered<T: Send>(
+    files: &[PathBuf],
+    single_thread: bool,
+    read: impl Fn(&Path) -> T + Sync,
+    mut visit: impl FnMut(T),
+) {
+    let workers = if single_thread {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+            .min(files.len())
+    };
+    if workers <= 1 {
+        for path in files {
+            visit(read(path));
+        }
+        return;
+    }
+    thread::scope(|scope| {
+        let mut receivers = Vec::with_capacity(workers);
+        let read = &read;
+        for offset in 0..workers {
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            receivers.push(rx);
+            scope.spawn(move || {
+                for path in files.iter().skip(offset).step_by(workers) {
+                    if tx.send(read(path)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        for rx in receivers.iter().cycle().take(files.len()) {
+            visit(rx.recv().expect("file read worker panicked"));
+        }
+    });
+}
+
 /// Reads `files` by applying `read` to each path and returns results in file order.
 pub fn read_files_parallel<T, F>(files: &[PathBuf], single_thread: bool, read: F) -> Vec<T>
 where
@@ -180,6 +223,9 @@ mod tests {
 
         assert_eq!(single, expected);
         assert_eq!(multi, expected);
+        let mut streamed = Vec::new();
+        super::visit_files_ordered(&files, false, read, |v| streamed.push(v));
+        assert_eq!(streamed, expected);
     }
 
     #[test]

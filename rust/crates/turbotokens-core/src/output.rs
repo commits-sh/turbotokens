@@ -449,6 +449,11 @@ fn missing_pricing_warnings_for_models<'a>(
     models
         .into_iter()
         .map(|model| {
+            // Summaries group missing and synthetic model names together.
+            // Session detail uses <unknown> for an absent name.
+            if matches!(model, "<synthetic>" | "<unknown>") {
+                return "WARN  Missing model name or <synthetic> placeholder. Cost excludes unpriced usage. Check the source log for a model name or recorded charge.".to_string();
+            }
             let model = escape_terminal_text(model);
             if offline {
                 format!(

@@ -26,16 +26,19 @@ pub fn last_periods_since(
     let earlier = i64::from(count.max(1) - 1);
     let start = match unit {
         PeriodUnit::Day => parse_date(today)?
-            .checked_sub(Span::new().days(earlier))
+            .checked_sub(Span::new().try_days(earlier).ok()?)
             .ok()?,
         PeriodUnit::Week => parse_date(&week_start(today, start_of_week)?)?
-            .checked_sub(Span::new().weeks(earlier))
+            .checked_sub(Span::new().try_weeks(earlier).ok()?)
             .ok()?,
         PeriodUnit::Month => parse_date(today)?
             .first_of_month()
-            .checked_sub(Span::new().months(earlier))
+            .checked_sub(Span::new().try_months(earlier).ok()?)
             .ok()?,
     };
+    if start.year() < 0 {
+        return None;
+    }
     Some(format!(
         "{:04}{:02}{:02}",
         start.year(),
@@ -99,6 +102,18 @@ mod tests {
             last_periods_since(PeriodUnit::Month, 3, "2026-01-15", WeekDay::Monday).as_deref(),
             Some("20251101")
         );
+    }
+
+    #[test]
+    fn oversized_period_counts_return_an_error_instead_of_panicking() {
+        for unit in [PeriodUnit::Day, PeriodUnit::Week, PeriodUnit::Month] {
+            for count in [20_261_225, u32::MAX] {
+                assert_eq!(
+                    last_periods_since(unit, count, "2026-12-25", WeekDay::Monday),
+                    None
+                );
+            }
+        }
     }
 
     #[test]
