@@ -19,7 +19,8 @@ const name = `@commits-sh/turbotokens-${target}`;
 
 function fixture(t, installBinary = true) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "turbotokens launcher "));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  // Windows can hold a program for a moment after it exits.
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   fs.mkdirSync(path.join(directory, "bin"));
   const launcher = path.join(directory, "bin", "turbotokens.js");
   fs.copyFileSync(path.join(__dirname, "../bin/turbotokens.js"), launcher);
@@ -190,6 +191,8 @@ function downloadFixture(t) {
         const response = new PassThrough();
         response.statusCode = Number(process.env.FAIL || 200);
         response.headers = {location: "http://example.invalid"};
+        // A closed response also reports an interruption, as Node does.
+        response.on("close", () => response.emit("aborted"));
         callback(response);
         response.end(require("fs").readFileSync(require("path").join(__dirname, "release")));
         request.destroy();
@@ -273,12 +276,39 @@ test("rejects symlinks and writable shared cache directories", unix, t => {
   assert.match(invoke().stderr, /unsafe cache entry/);
 });
 
+test("a cache restored from a backup or inside a shared-group home still runs", unix, t => {
+  const { invoke, prepare, root, cache } = downloadFixture(t);
+  prepare();
+  assert.equal(invoke().status, 0);
+  for (const [folder, program] of [[0o755, 0o755], [0o2700, 0o700], [0o2755, 0o744]]) {
+    for (let entry = path.dirname(cache); entry.startsWith(root); entry = path.dirname(entry)) fs.chmodSync(entry, folder);
+    fs.chmodSync(cache, program);
+    const result = invoke({ TURBOTOKENS_NO_DOWNLOAD: "1" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: true });
+  }
+  for (const [entry, mode] of [[cache, 0o775], [cache, 0o777]]) {
+    fs.chmodSync(entry, mode);
+    assert.match(invoke().stderr, /unsafe cache entry .*, remove it and retry/);
+  }
+});
+
+test("a release file over the limit fails once and says so", t => {
+  const { invoke, archive } = downloadFixture(t);
+  fs.writeFileSync(archive, "");
+  fs.truncateSync(archive, 65 * 1024 * 1024);
+  const result = invoke();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /release archive too large/);
+  assert.doesNotMatch(result.stderr, /interrupted/);
+});
+
 test("never runs another program to unpack, and works without one on PATH", unix, t => {
   const { invoke, prepare } = downloadFixture(t);
   prepare();
   const planted = path.join(path.dirname(runtime), "none");
   const shadow = fs.mkdtempSync(path.join(os.tmpdir(), "turbotokens shadow "));
-  t.after(() => fs.rmSync(shadow, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(shadow, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   for (const tool of ["tar", "gzip", "unzip"]) {
     fs.writeFileSync(path.join(shadow, tool), `#!/bin/sh\ntouch "${shadow}/ran"\nexit 1\n`, { mode: 0o755 });
   }
@@ -300,16 +330,22 @@ test("an empty home never puts the cache in the current project", unix, t => {
 
 test("retries a busy server and gives up after three attempts", t => {
   const { invoke } = downloadFixture(t);
-  const started = Date.now();
-  const result = invoke({ FAIL: "503" });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /unavailable \(HTTP 503\)/);
-  assert.ok(Date.now() - started >= 1500);
+  for (const status of ["503", "429"]) {
+    const started = Date.now();
+    const result = invoke({ FAIL: status });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, new RegExp(`unavailable \\(HTTP ${status}\\)`));
+    assert.ok(Date.now() - started >= 1500);
+  }
 });
 
 test("names the proxy setting when a download fails behind a proxy", t => {
   const { invoke } = downloadFixture(t);
-  assert.match(invoke({ FAIL: "network", HTTPS_PROXY: "http://proxy.invalid:8080" }).stderr, /NODE_USE_ENV_PROXY=1/);
+  const proxy = "http://proxy.invalid:8080";
+  assert.match(invoke({ FAIL: "network", HTTPS_PROXY: proxy }).stderr, /Behind a proxy, set NODE_USE_ENV_PROXY=1/);
+  const quiet = { HTTPS_PROXY: "", https_proxy: "", npm_config_https_proxy: "", npm_config_proxy: "" };
+  assert.match(invoke({ ...quiet, FAIL: "network", npm_config_proxy: proxy }).stderr, /Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1/);
+  assert.doesNotMatch(invoke({ ...quiet, FAIL: "network" }).stderr, /proxy/);
 });
 
 test("a closed pipe is reported as a signal, not as success", unix, t => {

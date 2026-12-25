@@ -16,13 +16,13 @@ npm install -g turbotokens
 turbotokens --version
 ```
 
-**Using 1.6.0 or earlier?** Those versions require an install script. With npm 12, use a native download below or, if your policy allows it, run `npx --allow-scripts=turbotokens turbotokens@1.6.0 --last 7`. Once the new version ships, update your local project dependency or run `npm install -g turbotokens@latest` for a global install.
+**Using 1.6.0 or earlier?** Those versions require an install script. With npm 12, use a native download below or, if your policy allows it, run `npx --allow-scripts=turbotokens turbotokens@1.6.0 --last 7`. Then update your local project dependency or run `npm install -g turbotokens@latest` for a global install.
 
 **Still seeing the old launcher?** npx can keep an incomplete installation even after you enable optional dependencies. Run `npx --cache <fresh-directory> turbotokens --version`, replacing the placeholder with a new directory. Check local and global installs first. A fresh npx cache does not replace those.
 
-**First run.** The new launcher prefers the matching platform package if installed. Otherwise it downloads the archive for its own version from GitHub Releases. It checks the archive's SHA-256 before extracting with system tar and verifies the executable against a second pin on every launch. On Windows this requires System32's tar.exe. The private cache is `~/.turbotokens-npm/<version>/<os>-<cpu>/` under your home directory. If a checksum fails, stop and check the source. Remove only the affected cache directory to retry or reinstall a damaged platform package from a trusted registry.
+**First run.** The new launcher prefers the matching platform package if installed. Otherwise it downloads the archive for its own version from GitHub Releases. It checks the archive's SHA-256, unpacks it without any other program and verifies the executable against a second pin on every launch. The private cache is `~/.turbotokens-npm/<version>/<os>-<cpu>/` under your home directory. If a checksum fails, stop and check the source. Remove only the affected cache directory to retry or reinstall a damaged platform package from a trusted registry.
 
-**Offline use.** Run once while connected, then set `TURBOTOKENS_NO_DOWNLOAD=1` to forbid launcher downloads. Run the installed `turbotokens` directly to avoid npx registry checks. The CLI's `--offline` skips price updates. If GitHub is blocked or the home directory isn't writable, use a verified native download.
+**Offline use.** Run once while connected, then set `TURBOTOKENS_NO_DOWNLOAD=1` to forbid launcher downloads. Run the installed `turbotokens` directly to avoid npx registry checks. The CLI's `--offline` skips price updates. If GitHub is blocked or the home directory isn't writable, use a verified native download. Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` with Node 22.21, 24 or later for the first run.
 
 ## macOS
 

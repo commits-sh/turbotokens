@@ -7,7 +7,7 @@ Publish one wrapper under the existing name. The [release switch](README.md#futu
 | Concern | Wrapper alone | With platform packages |
 | --- | --- | --- |
 | Scripts | No installation hooks | No installation hooks |
-| First launch | Requires GitHub, a writable home and system tar | Works offline after a complete install |
+| First launch | Requires GitHub and a writable home | Works offline after a complete install |
 | Verification | Check archive before extraction, executable on every run | Check installed version and executable on every run |
 | Publication | Existing trusted publisher | Six additional trusted publishers and a final check of all registry tarballs |
 

@@ -68,15 +68,17 @@ function download(url, redirects = 5) {
       if (status !== 200) {
         response.resume();
         const error = new Error(`GitHub download blocked or unavailable (HTTP ${status})`);
-        error.retry = status === 408 || status >= 500;
+        error.retry = status === 408 || status === 429 || status >= 500;
         return reject(error);
       }
       let size = 0;
       const chunks = [];
       response.on("data", chunk => {
         size += chunk.length;
-        if (size > limit) response.destroy(new Error("release archive too large"));
-        else chunks.push(chunk);
+        if (size <= limit) return chunks.push(chunk);
+        // Settle first. Closing the response also reports an interruption.
+        reject(new Error("release archive too large"));
+        response.destroy();
       });
       response.on("aborted", () => reject(Object.assign(new Error("download interrupted"), { retry: true })));
       response.on("end", () => resolve(Buffer.concat(chunks)));
@@ -94,8 +96,11 @@ async function fetchArchive(url) {
   for (let attempt = 1; ; attempt++) {
     try { return await download(url); } catch (error) {
       if (attempt === 3 || !error.retry) {
-        // Node only follows proxy settings when asked, from version 24 on.
-        if (process.env.HTTPS_PROXY || process.env.https_proxy) error.message += ". Behind a proxy, set NODE_USE_ENV_PROXY=1 with Node 24 or later";
+        // Node only follows proxy settings when asked, from 22.21 and 24 on.
+        // npm keeps its own proxy settings to itself.
+        const env = process.env;
+        if (env.HTTPS_PROXY || env.https_proxy) error.message += ". Behind a proxy, set NODE_USE_ENV_PROXY=1 with Node 22.21, 24 or later";
+        else if (env.npm_config_https_proxy || env.npm_config_proxy) error.message += ". Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 with Node 22.21, 24 or later";
         throw error;
       }
       await new Promise(resolve => setTimeout(resolve, 500 * attempt));
@@ -104,6 +109,9 @@ async function fetchArchive(url) {
 }
 
 // Check each component below the home directory before descending into it.
+// Nobody else may own or change it. Reading is harmless, so folders restored
+// from a backup (0755) or inside a shared-group home (setgid) are fine. The
+// program itself is checked again on every run.
 // On Windows files inherit the user's profile ACL.
 function privateEntry(file, directory) {
   let stat;
@@ -112,8 +120,8 @@ function privateEntry(file, directory) {
     throw error;
   }
   if (!(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) ||
-      (!windows && (stat.uid !== process.getuid() || (stat.mode & 0o7077)))) {
-    throw new Error(`unsafe cache entry ${file}`);
+      (!windows && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) {
+    throw new Error(`unsafe cache entry ${file}, remove it and retry`);
   }
   return true;
 }
