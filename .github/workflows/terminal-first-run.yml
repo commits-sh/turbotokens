@@ -1,0 +1,33 @@
+name: terminal-first-run
+on:
+  push:
+    branches: [mac-app-first-run]
+    paths: [".github/first-run/terminal.sh", ".github/workflows/terminal-first-run.yml"]
+permissions:
+  contents: read
+jobs:
+  machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, logs: "yes" }
+          - { os: ubuntu-24.04-arm, logs: "no" }
+          - { os: macos-15, logs: "yes" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - env: { LOGS: "${{ matrix.logs }}" }
+        run: bash .github/first-run/terminal.sh
+  bare:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "node:18-slim", "node:22-slim", "node:22-alpine", "debian:12"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: The page's command on a bare image
+        run: |
+          docker run --rm ${{ matrix.image }} sh -c 'cat /etc/os-release | head -2; node --version 2>&1; (command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates) >/dev/null 2>&1 || apk add -q curl); echo "== run"; (timeout -s INT 40 sh -c "curl -fsSL https://commits.sh/downloads/join.sh | sh"; echo "exit $?") 2>&1 | sed -E "s/[A-Z0-9]{4}-[A-Z0-9]{4}/XXXX-XXXX/g"; ls -la $HOME/.local/share/commits-sh 2>/dev/null; $HOME/.local/share/commits-sh/turbotokens --version 2>&1 | head -3' || true
