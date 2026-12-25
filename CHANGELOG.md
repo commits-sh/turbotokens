@@ -4,10 +4,12 @@
 
 - Read less from disk on repeat reports. `models` and `session` can reuse the same scan of Claude Code and Codex logs.
 - Count only the Claude Code turns inside the selected dates, including the whole last day in your time zone. This also works with `session --id`.
-- Count separate Pi replies even when their timestamps and usage match. Include extra Pi tokens and separately reported reasoning in table totals, even when a Pi reply has no model name.
-- Warn when a Claude Code message has no model name or recorded charge to price it. With `TURBOTOKENS_REQUIRE_PRICING=1`, stop before writing incomplete JSON.
+- Count separate Pi replies even when their timestamps and usage match. Include the full Pi total in tables even when a reply has no model name.
+- Include Grok's separately reported reasoning tokens in table totals and model breakdowns.
+- Warn when a Claude Code message has neither a model name nor a recorded charge. With `TURBOTOKENS_REQUIRE_PRICING=1`, stop before writing incomplete JSON.
 - Show complete dates in narrow terminals. Skip the loading spinner on dumb terminals and respect `NO_COLOR` while loading.
-- Find Pi sessions with `doctor`. Explain that `session --id` looks up Claude Code sessions, and give a date hint for unsupported filters on `live` and `stream` or an oversized `--last` value.
+- Find Pi sessions with `doctor`. Clarify that `session --id` looks up Claude Code sessions.
+- Suggest a daily report when `live` or `stream` cannot use a date filter. Suggest `--since` when `--last` asks for more history than the calendar supports.
 
 ## 1.6.1 · 2026-12-25
 
