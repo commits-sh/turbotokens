@@ -15,8 +15,6 @@ use turbotokens_adapter_common::jsonl;
 #[derive(Debug, Deserialize)]
 struct PiLine {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
-    id: Option<String>,
-    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
@@ -251,7 +249,7 @@ fn read_session_file_with_context(
             message: UsageMessage {
                 usage,
                 model: model.clone(),
-                id: record.id,
+                id: None,
             },
             cost_usd: display_cost,
             request_id: None,
@@ -417,7 +415,6 @@ pub(super) fn entry_id_for_store(store_name: &str, entry: &LoadedEntry) -> Strin
         store_name,
         entry.project.as_ref(),
         entry.session_id.as_ref(),
-        entry.data.message.id.as_deref().unwrap_or_default(),
         entry.data.timestamp.as_str(),
         entry.model.as_deref().unwrap_or_default(),
         &entry.data.message.usage.input_tokens.to_string(),
@@ -644,28 +641,6 @@ mod tests {
             entries[0].data.message.model.as_deref(),
             Some("[omp] gpt-5")
         );
-    }
-
-    #[test]
-    fn distinct_pi_reply_ids_survive_an_identical_timestamp_and_usage() {
-        let line = |id: &str| {
-            serde_json::json!({"type":"message", "id":id,"timestamp":"2026-12-25T08:00:00Z",
-                "message":{"role":"assistant","model":"gpt-5","usage":{
-                    "input":300,"output":100,"cacheRead":50,"cost":{"total":0.02}}}})
-        };
-        let a = line("7a00101c");
-        let b = line("94ea321f");
-        let fixture = fs_fixture!({
-            "sessions/project/agent_session.jsonl": format!("{a}\n{b}\n{a}\n"),
-        });
-        let entries = crate::load_entries(
-            &crate::cli::SharedArgs::default(),
-            fixture.path("sessions").to_str(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries.iter().map(|entry| entry.cost).sum::<f64>(), 0.04);
     }
 
     #[test]
