@@ -50,8 +50,9 @@ monthly reports from saving incomplete results.
 
 Run `python3 bench/scan-races.py /path/to/1.6.0 /path/to/candidate` on macOS or
 Linux to exercise moves, truncations and replacements during direct and
-unified reports. Each case waits for a positive read offset inside a 40 MiB
-synthetic log. The harness compares the in-flight total with both the known
+unified reports. Each case pauses only the test child, verifies its read
+offset is inside the 40 MiB synthetic log, edits the log and resumes the
+child. The harness compares the in-flight total with both the known
 token count and a clean 1.6.0 read of the resulting tree. It fails if the
 edit misses the read window. The default is 30 trials per case.
 

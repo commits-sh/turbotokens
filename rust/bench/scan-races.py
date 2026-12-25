@@ -9,6 +9,7 @@ import mmap
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -70,6 +71,10 @@ def run(root, template, baseline, candidate, agent, edit, mode, index):
     shutil.copyfile(template, path)
     size = path.stat().st_size
     tokens = 2000 if agent == "claude" else 100
+    other = home / "replacement"
+    if edit == "replace":
+        tokens *= 2
+        other.write_bytes(record(agent, tokens))
     reports = [[agent, "daily"], ["daily"], ["session"], ["models"],
                [agent, "monthly"], [agent, "session"]]
     args = reports[index % len(reports)] + ["--offline", "--json", "--timezone", "UTC"]
@@ -85,16 +90,27 @@ def run(root, template, baseline, candidate, agent, edit, mode, index):
                 while child.poll() is None and time.monotonic() < deadline:
                     pos = offset(child.pid, path)
                     if 0 < pos < size:
-                        if edit == "move":
-                            archive.parent.mkdir(exist_ok=True)
-                            path.rename(archive)
-                        elif edit == "truncate":
-                            source.truncate(len(record(agent, tokens)))
-                        else:
-                            tokens *= 2
-                            other = home / "replacement"
-                            other.write_bytes(record(agent, tokens))
-                            other.replace(path)
+                        # The child can finish between observing the offset
+                        # and renaming the file. Stop only our child, confirm
+                        # the descriptor is still mid-read, then edit it.
+                        child.send_signal(signal.SIGSTOP)
+                        _, status = os.waitpid(child.pid, os.WUNTRACED)
+                        if not os.WIFSTOPPED(status):
+                            child.returncode = os.waitstatus_to_exitcode(status)
+                            raise RuntimeError(f"child finished before edit for {args}")
+                        try:
+                            pos = offset(child.pid, path)
+                            if not 0 < pos < size:
+                                raise RuntimeError(f"missed read window for {args}, offset {pos}")
+                            if edit == "move":
+                                archive.parent.mkdir(exist_ok=True)
+                                path.rename(archive)
+                            elif edit == "truncate":
+                                source.truncate(len(record(agent, tokens)))
+                            else:
+                                other.replace(path)
+                        finally:
+                            child.send_signal(signal.SIGCONT)
                         break
                     time.sleep(0.0005)
                 else:
