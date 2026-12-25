@@ -3,7 +3,9 @@
 Use builds with the same pricing snapshot. All histories are disposable.
 """
 import argparse
+from datetime import datetime, timezone
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -124,6 +126,59 @@ def scenarios(root):
         type="thread_settings_applied", thread_settings=dict(service_tier="standard"))))
     append(child, count(12, 119, 20))
     yield "changed recorded tier"
+    # Mapped writes can leave stat timestamps unchanged until unmap. Keep
+    # both maps open across the baseline and every candidate invocation.
+    a = a.with_name("moved.jsonl")
+    b = b.with_name("renamed.jsonl")
+    a.write_text(pad + claude(1, 111).rstrip())
+    b.write_text(ctx + pad + count(1, 111) + pad)
+    with a.open("r+b") as fa, b.open("r+b") as fb:
+        with mmap.mmap(fa.fileno(), 0) as ma, mmap.mmap(fb.fileno(), 0) as mb:
+            for old, new in [(b"111", b"222"), (b"222", b"333")]:
+                for mapped in (ma, mb):
+                    pos = mapped.find(old, 160000)
+                    assert pos >= 0
+                    mapped[pos:pos + 3] = new
+                    mapped.flush()
+                yield f"open writable mappings, {new.decode()} tokens"
+    yield "closed mappings"
+    wrapped = json.loads(claude(2, 76))
+    extra = json.loads(claude(3, 77))
+    extra["isApiErrorMessage"] = "invalid"
+    append(a, "\n" + line(data=dict(message=wrapped)) + line(**extra))
+    yield "daily-only wrapper and malformed full record"
+    # Headless usage takes its day from this log's modification time.
+    headless = sessions / "undated.jsonl"
+    first = line(usage=dict(input_tokens=100), model="gpt-5")
+    headless.write_text(first)
+    day = datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp()
+    os.utime(headless, (day, day))
+    yield "headless fallback day"
+    append(headless, line(usage=dict(input_tokens=220), model="gpt-5"))
+    os.utime(headless, (day, day + 86400))
+    yield "headless append on next day"
+    replacement = headless.with_suffix(".new")
+    replacement.write_text(first)
+    os.utime(replacement, (day, day - 86400))
+    replacement.replace(headless)
+    yield "headless replacement on earlier day"
+    # A repeated last-only delta has no cumulative checkpoint to identify
+    # it as idle. Compression must replay each occurrence, including the
+    # one that was unterminated when the cache was first written.
+    repeated = sessions / "repeat.jsonl"
+    delta = line(type="event_msg", timestamp=timestamp(15), payload=dict(
+        type="token_count", info=dict(last_token_usage=dict(input_tokens=33))))
+    repeated.write_text(header("repeat") + (delta * 7).rstrip())
+    yield "repeated last-only deltas"
+    append(repeated, "\n" + delta * 3)
+    yield "appended repeated deltas"
+    # Final deduplication bills one identical parent event. Fork matching
+    # comes first and needs all ten raw deltas to suppress this retimed copy.
+    fork_header = line(type="session_meta", timestamp=timestamp(16), payload=dict(
+        id="retimed", timestamp=timestamp(16), forked_from_id="repeat"))
+    replay = "".join(delta.replace(timestamp(15), timestamp(i)) for i in range(17, 27))
+    (sessions / "retimed.jsonl").write_text(fork_header + replay + count(36, 7, 7))
+    yield "retimed fork of repeated last-only deltas"
 
 
 def compare(root, baseline, candidate):
@@ -156,6 +211,36 @@ def compare(root, baseline, candidate):
                     assert sources == {"claude", "codex"}, sources
                 assert tokens > 0
         print(f"{name}: {tokens:,} tokens")
+
+    # A report key can still be computed from stat data when open fails.
+    # Check publication itself, since restoring permissions changes ctime
+    # and would otherwise mask a poisoned report on the recovery read.
+    if os.name == "posix":
+        blocked = root / "claude/projects/example/unreadable.jsonl"
+        blocked.write_text(claude(30, 101))
+        env["TURBOTOKENS_CACHE_DIR"] = str(root / "read-failure")
+        blobs = root / "read-failure/report-v2"
+        commands = [["claude", kind] for kind in ("daily", "monthly")]
+        try:
+            blocked.chmod(0)
+            if not os.access(blocked, os.R_OK):
+                for command in commands:
+                    if report(candidate, command, "on") != report(baseline, command, "off"):
+                        raise SystemExit(f"JSON mismatch on read failure: {command}")
+                    comparisons += 1
+                if any(blobs.glob("*.bin")):
+                    raise SystemExit("published an incomplete Claude report")
+            else:
+                print("permissions bypassed by this account, skipping unreadable file check")
+        finally:
+            blocked.chmod(0o600)
+        for command in commands:
+            expected = report(baseline, command, "off")
+            for _ in range(2):
+                if report(candidate, command, "on") != expected:
+                    raise SystemExit(f"JSON mismatch after read recovery: {command}")
+                comparisons += 1
+        print("Claude daily and monthly read recovery passed")
     print(f"{comparisons} byte-identical candidate reports")
 
 
