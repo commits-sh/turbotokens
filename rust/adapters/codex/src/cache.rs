@@ -123,6 +123,7 @@ const MODEL: u8 = 1;
 const TIER: u8 = 2;
 const EXEC: u8 = 3;
 const COUNT: u8 = 4;
+const REPEAT_COUNT: u8 = 8;
 
 fn write_usage(rows: &mut Writer, usage: CodexRawUsage) {
     rows.push_u64(usage.input_tokens);
@@ -139,6 +140,23 @@ fn read_usage(rows: &mut Reader<'_>) -> Option<CodexRawUsage> {
         output_tokens: rows.read_u64()?,
         reasoning_output_tokens: rows.read_u64()?,
         total_tokens: rows.read_u64()?,
+    })
+}
+
+fn read_count(tag: u8, rows: &mut Reader<'_>) -> Option<SessionRow> {
+    Some(SessionRow::Count {
+        timestamp: rows.read_str()?,
+        model: rows.read_opt_str()?,
+        last: if tag & 1 != 0 {
+            Some(read_usage(rows)?)
+        } else {
+            None
+        },
+        total: if tag & 2 != 0 {
+            Some(read_usage(rows)?)
+        } else {
+            None
+        },
     })
 }
 
@@ -248,6 +266,7 @@ impl Log {
         mut hash: Option<&mut DefaultHasher>,
     ) -> io::Result<u64> {
         let mut line = Vec::new();
+        let mut previous_count: Option<std::ops::Range<usize>> = None;
         loop {
             line.clear();
             let n = reader.read_until(b'\n', &mut line)? as u64;
@@ -267,7 +286,24 @@ impl Log {
             if let Some(hash) = &mut hash {
                 hash.write(&line);
             }
+            let start = self.rows.bytes().len();
             self.push(&line);
+            let bytes = self.rows.bytes();
+            if let Some(tag) = bytes.get(start) {
+                // Preserve every occurrence, even for identical last-only
+                // deltas. A repeat never crosses a header or append boundary.
+                if !(COUNT..REPEAT_COUNT).contains(tag) {
+                    previous_count = None;
+                } else if previous_count
+                    .as_ref()
+                    .is_some_and(|previous| bytes[previous.clone()] == bytes[start..])
+                {
+                    self.rows.truncate(start);
+                    self.rows.push_u8(REPEAT_COUNT);
+                } else {
+                    previous_count = Some(start..bytes.len());
+                }
+            }
             self.offset += n;
             self.complete_bytes = self.rows.bytes().len();
         }
@@ -342,6 +378,7 @@ impl Log {
                 .map_or(bytes.len(), |(_, pos, _)| *pos)
         };
         let mut rows = Reader::new(&bytes[start..]);
+        let mut previous_count = None;
         std::iter::from_fn(move || {
             let tag = rows.read_u8()?;
             Some(match tag {
@@ -360,20 +397,14 @@ impl Log {
                     event_time: rows.read_opt_str()?,
                     model_time: rows.read_opt_str()?,
                 }),
-                COUNT..=7 => Record::Session(SessionRow::Count {
-                    timestamp: rows.read_str()?,
-                    model: rows.read_opt_str()?,
-                    last: if tag & 1 != 0 {
-                        Some(read_usage(&mut rows)?)
-                    } else {
-                        None
-                    },
-                    total: if tag & 2 != 0 {
-                        Some(read_usage(&mut rows)?)
-                    } else {
-                        None
-                    },
-                }),
+                COUNT..=7 => {
+                    previous_count = Some((tag, rows.remaining()));
+                    Record::Session(read_count(tag, &mut rows)?)
+                }
+                REPEAT_COUNT => {
+                    let (tag, payload) = previous_count?;
+                    Record::Session(read_count(tag, &mut Reader::new(payload))?)
+                }
                 _ => return None,
             })
         })
@@ -393,6 +424,44 @@ mod tests {
     const CONTEXT: &str =
         r#"{"type":"turn_context","payload":{"model":"gpt-5","instructions":"private-text"}}"#;
     const COUNT: &str = r#"{"type":"event_msg","timestamp":"2026-12-10T00:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":123}}}}"#;
+
+    #[test]
+    fn packed_repeats_preserve_multiplicity_at_headers_and_appends() {
+        let count = COUNT.replace("total_token_usage", "last_token_usage");
+        let run = format!("{count}\n").repeat(4);
+        let header = r#"{"type":"session_meta","payload":{"id":"another"}}"#;
+        let fixture = fs_fixture!({"log.jsonl": format!("{run}{header}\n{run}{count}")});
+        let path = fixture.path("log.jsonl");
+        let cache = fixture.path("cache/result");
+        let read = || Log::load_with_cache(&path, Some(&cache), || File::open(&path));
+        let first = read();
+        assert_eq!(first.rows_at_offset(0).count(), 10);
+        assert!(first.rows.bytes().len() < 3 * 70 + 16);
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            "\n{count}"
+        )
+        .unwrap();
+        for log in [read(), read()] {
+            assert_eq!(log.rows_at_offset(0).count(), 11);
+            let mut segment = log.rows_at_offset(run.len() as u64);
+            assert!(matches!(segment.next(), Some(Record::Header(_))));
+            let mut seen = 0;
+            for row in segment {
+                let Record::Session(SessionRow::Count {
+                    last: Some(usage),
+                    total: None,
+                    ..
+                }) = row
+                else {
+                    panic!("expected a last-only count")
+                };
+                assert_eq!(usage.input_tokens, 123);
+                seen += 1;
+            }
+            assert_eq!(seen, 6);
+        }
+    }
 
     #[test]
     fn hits_without_opening_even_with_an_unterminated_record_and_recovers_from_corruption() {

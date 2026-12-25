@@ -168,10 +168,7 @@ impl CodexReplayPlan {
             let (path, dir) = &self.files[parent.file];
             let prefix = read_parent_usage(self, dir, path, id, parent.offset, child.timestamp_ms);
             // Only divergent prefixes can disambiguate the child's replay.
-            if prefixes
-                .iter()
-                .any(|p| p.starts_with(&prefix))
-            {
+            if prefixes.iter().any(|p| p.starts_with(&prefix)) {
                 continue;
             }
             prefixes.retain(|p| !prefix.starts_with(p));
