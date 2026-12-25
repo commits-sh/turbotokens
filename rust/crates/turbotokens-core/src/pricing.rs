@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    hash::{Hash, Hasher},
     sync::{Mutex, OnceLock, RwLock},
     time::{Duration, Instant},
 };
@@ -18,6 +19,25 @@ const BUILD_TIME_PRICING_JSON: &str =
     include_str!(concat!(env!("OUT_DIR"), "/litellm-pricing.json"));
 const BUILD_TIME_MODELS_DEV_JSON: &str = include_str!("models-dev-pricing.json");
 const FAST_MULTIPLIER_OVERRIDES_JSON: &str = include_str!("fast-multiplier-overrides.json");
+
+/// Shared by disk reports and the resident daily index. Binaries with
+/// identical sizes and mtimes may embed different prices. Overrides and
+/// mode are supplied separately by each caller.
+pub fn report_pricing_fingerprint() -> u64 {
+    static EMBEDDED: OnceLock<u64> = OnceLock::new();
+    let embedded = EMBEDDED.get_or_init(|| {
+        let mut hash = rustc_hash::FxHasher::default();
+        BUILD_TIME_PRICING_JSON.hash(&mut hash);
+        BUILD_TIME_MODELS_DEV_JSON.hash(&mut hash);
+        FAST_MULTIPLIER_OVERRIDES_JSON.hash(&mut hash);
+        hash.finish()
+    });
+    let mut hash = rustc_hash::FxHasher::default();
+    embedded.hash(&mut hash);
+    crate::model_aliases::hash_model_aliases(&mut hash);
+    hash.finish()
+}
+
 const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";

@@ -22,16 +22,23 @@ pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
 fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut seen = FxHashSet::default();
+    // A symlink can name the same account or just its projects directory.
+    // Preserve the first spelling for session names and displayed paths.
+    let mut add = |path: PathBuf, watch_missing: bool| {
+        let projects = path.join("projects");
+        if (watch_missing || projects.is_dir())
+            && seen.insert(projects.canonicalize().unwrap_or(projects))
+        {
+            paths.push(path);
+        }
+    };
     if let Ok(env_paths) = env::var("CLAUDE_CONFIG_DIR") {
         for raw in env_paths
             .split(',')
             .map(str::trim)
             .filter(|path| !path.is_empty())
         {
-            let path = normalize_claude_config_path(raw);
-            if path.join("projects").is_dir() && seen.insert(path.clone()) {
-                paths.push(path);
-            }
+            add(normalize_claude_config_path(raw), false);
         }
         if !paths.is_empty() {
             return Ok(paths);
@@ -46,9 +53,7 @@ fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join(".config"));
     for path in [xdg.join("claude"), home.join(".claude")] {
-        if (watch || path.join("projects").is_dir()) && seen.insert(path.clone()) {
-            paths.push(path);
-        }
+        add(path, watch);
     }
     Ok(paths)
 }

@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     env,
+    hash::{Hash, Hasher},
     sync::{OnceLock, RwLock},
 };
 
@@ -27,6 +28,14 @@ pub fn resolve_model_name(model: &str) -> Cow<'_, str> {
 
 fn model_aliases() -> &'static RwLock<BTreeMap<String, String>> {
     MODEL_ALIASES.get_or_init(|| RwLock::new(load_model_aliases_from_env()))
+}
+
+/// Hash the same sorted mappings used for pricing and deduplication.
+pub(crate) fn hash_model_aliases(state: &mut impl Hasher) {
+    model_aliases()
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .hash(state);
 }
 
 fn load_model_aliases_from_env() -> BTreeMap<String, String> {

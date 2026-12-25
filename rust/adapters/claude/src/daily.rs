@@ -1,6 +1,6 @@
 use std::{
     fs,
-    hash::Hasher,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -194,8 +194,9 @@ fn daily_report_key(
         return None;
     }
     let mut hasher = FxHasher::default();
-    hasher.write(b"report-v3");
-    // Binary identity: a rebuild can change the embedded pricing snapshot.
+    hasher.write(b"report-v4");
+    hasher.write_u64(crate::pricing::report_pricing_fingerprint());
+    // Rebuilds can also change built-in pricing rules and parser behavior.
     if let Ok(exe) = std::env::current_exe()
         && let Ok(metadata) = exe.metadata()
     {
@@ -212,16 +213,17 @@ fn daily_report_key(
     let timezone = jiff::fmt::temporal::DateTimePrinter::new()
         .time_zone_to_string(timezone)
         .ok()?;
-    hasher.write(timezone.as_bytes());
+    timezone.hash(&mut hasher);
     hasher.write_u8(match shared.mode {
         CostMode::Auto => 0,
         CostMode::Calculate => 1,
         CostMode::Display => 2,
     });
     hasher.write_u8(u8::from(group_by_project));
-    hasher.write(project_filter.unwrap_or_default().as_bytes());
+    project_filter.hash(&mut hasher);
+    shared.pricing_overrides.len().hash(&mut hasher);
     for (model, override_) in &shared.pricing_overrides {
-        hasher.write(model.as_bytes());
+        model.hash(&mut hasher);
         for value in [
             override_.input_cost_per_token,
             override_.output_cost_per_token,
@@ -233,15 +235,17 @@ fn daily_report_key(
             override_.cache_read_input_token_cost_above_200k_tokens,
             override_.fast_multiplier,
         ] {
-            hasher.write_u64(value.map_or(u64::MAX, f64::to_bits));
+            value.map(f64::to_bits).hash(&mut hasher);
         }
-        hasher.write_u64(override_.max_input_tokens.unwrap_or(u64::MAX));
+        override_.max_input_tokens.hash(&mut hasher);
     }
     // Statting thousands of log files serially dominates a report-cache hit,
     // so metadata is gathered in parallel and folded in file order.
+    // Full paths include the contributing account roots, in scan order.
+    files.len().hash(&mut hasher);
     let metadata = parallel_metadata(files, shared.single_thread);
     for (file, entry) in files.iter().zip(metadata) {
-        hasher.write(file.as_os_str().as_encoded_bytes());
+        file.as_os_str().as_encoded_bytes().hash(&mut hasher);
         match entry {
             Some((len, stamp)) => {
                 hasher.write_u64(len);
@@ -1068,6 +1072,48 @@ mod tests {
         assert_ne!(before_key, key());
         fs::remove_file(&path).unwrap();
         assert!(key().is_none());
+    }
+
+    #[test]
+    fn report_key_separates_account_paths_modes_projects_and_price_overrides() {
+        let fixture = turbotokens_test_support::fs_fixture!({ "a.jsonl": "same" });
+        let a = fixture.path("a.jsonl");
+        let b = fixture.path("b.jsonl");
+        std::fs::hard_link(&a, &b).unwrap();
+        let mut shared = crate::cli::SharedArgs {
+            offline: true,
+            ..Default::default()
+        };
+        let key = |shared: &crate::cli::SharedArgs, path: &std::path::PathBuf, project| {
+            super::daily_report_key(
+                shared,
+                std::slice::from_ref(path),
+                project,
+                true,
+                &jiff::tz::TimeZone::UTC,
+            )
+            .unwrap()
+        };
+        let original = key(&shared, &a, None);
+        assert_ne!(original, key(&shared, &b, None));
+        assert_ne!(original, key(&shared, &a, Some("")));
+        assert_ne!(original, key(&shared, &a, Some("demo")));
+        shared.mode = crate::cli::CostMode::Display;
+        assert_ne!(original, key(&shared, &a, None));
+        shared.mode = crate::cli::CostMode::Auto;
+        let price = crate::cli::PricingOverride {
+            input_cost_per_token: Some(0.01),
+            ..Default::default()
+        };
+        shared.pricing_overrides.insert("example".into(), price);
+        let priced = key(&shared, &a, None);
+        assert_ne!(original, priced);
+        shared
+            .pricing_overrides
+            .get_mut("example")
+            .unwrap()
+            .input_cost_per_token = Some(0.02);
+        assert_ne!(priced, key(&shared, &a, None));
     }
 
     #[test]

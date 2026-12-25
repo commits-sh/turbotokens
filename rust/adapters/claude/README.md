@@ -64,9 +64,16 @@ New report keys replace colliding slots; every read verifies the complete key
 and checksum before using the result. Storage grows with report size, rather
 than the number of history updates. Legacy `report-v1` caches are left untouched.
 
-Daily reports use a resident daemon only when its indexed Claude directories
-match the current configuration. Older daemons without source identity are
-bypassed; restart the daemon after upgrading to use its in-memory index.
+Offline summary keys cover the resolved time zone, model aliases, embedded
+prices, overrides, cost mode, project grouping and filter, and the ordered
+source paths and file identities. An empty project filter differs from an
+omitted filter. Multiple account paths resolving to one projects directory
+contribute its files once.
+
+Daily reports use a resident daemon only when its indexed Claude directories,
+pricing, aliases and load options match the current configuration. Older
+daemons without these checks are bypassed. Restart the daemon after upgrading
+to use its in-memory index.
 
 Report scans use 128 KiB buffers and finish the last line of each chunk
 before parsing. An unusually long line can grow that buffer. Up to four
