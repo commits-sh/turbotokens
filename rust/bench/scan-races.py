@@ -71,6 +71,8 @@ def run(root, template, baseline, candidate, agent, edit, mode, index):
     shutil.copyfile(template, path)
     size = path.stat().st_size
     tokens = 2000 if agent == "claude" else 100
+    original = tokens
+    edited = False
     other = home / "replacement"
     if edit == "replace":
         tokens *= 2
@@ -94,14 +96,17 @@ def run(root, template, baseline, candidate, agent, edit, mode, index):
                         # and renaming the file. Stop only our child, confirm
                         # the descriptor is still mid-read, then edit it.
                         child.send_signal(signal.SIGSTOP)
+                        # send_signal polls first and can reap a finished child.
+                        if child.returncode is not None:
+                            break
                         _, status = os.waitpid(child.pid, os.WUNTRACED)
                         if not os.WIFSTOPPED(status):
                             child.returncode = os.waitstatus_to_exitcode(status)
-                            raise RuntimeError(f"child finished before edit for {args}")
+                            break
                         try:
                             pos = offset(child.pid, path)
                             if not 0 < pos < size:
-                                raise RuntimeError(f"missed read window for {args}, offset {pos}")
+                                break
                             if edit == "move":
                                 archive.parent.mkdir(exist_ok=True)
                                 path.rename(archive)
@@ -109,18 +114,24 @@ def run(root, template, baseline, candidate, agent, edit, mode, index):
                                 source.truncate(len(record(agent, tokens)))
                             else:
                                 other.replace(path)
+                            edited = True
                         finally:
                             child.send_signal(signal.SIGCONT)
                         break
                     time.sleep(0.0005)
-                else:
-                    raise RuntimeError(f"no in-flight read observed for {args}")
                 out, err = child.communicate(timeout=60)
                 if child.returncode:
                     raise RuntimeError((args, child.returncode, err))
         finally:
             if mapping is not None:
                 mapping.close()
+    if not edited:
+        # This was a clean report, not a race. Check its output and record
+        # the missed window separately. Never retry an actual edit.
+        if json.loads(out)["totals"]["totalTokens"] != original:
+            raise AssertionError(("wrong unmodified total", agent, args, original))
+        shutil.rmtree(home)
+        return None
     reference = subprocess.check_output([baseline, *args], env=dict(env, TURBOTOKENS_CACHE="off"), cwd=home)
     totals = [json.loads(data)["totals"]["totalTokens"] for data in (out, reference)]
     if totals != [tokens, tokens]:
@@ -152,10 +163,20 @@ def main():
                 for _ in range(40):
                     f.write(block * 4096)
             for mode in modes:
-                positions = [run(root, template, args.baseline.resolve(), args.candidate.resolve(),
-                                 agent, edit, mode, i) for i in range(args.runs)]
+                positions = []
+                missed = 0
+                while len(positions) < args.runs:
+                    pos = run(root, template, args.baseline.resolve(), args.candidate.resolve(),
+                              agent, edit, mode, len(positions))
+                    if pos is None:
+                        missed += 1
+                        if missed >= 5:
+                            raise RuntimeError(f"missed five read windows for {agent} {edit} {mode}")
+                    else:
+                        positions.append(pos)
                 print(agent, edit, mode, f"{len(positions)}/{args.runs}",
-                      f"read offsets {min(positions)}..{max(positions)}", flush=True)
+                      f"read offsets {min(positions)}..{max(positions)}",
+                      f"missed before edit {missed}", flush=True)
 
 
 if __name__ == "__main__":

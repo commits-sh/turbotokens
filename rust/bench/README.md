@@ -53,8 +53,10 @@ Linux to exercise moves, truncations and replacements during direct and
 unified reports. Each case pauses only the test child, verifies its read
 offset is inside the 40 MiB synthetic log, edits the log and resumes the
 child. The harness compares the in-flight total with both the known
-token count and a clean 1.6.0 read of the resulting tree. It fails if the
-edit misses the read window. The default is 30 trials per case.
+token count and a clean 1.6.0 read of the resulting tree. The default is 30
+confirmed edits per case. If the child finishes before an edit, the harness
+checks the unchanged total and records a missed window separately. It stops
+at five misses in one case or the first wrong total.
 
 For standalone Codex daily reports, the harness compares both orders of
 an inferred and an explicit model against `1.6.0 --single-thread`. The
