@@ -11,7 +11,7 @@ use turbotokens_core::cache_dir::{CacheRoot, cache_root_from_env};
 
 use crate::{
     Result,
-    adapter::{antigravity, claude, gemini, grokbot, muse, openrouter},
+    adapter::{antigravity, claude, gemini, grokbot, muse, openrouter, pi},
     cli::SharedArgs,
     cli_error, home,
     pricing::PricingMap,
@@ -211,6 +211,9 @@ fn check_other_agents() -> Check {
     // Muse honors MUSE_DATA_DIR and XDG_DATA_HOME; ask the adapter.
     if !muse::sessions_dirs().is_empty() {
         detected.push("muse");
+    }
+    if pi::default_paths(None).is_ok_and(|paths| !paths.is_empty()) {
+        detected.push("pi");
     }
     if openrouter::has_data() {
         detected.push("openrouter");
@@ -560,6 +563,20 @@ mod tests {
             check.detail
         );
         assert!(!check.detail.contains("gemini"), "detail: {}", check.detail);
+    }
+
+    #[test]
+    fn detects_pi_sessions_using_the_adapter_override() {
+        use turbotokens_test_support::{EnvVarsGuard, fs_fixture};
+
+        let fixture = fs_fixture!({"custom/project/run.jsonl": ""});
+        let _guard = EnvVarsGuard::set_many([
+            ("HOME", Some(fixture.root().into())),
+            ("USERPROFILE", Some(fixture.root().into())),
+            ("PI_AGENT_DIR", Some(fixture.path("custom").into())),
+        ]);
+        let check = check_other_agents();
+        assert!(check.detail.split([' ', ',', '(', ')']).any(|s| s == "pi"));
     }
 
     #[test]
