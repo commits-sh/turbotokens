@@ -5,7 +5,7 @@ into the usage entries the reports render.
 
 ## Owns
 
-- `daily.rs` — the daily report path, which reads the same files with a narrower parser.
+- `daily.rs` — daily reports, including agent-progress records that session reports omit.
 - `paths.rs` — environment variables, default directories, and file discovery.
 - `cache.rs` — on-disk parse cache: per-file scanned entries keyed by path and file identity/change metadata.
 - `live.rs` — the `turbotokens live` real-time telemetry stream (dashboard, NDJSON, and human-line output modes).
@@ -19,8 +19,8 @@ Anything that is not specific to this source belongs in `turbotokens-core` or
 
 Record shapes, token mapping, and cost rules are documented in [`src/README.md`](src/README.md).
 
-Reads plain files through `turbotokens-adapter-common`, which handles walking, size-balanced
-chunking, and ordered parallel reads.
+Reads plain files through `turbotokens-adapter-common`, which handles file
+discovery and ordered parallel reads.
 
 ## Watching active logs
 
@@ -33,14 +33,23 @@ The stream processes a JSONL record when its terminating newline arrives.
 
 ## Parse cache
 
-Unchanged files reuse cached records, including the last line if it has no
-newline. For a growing file, the reader checks a hash of every byte through
-the last newline before parsing the suffix. A mismatch forces a full parse.
-The 1.6.0 cache supports exact hits but lacks that hash, so its first append
-requires a full parse.
+Daily and full reports share one `combined-*.bin` entry per log in
+`parse-v1/claude`. The old daily entries lacked session fields. The old
+full entries omitted daily-only agent-progress wrappers. The first scan
+builds a combined projection, tagging those extra rows so that sessions and
+period reports skip them. It leaves the separate 1.6.0 files intact for
+downgrades. Unfiltered scans remove combined entries outside the discovered
+file set and abandoned combined-cache temporary files older than 24 hours.
+Changing the configured roots can therefore cause a cache miss.
 
-The default
-cache lives in `~/Library/Caches/turbotokens` on macOS,
+The scanner retains the final line even without a newline. For a growing
+file, it verifies the bytes through the last newline, then parses from that
+boundary. A mismatch forces a full parse. On macOS a matching write
+generation and identity permit reuse without opening the log. An unavailable
+or zero generation bypasses caching. On other platforms exact hits include
+a streamed content check to catch same-size edits with unchanged timestamps.
+
+The default cache lives in `~/Library/Caches/turbotokens` on macOS,
 `$XDG_CACHE_HOME/turbotokens` (or `~/.cache/turbotokens`) on other Unix systems,
 and `%LOCALAPPDATA%/turbotokens` on Windows. Without a usable home directory,
 automatic caching is disabled.
@@ -59,11 +68,12 @@ Daily reports use a resident daemon only when its indexed Claude directories
 match the current configuration. Older daemons without source identity are
 bypassed; restart the daemon after upgrading to use its in-memory index.
 
-Report scans read files into owned buffers so concurrent truncation cannot
-invalidate memory while parsing. A scan buffers one file per worker; memory
-and uncached read time grow with the largest active files. Repeat reports over
-unchanged logs still use the parse and report caches. Concurrent writes can
-change the history during a report; rerun after writes settle for stable totals.
+Report scans use 128 KiB buffers and finish the last line of each chunk
+before parsing. An unusually long line can grow that buffer. Up to four
+workers deliver one file each in discovery order for duplicate resolution.
+Failed reads veto publication of both daily and period reports. Concurrent
+writes can still change history during a report. Rerun after writes settle
+for stable totals.
 
 Live and resident indexes check file identity/change metadata on each poll,
 including Unix inode and change time, and Windows file change time. When a file

@@ -28,12 +28,101 @@ Run `python3 bench/scan-replay.py /path/to/1.6.0 /path/to/candidate` from
 an isolated home and cache, seeds the cache with the baseline, and compares
 both `models` and `session` JSON against an uncached baseline after each
 synthetic edit. It exercises copies, forks, growing and replaced logs,
-unterminated tails, renames and corrupt cache entries.
+unterminated tails, writable mappings, daily-only Claude records, renames
+and corrupt cache entries. On POSIX accounts subject to file permissions
+it also verifies that an unreadable Claude log prevents the daily and
+monthly reports from saving incomplete results.
 
-### What the repeated reads cost
+For standalone Codex daily reports, the harness compares both orders of
+an inferred and an explicit model against `1.6.0 --single-thread`. The
+serial reader gives the first file precedence when the two copies agree
+on the model name and differ on the fallback flag. The parallel reader
+in 1.6.0 can pick either copy. On a separate 28-file fixture with partial
+copies and forks, 12 identical invocations of `codex daily` produced two
+versions of the JSON. Three matched the serial result and nine differed
+only in `isFallback`. The cross-agent `models` and `session` checks use
+the ordinary parallel 1.6.0 reference throughout.
+
+### First-run memory gate
+
+```sh
+python3 bench/scan-memory.py /path/to/1.6.0 /path/to/candidate --samples 3
+```
+
+Use Python 3.10+ on macOS or Linux. Both binaries must be native release
+builds with identical embedded pricing. Each sample uses fresh caches for
+both binaries. The default tree has 48 Codex histories with forks and
+partial copies, duplicate checkpoints, and four Claude files. Increase
+`--padding` for longer messages or `--repeats` for more idle checkpoints.
+
+The script records each process's peak RSS with `wait4` and compares medians.
+It fails above 110% of 1.6.0 for cold models, the first session after models,
+or a standalone cold session. It also checks every JSON byte, verifies that
+the first session leaves the parse entries intact, and moves all Codex logs
+to the archive to check pruning. Timings include process startup.
+
+On December 25, 2026, the default tree contained 215,243,288 bytes in
+148 files, including 331,920 Codex counter records and 6,144 Claude rows.
+These are native arm64 macOS release builds with Rust 1.97.1
+and the same offline prices. Each cell shows median peak RSS in MiB and
+median CPU seconds over three samples. The 1.6.0 column is the control
+paired with the fix. The pre-fix column comes from a separate run of
+`482123d` on the same generated input. The reports
+cover November 25 through December 20, 2026 UTC. Both commands use
+`--json --offline`, and session also uses `--no-cost`.
+
+| Run | 1.6.0 | Pre-fix | Fixed |
+| --- | ---: | ---: | ---: |
+| Cold models | 124.11 / 0.788 | 214.00 / 0.751 | 82.75 / 0.581 |
+| Session after models | 130.80 / 0.780 | 190.92 / 0.389 | 82.92 / 0.195 |
+| Warm models | 119.94 / 0.748 | 186.14 / 0.351 | 74.92 / 0.174 |
+| Warm session | 125.12 / 0.769 | 192.28 / 0.376 | 83.20 / 0.204 |
+| Cold session | 132.75 / 0.787 | 215.58 / 0.741 | 87.14 / 0.598 |
+
+Wall times varied on the shared Mac. These medians include startup.
+
+| Run | 1.6.0 wall s | Pre-fix wall s | Fixed wall s |
+| --- | ---: | ---: | ---: |
+| Cold models | 0.441 | 0.878 | 1.104 |
+| Session after models | 0.375 | 0.381 | 0.237 |
+| Warm models | 0.389 | 0.264 | 0.217 |
+| Warm session | 0.325 | 0.460 | 0.243 |
+| Cold session | 0.375 | 0.453 | 0.558 |
+
+The original branch failed the RSS gate. Its parse cache grew from
+105,761,333 bytes after models to 211,629,690 bytes after the archive
+move and session reports. The fixed parse cache stayed at 19,236,461
+bytes in 148 entries. The Claude report added 197 bytes. All 17 candidate
+reports matched 1.6.0 byte for byte. Models counted 7,442,256 tokens,
+including 7,372,800 in original Codex turns, 1,872 new fork tokens and
+67,584 Claude tokens.
+
+For a second tree with 31 idle repeats per checkpoint, add
+`--families 64 --turns 64 --repeats 31 --padding 20`. It contained
+65,978,572 bytes in 196 files, including 297,024 Codex counter records.
+The fixed parse cache used 1,407,289 bytes before and after the move.
+All 17 comparisons matched. Models counted 414,912 tokens.
+
+| Checkpoint run | 1.6.0 peak MiB | Fixed peak MiB |
+| --- | ---: | ---: |
+| Cold models | 20.09 | 17.14 |
+| Session after models | 20.33 | 15.06 |
+| Cold session | 21.81 | 16.92 |
+
+To compare warm speed directly, a separate run alternated the pre-fix and
+fixed binaries on the default tree. After one warm-up per command and
+binary, each ran eight times. All 36 outputs, including warm-ups, matched
+1.6.0. The table shows medians in seconds.
+
+| Report | Pre-fix CPU | Fixed CPU | Pre-fix wall | Fixed wall |
+| --- | ---: | ---: | ---: | ---: |
+| Models | 0.370 | 0.185 | 0.359 | 0.273 |
+| Session | 0.378 | 0.200 | 0.269 | 0.288 |
+
+### Why 1.6.0 reread Codex files
 
 On December 25, 2026, a synthetic macOS run compared v1.6.0 (`f96575c`)
-and the new reader. Both arm64 release builds used Rust 1.95.0 and the
+and the reader before the memory fix. Both arm64 release builds used Rust 1.95.0 and the
 same offline pricing snapshot. Each had its own `TURBOTOKENS_CACHE_DIR`.
 The four files contained 65,013,317 bytes in total. Both reports counted
 184 input tokens and 2 output tokens for December 10–12 UTC.
