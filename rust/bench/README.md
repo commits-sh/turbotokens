@@ -48,6 +48,13 @@ and corrupt cache entries. On POSIX accounts subject to file permissions
 it also verifies that an unreadable Claude log prevents the daily and
 monthly reports from saving incomplete results.
 
+Run `python3 bench/scan-races.py /path/to/1.6.0 /path/to/candidate` on macOS or
+Linux to exercise moves, truncations and replacements during direct and
+unified reports. Each case waits for a positive read offset inside a 40 MiB
+synthetic log. The harness compares the in-flight total with both the known
+token count and a clean 1.6.0 read of the resulting tree. It fails if the
+edit misses the read window. The default is 30 trials per case.
+
 For standalone Codex daily reports, the harness compares both orders of
 an inferred and an explicit model against `1.6.0 --single-thread`. The
 serial reader gives the first file precedence when the two copies agree

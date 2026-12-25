@@ -263,6 +263,20 @@ def compare(root, baseline, candidate):
                 raise SystemExit("duplicate fallback flag differs from serial 1.6.0")
             comparisons += 1
     print("Codex explicit and inferred copies matched serial 1.6.0 in both orders")
+    if os.name == "posix":
+        # Rediscovery must preserve readable peers when the failure persists.
+        blocked = folder / "unreadable.jsonl"
+        blocked.write_text(header("unreadable") + count(2, 250))
+        try:
+            blocked.chmod(0)
+            if not os.access(blocked, os.R_OK):
+                for mode in ("on", "on", "off"):
+                    if report(candidate, ["codex", "daily"], mode) != expected:
+                        raise SystemExit("unreadable Codex log hid a readable session")
+                    comparisons += 1
+                print("Codex kept readable sessions next to an unreadable log")
+        finally:
+            blocked.chmod(0o600)
     for name, home, settings, reports in cases(root / "extra", 4096):
         case_env = dict(PATH=os.environ["PATH"], HOME=str(home), USERPROFILE=str(home),
                         CLAUDE_CONFIG_DIR=str(home / "claude"), CODEX_HOME=str(home / "codex"),
