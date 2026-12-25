@@ -310,6 +310,21 @@ fn grok_reasoning_appears_in_the_model_agent_day_and_footer() {
 }
 
 #[test]
+fn pi_extra_tokens_without_a_model_reach_the_agent_day_and_footer() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let reply = json!({"type":"message","timestamp":"2026-12-25T08:00:00Z",
+        "message":{"role":"assistant","usage":{"input":300,"output":100,
+            "cacheRead":50,"totalTokens":600}}});
+    let _ = f.write_file(".pi/agent/sessions/project/one.jsonl", format!("{reply}\n"));
+    let report: Value = serde_json::from_str(&run(&f, &["daily", "--json"])).unwrap();
+    assert_eq!(report["totals"]["totalTokens"], 600);
+    let table = run(&f, &["daily", "--breakdown"]);
+    assert_eq!(table.matches("600").count(), 3, "{table}");
+}
+
+#[test]
 fn session_id_misses_explain_the_claude_scope_and_preserve_json_null() {
     let f = Fixture::new();
     let _ = f.write_file("config.json", "{}");

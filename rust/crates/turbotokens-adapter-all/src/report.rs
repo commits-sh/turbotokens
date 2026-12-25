@@ -463,16 +463,22 @@ pub(super) fn all_table_row(
 }
 
 fn table_total_tokens(row: &AllRow) -> u64 {
-    let visible = row
-        .input_tokens
+    if let Some(agents) = &row.agent_breakdowns {
+        return agents
+            .iter()
+            .map(table_total_tokens)
+            .fold(0, u64::saturating_add);
+    }
+    // A Pi reply without a model contributes to its summary but has no
+    // model breakdown. Use the summary, including any extra tokens.
+    if row.agent != "codex" {
+        return row.total_tokens;
+    }
+    // Keep the Codex table's cache-inclusive sum. Reasoning is in output.
+    row.input_tokens
         .saturating_add(row.output_tokens)
         .saturating_add(row.cache_creation_tokens)
-        .saturating_add(row.cache_read_tokens);
-    // Grok reports reasoning separately. Codex includes it in output and
-    // therefore leaves extra_total_tokens at zero.
-    row.model_breakdowns.iter().fold(visible, |total, model| {
-        total.saturating_add(model.extra_total_tokens)
-    })
+        .saturating_add(row.cache_read_tokens)
 }
 
 fn push_model_breakdown_rows(
