@@ -86,9 +86,13 @@ try {
   const installed = scoped ? join(temporary, 'node_modules', target.name)
     : join(temporary, '.turbotokens-npm', pkg.version, target.id);
   env.TURBOTOKENS_NO_DOWNLOAD = '1';
-  writeFileSync(join(installed, target.binary), 'tampered');
+  // Replace the program. Linux refuses to write into one that is still
+  // closing, and Windows can hold it for a moment.
+  const program = join(installed, target.binary);
+  rmSync(program, { maxRetries: 10, retryDelay: 100 });
+  writeFileSync(program, 'tampered', { mode: 0o700 });
   await assert.rejects(run(executable, '--version'), /checksum mismatch/);
-  rmSync(installed, { recursive: true });
+  rmSync(installed, { recursive: true, maxRetries: 10, retryDelay: 100 });
   if (scoped && parseInt(npm, 10) >= 7) {
     // The --omit=optional run above populated the fallback.
     assert.equal(await run(executable, '--version'), version);
@@ -98,5 +102,5 @@ try {
   console.log('Rejected modified bytes and checked missing-package behavior');
 } finally {
   local?.close();
-  rmSync(temporary, { recursive: true, force: true });
+  rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
