@@ -487,7 +487,10 @@ fn strict_claude_pricing_requires_a_model_unless_the_charge_is_known() {
         let denied = run(args, "auto");
         assert_eq!(denied.status.code(), Some(1), "{args:?}");
         assert!(denied.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&denied.stderr).contains("TURBOTOKENS_REQUIRE_PRICING"));
+        let warning = String::from_utf8_lossy(&denied.stderr);
+        assert!(warning.contains("TURBOTOKENS_REQUIRE_PRICING"));
+        assert!(warning.contains("Missing model name"), "{warning}");
+        assert!(!warning.contains("Run without --offline"), "{warning}");
     }
     event["costUSD"] = json!(0);
     std::fs::write(path, format!("{event}\n")).unwrap();
