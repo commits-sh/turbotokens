@@ -103,16 +103,28 @@ async function cachedBinary(target, filename) {
   const tar = windows
     ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
     : fs.existsSync("/usr/bin/tar") ? "/usr/bin/tar" : "/bin/tar";
-  const executable = execFileSync(tar, [windows ? "-xOf" : "-xOzf", "-", filename], {
-    input: bytes, maxBuffer: limit, stdio: "pipe",
-  });
-  verify(executable, binaries[target], filename);
-  // Publish a complete nonempty directory atomically. A competing first
-  // launch may win. Check the winner before executing it in either case.
   const stage = fs.mkdtempSync(path.join(root, ".download-"));
   try {
-    fs.writeFileSync(path.join(stage, filename), executable, { flag: "wx", mode: 0o700 });
-    try { fs.renameSync(stage, directory); } catch (error) {
+    // Windows tar cannot read a ZIP from a pipe. It gets the verified
+    // archive as a file beside, never inside, the directory published below.
+    const archive = windows ? path.join(stage, asset) : "-";
+    if (windows) fs.writeFileSync(archive, bytes, { flag: "wx" });
+    let executable;
+    try {
+      executable = execFileSync(tar, [windows ? "-xOf" : "-xOzf", archive, filename], {
+        input: windows ? undefined : bytes, maxBuffer: limit, stdio: "pipe",
+      });
+    } catch (error) {
+      const reason = String(error.stderr || "").trim().split(/[\r\n]/, 1)[0] || error.code || `exit ${error.status}`;
+      throw new Error(`cannot unpack ${asset} with ${tar} (${reason})`);
+    }
+    verify(executable, binaries[target], filename);
+    // Publish a complete nonempty directory atomically. A competing first
+    // launch may win. Check the winner before executing it in either case.
+    const ready = path.join(stage, target);
+    fs.mkdirSync(ready, { mode: 0o700 });
+    fs.writeFileSync(path.join(ready, filename), executable, { flag: "wx", mode: 0o700 });
+    try { fs.renameSync(ready, directory); } catch (error) {
       if (!privateEntry(directory, true)) throw error;
     }
     return checkedBinary();
