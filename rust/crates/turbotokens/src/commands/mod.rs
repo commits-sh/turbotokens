@@ -217,7 +217,9 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
         if wants_json(shared) {
             println!("null");
         } else {
-            eprintln!("No session found with ID: {id}");
+            eprintln!(
+                "No Claude Code session found with ID: {id}. For other agents, use turbotokens <agent> session (for example, turbotokens codex session)."
+            );
         }
         return Ok(());
     }

@@ -1117,6 +1117,7 @@ fn contextual_root_session_help_lists_id_option() {
     let help = help_text_for_args(&["turbotokens".to_string(), "session".to_string()]);
 
     assert!(help.contains("--id"));
+    assert!(help.contains("Claude Code session ID only"));
 }
 
 #[test]

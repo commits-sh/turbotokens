@@ -601,7 +601,7 @@
 	"session_options": [
 		{
 			"flags": "-i, --id <id>",
-			"description": "Filter to specific session ID"
+			"description": "Show details for a Claude Code session ID only"
 		}
 	],
 	"claude_date_options": [

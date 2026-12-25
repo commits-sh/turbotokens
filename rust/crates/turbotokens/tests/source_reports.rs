@@ -308,3 +308,18 @@ fn grok_reasoning_appears_in_the_model_agent_day_and_footer() {
     let table = run(&f, &["daily", "--breakdown"]);
     assert_eq!(table.matches("2,000").count(), 4, "{table}");
 }
+
+#[test]
+fn session_id_misses_explain_the_claude_scope_and_preserve_json_null() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let _ = f.write_file("projects/demo/empty.jsonl", "");
+    let (out, message) = run_with_stderr(&f, &["session", "--id", "rollout-beta"]);
+    assert!(out.is_empty());
+    assert!(message.contains("Claude Code"));
+    assert!(message.contains("turbotokens codex session"));
+    assert_eq!(
+        run(&f, &["session", "--id", "rollout-beta", "--json"]),
+        "null\n"
+    );
+}
