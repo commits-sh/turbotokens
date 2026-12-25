@@ -12,9 +12,12 @@ curl -fsSL -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1
 xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$OUT/../app.dmg"
 spctl -a -t open --context context:primary-signature -vv "$OUT/../app.dmg" 2>&1 | tee -a "$OUT/notes.txt"
 open "$OUT/../app.dmg"; for i in $(seq 40); do ls -d /Volumes/commits* >/dev/null 2>&1 && break; sleep 1; done; sleep 4; shot 01-dmg; V=$(ls -d /Volumes/commits* | head -1); note "mounted $V after ${i}s"; ls -la "$V"
-osascript -e "tell application \"Finder\" to duplicate (POSIX file \"$V/commits.sh.app\" as alias) to folder \"Applications\" of startup disk with replacing" 2>&1 | tail -1
+ls -lde /Applications; id -Gn; mkdir -p "$HOME/copytest"
+note "Finder to a folder: $(osascript -e "tell application \"Finder\" to duplicate (POSIX file \"$V/commits.sh.app\" as alias) to (POSIX file \"$HOME/copytest\" as alias)" 2>&1 | tail -1 | cut -c1-150)"
+note "Finder to Applications: $(osascript -e "tell application \"Finder\" to duplicate (POSIX file \"$V/commits.sh.app\" as alias) to folder \"Applications\" of startup disk with replacing" 2>&1 | tail -1 | cut -c1-150)"; shot 01b-copied
+[ -d /Applications/commits.sh.app ] || { note "copying without Finder"; ditto "$V/commits.sh.app" /Applications/commits.sh.app; xattr -w com.apple.quarantine "0283;$(printf %x "$(date +%s)");;$(uuidgen)" /Applications/commits.sh.app; }
 ls -d /Applications/commits.sh.app && xattr -p com.apple.quarantine /Applications/commits.sh.app; spctl -a -vv /Applications/commits.sh.app 2>&1
-note "opening"; open /Applications/commits.sh.app & sleep 6; shot 02-gatekeeper; tree 02-gatekeeper com.apple.coreservices.uiagent; press Open com.apple.coreservices.uiagent; sleep 5
+note "opening"; open /Applications/commits.sh.app & sleep 8; shot 02-gatekeeper; tree 02-gatekeeper com.apple.coreservices.uiagent; press Open com.apple.coreservices.uiagent; sleep 5
 for i in $(seq 25); do pgrep -f commits.sh.app/Contents/MacOS >/dev/null && break; sleep 1; done; note "running after ${i}s: $(pgrep -lf commits.sh.app/Contents/MacOS | head -3)"
 sleep 4; shot 03-first; tree 03-first
 n=4; for b in $PAGES; do press "${b//_/ }"; sleep 3; shot "0$n-after-$b"; tree "0$n-after-$b"; n=$((n+1)); done
