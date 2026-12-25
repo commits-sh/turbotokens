@@ -644,6 +644,53 @@ mod tests {
     }
 
     #[test]
+    fn copied_pi_replies_match_even_when_one_outer_id_is_missing() {
+        let mut reply = serde_json::json!({"type":"message","timestamp":"2026-12-25T08:00:00Z",
+            "message":{"role":"assistant","responseId":"same","model":"gpt-5","usage":{
+                "input":300,"output":100,"cacheRead":50,"cost":{"total":0.02}}}});
+        let copy = reply.to_string();
+        reply["id"] = "a:b".into();
+        for reverse in [false, true] {
+            let (first, second) = if reverse {
+                (copy.clone(), reply.to_string())
+            } else {
+                (reply.to_string(), copy.clone())
+            };
+            let fixture = fs_fixture!({
+                "sessions/project/a_one.jsonl": first,
+                "sessions/project/b_one.jsonl": second,
+            });
+            let entries = crate::load_entries(
+                &crate::cli::SharedArgs::default(),
+                fixture.path("sessions").to_str(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].cost, 0.02);
+        }
+    }
+
+    #[test]
+    fn session_and_reply_id_boundaries_do_not_merge_pi_sessions() {
+        let fixture = fs_fixture!({
+            "sessions/project/agent_one.jsonl": r#"{"type":"message","id":"a:b","timestamp":"2026-12-25T08:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":300,"output":100,"cacheRead":50,"cost":{"total":0.02}}}}"#,
+        });
+        let mut first = read_session_file(
+            &fixture.path("sessions/project/agent_one.jsonl"),
+            None,
+            CostMode::Display,
+            None,
+        )
+        .unwrap()
+        .remove(0);
+        let original = entry_id(&first);
+        first.session_id = Arc::from("one:a");
+        first.data.message.id = Some("b".into());
+        assert_ne!(original, entry_id(&first));
+    }
+
+    #[test]
     fn includes_named_store_in_dedupe_identity() {
         let fixture = fs_fixture!({
             "sessions/project-a/agent_session-a.jsonl": r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":200}}}"#,
