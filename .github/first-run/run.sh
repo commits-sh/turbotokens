@@ -3,8 +3,9 @@
 cd "$(dirname "$0")"; OUT="$RUNNER_TEMP/first-run"; mkdir -p "$OUT"; ID=sh.commits.menubar
 note(){ printf '%s  %s\n' "$(date +%T)" "$*" | tee -a "$OUT/notes.txt"; }
 shot(){ screencapture -x "$OUT/$1.png" 2>/dev/null; }
-tree(){ timeout 40 osascript -l JavaScript ui.js "${2:-$ID}" > "$OUT/$1.txt" 2>&1; note "== $1"; cat "$OUT/$1.txt"; }
-press(){ note "$(timeout 40 osascript -l JavaScript ui.js "${2:-$ID}" "$1" 2>&1)"; }
+swiftc -O ui.swift -o ui 2>&1 | grep error
+tree(){ ./ui "${2:-$ID}" > "$OUT/$1.txt" 2>&1; note "== $1"; cat "$OUT/$1.txt"; }
+press(){ note "$(./ui "${2:-$ID}" "$1" 2>&1)"; }
 sw_vers; uname -m; sysctl -n hw.ncpu machdep.cpu.brand_string; spctl --status
 [ "$LOGS" = yes ] && python3 logs.py
 curl -fsSL -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15" -w '%{http_code} %{size_download} bytes in %{time_total}s\n' -o "$OUT/../app.dmg" "$DMG"

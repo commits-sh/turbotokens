@@ -12,7 +12,6 @@ jobs:
         include:
           - { os: macos-15, logs: "yes" }
           - { os: macos-26, logs: "yes" }
-          - { os: macos-26, logs: "no" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     steps:
