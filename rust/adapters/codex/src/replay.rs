@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     thread,
 };
 
@@ -12,7 +12,7 @@ use turbotokens_adapter_common::live::snapshot::{SourceFile, Stamp};
 
 use crate::{CodexRawUsage, TimestampMs};
 
-use super::cache::Log;
+use super::cache::{Log, Version};
 use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
 use super::positions::Origin;
 
@@ -20,7 +20,8 @@ pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
     snapshots: HashMap<PathBuf, OnceLock<Snapshot>>,
-    persistent: bool,
+    mode: ReplayMode,
+    invalid: OnceLock<PathBuf>,
     single_thread: bool,
     parents: OnceLock<HashMap<String, Copies>>,
     anonymous: OnceLock<Box<CopyStarts>>,
@@ -30,20 +31,19 @@ pub(super) struct CodexReplayPlan {
 // the fork-time bound are resolved again for each new fork.
 type Segments = Vec<(String, u64)>;
 
-struct Snapshot {
-    segments: Segments,
-    verified: Option<u64>,
-    modified: Option<std::time::SystemTime>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayMode {
+    Cached,
+    Fresh,
+    Pinned,
+    Live,
 }
 
-impl Snapshot {
-    fn from_log(log: &Log) -> Self {
-        Self {
-            segments: segments(log.headers()),
-            verified: log.verified,
-            modified: log.modified,
-        }
-    }
+struct Snapshot {
+    segments: Segments,
+    version: Version,
+    pinned: Option<Arc<Log>>,
+    modified: Option<std::time::SystemTime>,
 }
 
 pub(super) type HeaderCache = HashMap<PathBuf, (Stamp, Segments)>;
@@ -73,7 +73,8 @@ impl CodexReplayPlan {
                 .iter()
                 .map(|(path, _)| (path.clone(), OnceLock::new()))
                 .collect(),
-            persistent: true,
+            mode: ReplayMode::Cached,
+            invalid: OnceLock::new(),
             home_tiers: super::speed::HomeTiers::load(),
             files,
             single_thread,
@@ -94,20 +95,78 @@ impl CodexReplayPlan {
         self
     }
 
-    // A file may first be needed by the report or the lazy header index.
-    // Serialize that first scan, retain only the IDs and offsets, and let
-    // later visits read the packed cache. Never lock across replay lookups.
-    pub(super) fn log(&self, path: &Path) -> Log {
+    // Nothing escapes an attempt until every worker has joined. Rebuild
+    // both the indexes and the caller's aggregation on a lost version.
+    // Retry from source, then pin one packed log per file as a last resort
+    // so even a continuously replaced cache cannot force another restart.
+    pub(super) fn report<T>(
+        mut self,
+        mut run: impl FnMut(&Self) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        loop {
+            let result = run(&self);
+            let Some(path) = self.invalid.take() else {
+                return result;
+            };
+            self.mode = match self.mode {
+                ReplayMode::Cached => ReplayMode::Fresh,
+                ReplayMode::Fresh => ReplayMode::Pinned,
+                ReplayMode::Pinned | ReplayMode::Live => {
+                    return Err(crate::cli_error(format!(
+                        "Codex log kept changing while being read: {}",
+                        path.display()
+                    )));
+                }
+            };
+            self.parents.take();
+            self.anonymous.take();
+            for snapshot in self.snapshots.values_mut() {
+                snapshot.take();
+            }
+        }
+    }
+
+    fn snapshot(&self, path: &Path) -> (&Snapshot, Option<Arc<Log>>) {
         let mut loaded = None;
         let snapshot = self.snapshots[path].get_or_init(|| {
-            let log = Log::load(path, self.persistent);
-            let snapshot = Snapshot::from_log(&log);
-            loaded = Some(log);
-            snapshot
+            let log = Arc::new(Log::load(path, self.mode == ReplayMode::Cached));
+            if matches!(log.version, Version::Unstable) {
+                self.invalid.get_or_init(|| path.to_owned());
+            }
+            loaded = Some(Arc::clone(&log));
+            Snapshot {
+                segments: segments(log.headers()),
+                version: log.version,
+                modified: log.modified,
+                pinned: (self.mode == ReplayMode::Pinned).then_some(log),
+            }
         });
-        loaded
-            .or_else(|| Log::reopen(path, snapshot.verified?, snapshot.modified))
-            .unwrap_or_else(|| Log::load(path, self.persistent))
+        (snapshot, loaded)
+    }
+
+    // Serialize the first scan, whether requested by the report or the
+    // lazy header index. Never lock across replay lookups.
+    pub(super) fn log(&self, path: &Path) -> Arc<Log> {
+        if self.mode == ReplayMode::Live {
+            return Arc::new(Log::load(path, false));
+        }
+        let (snapshot, loaded) = self.snapshot(path);
+        if let Some(log) = loaded.or_else(|| snapshot.pinned.clone()) {
+            return log;
+        }
+        if let Version::Cached(stamp) = snapshot.version
+            && let Some(log) = Log::reopen(path, stamp, snapshot.modified)
+        {
+            return Arc::new(log);
+        }
+        // Eviction alone is harmless if the exact version can be rebuilt.
+        // Cache-off and read-only reports must enforce the same invariant.
+        let log = Log::load(path, self.mode == ReplayMode::Cached);
+        if log.version != snapshot.version || log.modified != snapshot.modified {
+            self.invalid.get_or_init(|| path.to_owned());
+            return Arc::default();
+        }
+        Arc::new(log)
     }
 
     // Only matching session IDs need to reconstruct the context of a
@@ -142,7 +201,7 @@ impl CodexReplayPlan {
 
     // LiveScan creates a plan only when a newly discovered fork or copy needs it.
     pub(super) fn with_cache(mut self, cache: &mut HeaderCache) -> Self {
-        self.persistent = false;
+        self.mode = ReplayMode::Live;
         self.parents.get_or_init(|| self.index(Some(cache)));
         self
     }
@@ -187,8 +246,7 @@ impl CodexReplayPlan {
                         // Live scans retain their lightweight header-only index.
                         file_segments(path, old)
                     } else {
-                        let snapshot = self.snapshots[path]
-                            .get_or_init(|| Snapshot::from_log(&Log::load(path, self.persistent)));
+                        let (snapshot, _) = self.snapshot(path);
                         (None, snapshot.segments.clone())
                     }
                 })

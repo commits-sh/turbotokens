@@ -91,6 +91,15 @@ fn aggregate_groups(
         shared.single_thread,
     )
     .full_report();
+    plan.report(|plan| aggregate_once(file_groups, shared, kind, plan))
+}
+
+fn aggregate_once(
+    file_groups: &[paths::CodexUsageFileGroup],
+    shared: &SharedArgs,
+    kind: AgentReportKind,
+    plan: &CodexReplayPlan,
+) -> Result<BTreeMap<String, CodexGroup>> {
     let timezone = parse_tz(shared.timezone.as_deref()).or_else(|| Some(JiffTimeZone::system()));
     let mut aggregation = CodexAggregation {
         groups: BTreeMap::new(),
@@ -111,7 +120,7 @@ fn aggregate_groups(
                     result = parser::visit_timed_log(
                         &group.dir,
                         &path,
-                        &plan,
+                        plan,
                         &log,
                         parser::ReadMode::Report,
                         |event, position, _| {

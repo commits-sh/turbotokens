@@ -70,6 +70,15 @@ fn load_groups(
         single_thread,
     )
     .full_report();
+    replay_plan.report(|plan| load_once(groups, single_thread, window, plan))
+}
+
+fn load_once(
+    groups: &[CodexUsageFileGroup],
+    single_thread: bool,
+    window: Option<&SharedArgs>,
+    replay_plan: &CodexReplayPlan,
+) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
     let mut dedup = EventDeduper::default();
     let mut detected = false;
     let mut error = None;
@@ -84,7 +93,7 @@ fn load_groups(
                 let mut events = Vec::new();
                 let mut any = false;
                 let result =
-                    visit_codex_session_file(&group.dir, path, &replay_plan, |event, position| {
+                    visit_codex_session_file(&group.dir, path, replay_plan, |event, position| {
                         any = true;
                         if let Some(shared) = window
                             && !super::aggregate::in_window(&event, shared, timezone.as_ref())?

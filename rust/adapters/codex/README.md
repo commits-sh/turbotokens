@@ -58,7 +58,16 @@ must be available and nonzero. Other systems verify file contents as well.
 The source modification time used for headless dates comes from that same
 snapshot. A growing log needs a read of the complete prefix to rule out a
 rewrite. If the hash matches, parsing resumes at the last newline, including
-any unfinished line. Corrupt entries trigger a full scan.
+any unfinished line. Metadata is checked before prefix verification and
+again after EOF. A rewrite, truncation or replacement discards buffered
+bytes and starts a fresh read. A short reported length cannot cap a read.
+Corrupt entries trigger a full scan.
+
+Every use of a parent or copy in a report must match its first version.
+If neither the original projection nor a fresh read supplies that version,
+the report drops its rows and indexes and restarts without disk caching.
+A second restart retains the packed logs for the rest of that report.
+This exceptional path can use memory proportional to the entire history.
 
 Each full discovery removes obsolete rows-v1 entries and rows-v2 entries
 outside the current set of paths. A move to `archived_sessions` therefore
