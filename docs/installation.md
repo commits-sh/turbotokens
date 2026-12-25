@@ -8,7 +8,7 @@ Run `turbotokens --version` on each machine that reads logs. [v1.4.0](https://gi
 
 ## npm and npx
 
-The next release after 1.6.0 works with install scripts disabled.
+Version 1.6.1 and later work with install scripts disabled.
 
 ```sh
 npx turbotokens --last 7

@@ -110,7 +110,7 @@ Switch the table to **Efficiency** for cost per 1,000 output tokens, or export f
 
 ## Install
 
-**npm** · Run `npm install -g turbotokens` to keep the CLI on your PATH. The next release after 1.6.0 works with install scripts blocked. It downloads and verifies the native binary on first use, then checks the cached copy on every run.
+**npm** · Run `npm install -g turbotokens` to keep the CLI on your PATH. Version 1.6.1 and later work with install scripts blocked. It downloads and verifies the native binary on first use, then checks the cached copy on every run.
 
 Using npm 12 with 1.6.0? [Check the install guide](docs/installation.md#npm-and-npx) or download the CLI directly.
 

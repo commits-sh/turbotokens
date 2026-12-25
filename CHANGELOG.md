@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1 · 2026-12-25
+
+- Run `npx turbotokens` without an install script. npm 12 blocks those by default, which ended in a missing-binary message. The first run downloads this version for your computer from the GitHub release, checks it against checksums shipped in the package and keeps it for later runs. Set `TURBOTOKENS_NO_DOWNLOAD=1` to turn the download off.
+- Exit with 141 instead of 0 when the npm launcher's reader closes the pipe early, as in `npx turbotokens | head`.
+- Never replace a published release file. A rerun of the release job stops if the release exists.
+
 ## 1.6.0 · 2026-12-23
 
 - [Estimate chat usage](README.md#chat-exports) from ChatGPT, Claude, DeepSeek and Grok exports with `turbotokens chat import`. Review daily totals by app and model with `--json`. Upload aggregates to commits.sh only with `--push`.
