@@ -678,13 +678,13 @@ pub(super) fn finish_daily_raw_entry_owned(
     let usage = raw.usage;
     let date = interner.intern(raw.timestamp_ms, tz);
     let timestamp = crate::TimestampMs::from_millis(raw.timestamp_ms);
-    let (cost, missing_pricing_model) = cost_and_missing_model_for_usage_at(
+    let (cost, missing_pricing_model) = super::claude_usage_cost(
         raw.model.as_deref(),
         usage,
         raw.cost_usd,
         mode,
         pricing,
-        Some(timestamp),
+        timestamp,
     );
     let model = raw.model.and_then(|model| {
         if model == "<synthetic>" {

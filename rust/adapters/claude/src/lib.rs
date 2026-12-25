@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use crate::{
     LoadedEntry, LoadedFile, PricingMap, Result, Speed, TimestampMs, TokenUsageRaw, UsageEntry,
-    UsageSummary, calculate_cost_at, calculate_cost_for_usage_at,
+    UsageSummary, calculate_cost_for_usage_at,
     cli::{CostMode, SharedArgs},
     debug_log,
     fast::{FxHashMap, SmallIndexVec, suffix_string},
@@ -511,6 +511,28 @@ pub(crate) fn has_usage_object(line: &[u8], usage_marker: &memmem::Finder) -> bo
     })
 }
 
+// Keep missing model names out of the public breakdown, but signal the
+// same unattributed pricing gap to both daily and full-entry accumulators.
+fn claude_usage_cost(
+    model: Option<&str>,
+    usage: TokenUsageRaw,
+    recorded: Option<f64>,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+    timestamp: TimestampMs,
+) -> (f64, Option<String>) {
+    let (cost, missing) =
+        cost_and_missing_model_for_usage_at(model, usage, recorded, mode, pricing, Some(timestamp));
+    if model.is_none()
+        && mode != CostMode::Display
+        && !(mode == CostMode::Auto && recorded.is_some())
+        && total_usage_tokens(usage) > 0
+    {
+        return (cost, Some("<unknown>".to_string()));
+    }
+    (cost, missing)
+}
+
 fn finish_raw_usage_entry(
     raw: RawUsageEntry,
     idents: &UsageFileIdents,
@@ -540,13 +562,13 @@ fn finish_raw_usage_entry(
     };
     let timestamp = TimestampMs::from_millis(raw.timestamp_ms);
     let date = format_date_tz(timestamp, tz);
-    let cost = calculate_cost_at(&data, mode, pricing, Some(timestamp));
-    let missing_pricing_model = missing_pricing_model_for_usage(
+    let (cost, missing_pricing_model) = claude_usage_cost(
         data.message.model.as_deref(),
         data.message.usage,
         data.cost_usd,
         mode,
         pricing,
+        timestamp,
     );
     let usage_limit_reset_time = raw.usage_limit_reset_time_ms.map(TimestampMs::from_millis);
     let model = data.message.model.as_ref().and_then(|model| {
