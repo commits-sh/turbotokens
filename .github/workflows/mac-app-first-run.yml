@@ -10,8 +10,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, logs: "yes" }
-          - { os: macos-26, logs: "yes" }
+          - { os: macos-15, logs: "yes", from: applications }
+          - { os: macos-26, logs: "yes", from: applications }
+          - { os: macos-15, logs: "no", from: dmg }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     steps:
@@ -19,12 +20,13 @@ jobs:
       - name: Install and open the app like a person
         env:
           LOGS: ${{ matrix.logs }}
-          DMG: https://commits.sh/downloads/commits-sh-mac.dmg
-          PAGES: Get_Started Continue Connect… Cancel Continue Continue Continue Start_Using
+          FROM: ${{ matrix.from }}
+          DMG: https://commit-markets-8ott49rfl-zionbet.vercel.app/downloads/commits-sh-mac.dmg
+          PAGES: Get_Started Continue Continue Connect… Cancel Continue Start_Using
         run: bash .github/first-run/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: first-run-${{ matrix.os }}-logs-${{ matrix.logs }}
+          name: first-run-${{ matrix.os }}-${{ matrix.from }}
           path: ${{ runner.temp }}/first-run
           retention-days: 3
