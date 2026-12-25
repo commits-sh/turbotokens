@@ -385,7 +385,7 @@ pub(super) fn visit_timed_file(
 ) -> Result<()> {
     let log = plan.log(path);
     let rows = match mode {
-        ReadMode::Parent { offset, .. } => log.from_offset(offset),
+        ReadMode::Parent { offset, .. } => log.rows_at_offset(offset),
         _ => &log.rows,
     };
     let session_id = codex_session_id(sessions_dir, path);
@@ -1332,7 +1332,7 @@ impl CopyStarts {
             ..Self::default()
         };
         for (path, _, offset) in files.clone() {
-            if let Some(opening) = file_opening(plan.log(path).from_offset(offset), id) {
+            if let Some(opening) = file_opening(plan.log(path).rows_at_offset(offset), id) {
                 starts.entries.entry(opening).or_default();
             }
         }

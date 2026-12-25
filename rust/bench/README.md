@@ -30,6 +30,45 @@ both `models` and `session` JSON against an uncached baseline after each
 synthetic edit. It exercises copies, forks, growing and replaced logs,
 unterminated tails, renames and corrupt cache entries.
 
+### What the repeated reads cost
+
+On December 25, 2026, a synthetic macOS run compared v1.6.0 (`f96575c`)
+and the new reader. Both arm64 release builds used Rust 1.95.0 and the
+same offline pricing snapshot. Each had its own `TURBOTOKENS_CACHE_DIR`.
+The four files contained 65,013,317 bytes in total. Both reports counted
+184 input tokens and 2 output tokens for December 10–12 UTC.
+
+| Warm command | Wall time, old → new | CPU time, old → new | Log bytes read, old → new |
+| --- | ---: | ---: | ---: |
+| `models` | 354.098 → 79.310 ms | 56.791 → 11.331 ms | 127,947,286 → 0 |
+| `session --no-cost` | 305.242 → 71.952 ms | 64.617 → 13.937 ms | 127,947,286 → 0 |
+
+Each command used `--offline --json --timezone UTC --since 20261210 --until 20261212`.
+Times are medians of five alternating warm runs per binary on a busy Mac.
+CPU includes user and system time. A separate trace counted successful
+`read(2)` bytes by file. macOS reported zero physical disk bytes on these
+warm samples. Wall times are sensitive to other work on the machine.
+Including cache reads, the trace recorded 127,947,483 → 2,728 bytes for
+`models` and 127,947,468 → 2,741 bytes for `session --no-cost`.
+
+The Claude file (30,408,893 bytes) hit its cache in both versions. The old
+Codex reader scanned the child (5,243,397 bytes) twice. It read the parent
+(18,874,935 bytes) and its partial copy (10,486,092 bytes) four times each,
+plus 8,192 bytes each to locate opening counters. These passes supplied
+report rows, the session index, parent history and copy context. The new
+reader shared the first scan across those steps. With empty caches,
+`models` read 158,356,179 log bytes in v1.6.0 and 65,013,317 in the new
+build. Appending 182 bytes to the parent caused a single 18,875,117-byte
+read of that file, then zero log bytes on the next run.
+
+With only the parent, v1.6.0 scanned it once per report. Adding the fork
+alone raised that to three scans of the parent and two of the child.
+Repeating both roots and adding a nested symlink in separate trials did
+not add reads. An unterminated Claude log showed a separate cache miss.
+The old reader compared the length through the last newline with the full
+file size, so it read all 30,409,081 bytes on each of two consecutive
+`session` runs. The new reader served the second run from cache.
+
 ## Repeated reports
 
 All numbers below are milliseconds, lower is faster. The release (`baseline` in the raw files) and source build (`turbotokens`) ran alongside the other tools. Each had its own cache.

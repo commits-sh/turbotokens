@@ -198,7 +198,7 @@ impl Log {
         }
     }
 
-    pub(super) fn from_offset(&self, offset: u64) -> &[Record] {
+    pub(super) fn rows_at_offset(&self, offset: u64) -> &[Record] {
         if offset == 0 {
             return &self.rows;
         }
