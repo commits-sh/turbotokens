@@ -24,14 +24,21 @@ fn run_with_stderr(f: &Fixture, args: &[&str]) -> (String, String) {
             cmd.env(name, value);
         }
     }
+    for (key, path) in [
+        ("OPENROUTER_USAGE_DIR", "receipts"),
+        ("T3CODE_STATE_DB", "statev2.sqlite"),
+        ("GROK_BOT_USAGE_CSV", "usage.csv"),
+    ] {
+        let source = f.path(path);
+        if source.exists() {
+            cmd.env(key, source);
+        }
+    }
     let result = cmd
         .current_dir(f.root())
         .env("HOME", f.root())
         .env("USERPROFILE", f.root())
         .env("CLAUDE_CONFIG_DIR", f.root())
-        .env("OPENROUTER_USAGE_DIR", f.path("receipts"))
-        .env("T3CODE_STATE_DB", f.path("statev2.sqlite"))
-        .env("GROK_BOT_USAGE_CSV", f.path("usage.csv"))
         .env("NO_COLOR", "1")
         .env("TZ", "UTC")
         .env("COLUMNS", "120")
@@ -257,4 +264,34 @@ fn weekend_charges_stay_together_until_the_next_monday() {
     assert_eq!(rows[0]["messageCount"], 2);
     assert_eq!(rows[1]["week"], "2026-12-14");
     assert_eq!(rows[1]["messageCount"], 1);
+}
+
+#[test]
+fn claude_session_windows_filter_individual_turns_including_the_end_day() {
+    let f = Fixture::new();
+    let _ = f.write_file("config.json", "{}");
+    let turn = |id: &str, time: &str, input: u64| {
+        json!({"timestamp":time,"sessionId":"alpha","requestId":id,"costUSD":0.02,
+            "message":{"id":id,"model":"sample-model","usage":{"input_tokens":input,"output_tokens":200}}})
+    };
+    let before = turn("a", "2026-12-19T23:59:59Z", 1800);
+    let after = turn("b", "2026-12-20T00:00:01Z", 2800);
+    let _ = f.write_file("projects/demo/alpha.jsonl", format!("{before}\n{after}\n"));
+    for (flag, date, expected) in [("--until", "20261219", 2000), ("--since", "20261220", 3000)] {
+        for command in [
+            vec!["claude", "session"],
+            vec!["session"],
+            vec!["session", "--id", "alpha"],
+        ] {
+            let mut args = command.clone();
+            args.extend([flag, date, "--json"]);
+            let report: Value = serde_json::from_str(&run(&f, &args)).unwrap();
+            if command.contains(&"--id") {
+                assert_eq!(report["totalTokens"], expected);
+                assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+            } else {
+                assert_eq!(report["totals"]["totalTokens"], expected, "{args:?}");
+            }
+        }
+    }
 }
