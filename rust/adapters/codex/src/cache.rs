@@ -268,7 +268,7 @@ impl Log {
         // tail. Bracket it and the scan with the same open-file snapshot.
         // Rewrites and replacements invalidate the buffered prefix.
         let mut first = Some(first);
-        for _ in 0..3 {
+        for attempt in 0..3 {
             let Ok(file) = first.take().unwrap_or_else(|| File::open(path)) else {
                 return Self::default();
             };
@@ -311,6 +311,12 @@ impl Log {
                     return log;
                 }
                 if replaced || after.as_ref() != Some(&snapshot) {
+                    // A log that never holds still must not fail the whole
+                    // report. Use the last complete read, and never save it.
+                    if attempt == 2 {
+                        log.version = Version::InFlight;
+                        return log;
+                    }
                     cache = None;
                     continue;
                 }
@@ -611,6 +617,34 @@ mod tests {
                 _ => panic!("expected headless usage"),
             })
             .sum()
+    }
+
+    #[test]
+    fn a_log_replaced_on_every_read_still_counts_without_saving() {
+        let fixture = fs_fixture!({"log.jsonl": headless(100)});
+        let path = fixture.path("log.jsonl");
+        let cache = fixture.path("cache/result");
+        let meta = path.metadata().unwrap();
+        let reads = std::cell::Cell::new(0);
+        let log = Log::read_source(
+            &path,
+            Some((&cache, (meta.len(), metadata_stamp(&path, &meta).unwrap()))),
+            None,
+            File::open(&path),
+            |file| {
+                reads.set(reads.get() + 1);
+                let mut reader = BufReader::new(file);
+                reader.fill_buf().unwrap();
+                fs::remove_file(&path).unwrap();
+                fs::write(&path, headless(100)).unwrap();
+                reader
+            },
+            |file| SourceState::read(&path, file),
+        );
+        assert_eq!(headless_total(&log), 100);
+        assert_eq!(reads.get(), 3);
+        assert!(log.version == Version::InFlight);
+        assert!(!cache.exists());
     }
 
     #[test]
