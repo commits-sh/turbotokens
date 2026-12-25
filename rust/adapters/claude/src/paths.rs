@@ -5,9 +5,9 @@ use std::{
 
 use memchr::memmem;
 
-use crate::{Result, cli_error, fast::FxHashMap, home, path_utils::expand_home_path};
+use crate::{Result, cli_error, fast::FxHashSet, home, path_utils::expand_home_path};
 use crate::{TimestampMs, parse_ts_timestamp};
-use turbotokens_adapter_common::{collect_usage_files, scan::Listing};
+use turbotokens_adapter_common::collect_usage_files;
 
 pub fn claude_paths() -> Result<Vec<PathBuf>> {
     resolve_claude_paths(false)
@@ -21,24 +21,14 @@ pub(crate) fn claude_watch_paths() -> Result<Vec<PathBuf>> {
 
 fn resolve_claude_paths(watch: bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    let mut seen = FxHashMap::default();
-    // A symlink can name the account or just its projects directory.
-    // Keep the account's slot, but derive merged project and session names
-    // from the real root even if an alias itself lives under "projects".
+    let mut seen = FxHashSet::default();
+    // A symlink can name the same account or just its projects directory.
+    // Preserve the first spelling for session names and displayed paths.
     let mut add = |path: PathBuf, watch_missing: bool| {
         let projects = path.join("projects");
-        if !watch_missing && !projects.is_dir() {
-            return;
-        }
-        let real = projects.canonicalize().unwrap_or(projects);
-        if let Some(&index) = seen.get(&real) {
-            if real.ends_with("projects")
-                && let Some(root) = real.parent()
-            {
-                paths[index] = root.to_owned();
-            }
-        } else {
-            seen.insert(real, paths.len());
+        if (watch_missing || projects.is_dir())
+            && seen.insert(projects.canonicalize().unwrap_or(projects))
+        {
             paths.push(path);
         }
     };
@@ -77,23 +67,15 @@ fn normalize_claude_config_path(raw: &str) -> PathBuf {
 }
 
 pub fn usage_files(paths: &[PathBuf], project_filter: Option<&str>) -> Vec<PathBuf> {
-    list_files(paths, project_filter, None)
-}
-
-pub(super) fn list_files(
-    paths: &[PathBuf],
-    project_filter: Option<&str>,
-    listing: Option<&Listing>,
-) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for path in paths {
         let projects_dir = path.join("projects");
         if let Some(project_filter) =
             project_filter.filter(|filter| is_project_path_segment(filter))
         {
-            collect_root_parallel(&projects_dir.join(project_filter), &mut files, listing);
+            collect_root_parallel(&projects_dir.join(project_filter), &mut files);
         } else {
-            collect_root_parallel(&projects_dir, &mut files, listing);
+            collect_root_parallel(&projects_dir, &mut files);
         }
     }
     files.sort_by_cached_key(|path| path.to_string_lossy().into_owned());
@@ -105,14 +87,7 @@ pub(super) fn list_files(
 /// directories, so the sequential recursive walk is a measurable share of a
 /// warm report. Callers sort the merged list, so discovery order is
 /// irrelevant to the output.
-fn collect_root_parallel(root: &Path, files: &mut Vec<PathBuf>, listing: Option<&Listing>) {
-    if let Some(listing) = listing {
-        listing.watch(root);
-    }
-    let collect = |dir: &Path, files: &mut Vec<PathBuf>| match listing {
-        Some(listing) => listing.collect(dir, files),
-        None => collect_usage_files(dir, files),
-    };
+fn collect_root_parallel(root: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -135,7 +110,7 @@ fn collect_root_parallel(root: &Path, files: &mut Vec<PathBuf>, listing: Option<
         .min(dirs.len());
     if worker_count <= 1 {
         for dir in dirs {
-            collect(&dir, files);
+            collect_usage_files(&dir, files);
         }
         return;
     }
@@ -147,7 +122,7 @@ fn collect_root_parallel(root: &Path, files: &mut Vec<PathBuf>, listing: Option<
             handles.push(scope.spawn(move || {
                 let mut found = Vec::new();
                 for dir in chunk {
-                    collect(dir, &mut found);
+                    collect_usage_files(dir, &mut found);
                 }
                 found
             }));

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
+    path::Path,
 };
 
 use compact_str::CompactString;
@@ -11,7 +12,7 @@ use turbotokens_adapter_common::visit_files_ordered;
 use crate::{
     CodexGroup, CodexModelUsage, CodexServiceTier, CodexTokenUsageEvent, CodexUsageBucket, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
-    format_date_tz, parse_ts_timestamp, parse_tz, week_start,
+    format_date_tz, parse_ts_timestamp, parse_tz, wants_json, week_start,
 };
 
 use super::{parser, paths, positions::Position, replay::CodexReplayPlan};
@@ -47,35 +48,50 @@ pub fn load_groups(
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    CodexReplayPlan::full_report(shared.single_thread, paths::report_files, |groups, plan| {
-        aggregate_once(groups, shared, kind, plan)
-    })
+    let sources = paths::codex_usage_sources()?;
+    if sources.len() == 1 && !wants_json(shared) {
+        return load_groups_from_directory(&sources[0].dir, shared, kind);
+    }
+    load_groups_from_sources(&sources, shared, kind)
 }
 
-#[cfg(test)]
 fn load_groups_from_sources(
     sources: &[paths::CodexUsageSource],
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    CodexReplayPlan::full_report(
-        shared.single_thread,
-        |listing| Ok(paths::collect_groups(sources, Some(listing))),
-        |groups, plan| aggregate_once(groups, shared, kind, plan),
+    aggregate_groups(
+        &paths::collect_deduped_codex_usage_files(sources),
+        shared,
+        kind,
     )
 }
 
-#[cfg(test)]
 pub(super) fn load_groups_from_directory(
-    sessions_dir: &std::path::Path,
+    sessions_dir: &Path,
     shared: &SharedArgs,
     kind: AgentReportKind,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    CodexReplayPlan::full_report(
+    let group = paths::CodexUsageFileGroup {
+        dir: sessions_dir.to_owned(),
+        files: paths::collect_codex_usage_files(sessions_dir),
+    };
+    aggregate_groups(&[group], shared, kind)
+}
+
+fn aggregate_groups(
+    file_groups: &[paths::CodexUsageFileGroup],
+    shared: &SharedArgs,
+    kind: AgentReportKind,
+) -> Result<BTreeMap<String, CodexGroup>> {
+    let plan = CodexReplayPlan::new(
+        file_groups
+            .iter()
+            .map(|group| (group.dir.as_path(), group.files.as_slice())),
         shared.single_thread,
-        |listing| Ok(paths::directory(sessions_dir, listing)),
-        |groups, plan| aggregate_once(groups, shared, kind, plan),
     )
+    .full_report();
+    plan.report(|plan| aggregate_once(file_groups, shared, kind, plan))
 }
 
 fn aggregate_once(
@@ -608,17 +624,10 @@ mod tests {
             (count, explicit.as_str(), true),
             (explicit.as_str(), count, false),
         ] {
-            // The old size-balanced scheduler gave each of its (at most four)
-            // workers a larger copy before assigning the shortest file, a.
-            // Even if only one worker runs at a time, that worker has already
-            // billed the opposite provenance before it can reach a.
-            let f = fs_fixture!({"sessions/a.jsonl": first});
-            for name in ["b", "c", "d", "e"] {
-                let _ = f.write_file(
-                    format!("sessions/{name}.jsonl"),
-                    format!("{}\n{second}", " ".repeat(explicit.len())),
-                );
-            }
+            let f = fs_fixture!({
+                "sessions/a.jsonl": format!("{}\n{first}", " ".repeat(150_000)),
+                "sessions/b.jsonl": second,
+            });
             for single_thread in [true, false] {
                 let shared = SharedArgs {
                     single_thread,

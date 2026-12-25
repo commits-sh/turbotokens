@@ -23,22 +23,20 @@ pub fn run_live(args: &LiveArgs) -> Result<()> {
 }
 
 pub fn run(args: AgentCommandArgs) -> Result<()> {
+    let mut reader = LinkedReader::default();
     let shared = &args.shared;
+    let files = reader.files()?;
+    let (claude_links, codex_links) = reader.counts();
     let pricing = PricingMap::load_with_overrides(
         shared.offline,
         log_level() != Some(0),
         shared.pricing_overrides.iter(),
     );
-    // A native log may move between resolving the links and reading it.
-    // Rebuild the selection and its ordinal labels together on a retry.
-    let read = || -> Result<_> {
-        let mut reader = LinkedReader::default();
-        let files = reader.files()?;
-        let rows = reader.rows(&files, shared, &pricing)?;
-        Ok((rows, reader.counts()))
-    };
-    let (data, (claude_links, codex_links)) = read().or_else(|_| read())?;
-    let mut entries = data.into_iter().map(|row| row.entry).collect::<Vec<_>>();
+    let mut entries = reader
+        .rows(&files, shared, &pricing)?
+        .into_iter()
+        .map(|row| row.entry)
+        .collect::<Vec<_>>();
     let found = entries
         .iter()
         .map(|e| &e.session_id)

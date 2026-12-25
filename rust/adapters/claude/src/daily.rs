@@ -22,61 +22,40 @@ use crate::{
 };
 
 use super::{
-    ReportFiles, advisor_usages_from_line, cache, has_unsupported_null_field, has_usage_object,
-    is_semver_prefix, paths::extract_project, usage_dedupe_hash, visit_files_ordered,
+    advisor_usages_from_line, cache, has_unsupported_null_field, has_usage_object,
+    is_semver_prefix,
+    paths::{claude_paths, extract_project, usage_files},
+    usage_dedupe_hash, visit_files_ordered,
 };
 
 pub(super) fn load_daily_summaries_inner(
     shared: &SharedArgs,
-    files: ReportFiles<'_>,
     project_filter: Option<&str>,
     group_by_project: bool,
-) -> Result<(Vec<UsageSummary>, bool)> {
-    if files.paths.is_empty() {
-        return Ok((Vec::new(), true));
+) -> Result<Vec<UsageSummary>> {
+    let paths = claude_paths()?;
+    let files = usage_files(&paths, project_filter);
+    if project_filter.is_none() {
+        cache::prune(&files);
     }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Repeat reports over an unchanged dataset are served from the report
+    // cache: the key folds in the file list, file metadata stamps, every arg that
+    // affects loading, and the binary build (embedded pricing can change
+    // between builds). Online mode is excluded because a pricing refresh would
+    // make a cached report stale.
     let tz = parse_tz(shared.timezone.as_deref()).unwrap_or_else(JiffTimeZone::system);
-    if files.retry {
-        return daily_summaries(shared, files, project_filter, group_by_project, &tz);
-    }
-    cached_summaries(
-        "claude-daily",
-        || daily_report_key(shared, files.paths, project_filter, group_by_project, &tz),
-        || daily_summaries(shared, files, project_filter, group_by_project, &tz),
-    )
-}
-
-// Both readers must veto publication on a failed read, even when the
-// metadata before and after the attempt is identical.
-fn cached_summaries(
-    kind: &str,
-    key: impl Fn() -> Option<u64>,
-    load: impl FnOnce() -> Result<(Vec<UsageSummary>, bool)>,
-) -> Result<(Vec<UsageSummary>, bool)> {
-    let before = key();
-    if let Some(key) = before
-        && let Some(rows) =
-            cache::read_report_blob(kind, key).and_then(|bytes| decode_summaries(&bytes))
+    let report_key = daily_report_key(shared, &files, project_filter, group_by_project, &tz);
+    if let Some(key) = report_key
+        && let Some(summaries) =
+            cache::read_report_blob("claude-daily", key).and_then(|bytes| decode_summaries(&bytes))
     {
-        return Ok((rows, true));
+        return Ok(summaries);
     }
-    let (rows, complete) = load()?;
-    if complete && let Some(before) = before {
-        if key() != Some(before) {
-            return Ok((rows, false));
-        }
-        cache::write_report_blob(kind, before, &encode_summaries(&rows));
-    }
-    Ok((rows, complete))
-}
 
-fn daily_summaries(
-    shared: &SharedArgs,
-    files: ReportFiles<'_>,
-    project_filter: Option<&str>,
-    group_by_project: bool,
-    tz: &JiffTimeZone,
-) -> Result<(Vec<UsageSummary>, bool)> {
     let pricing = if shared.mode == CostMode::Display {
         None
     } else {
@@ -91,9 +70,9 @@ fn daily_summaries(
     let mut deduped_indexes: FxHashMap<u64, SmallIndexVec> = FxHashMap::default();
     let mut deduped = Vec::new();
     visit_files_ordered(
-        files.paths,
+        &files,
         shared.single_thread,
-        |file| read_daily_usage_file(file, Some(tz), mode, pricing.as_ref(), files.retry),
+        |file| read_daily_usage_file(file, Some(&tz), mode, pricing.as_ref()),
         |loaded_file| {
             let Some(loaded_file) = loaded_file else {
                 complete = false;
@@ -152,37 +131,48 @@ fn daily_summaries(
             })
             .collect()
     };
-    Ok((summaries, complete))
+    if complete
+        && let Some(key) = report_key
+        && daily_report_key(shared, &files, project_filter, group_by_project, &tz) == Some(key)
+    {
+        cache::write_report_blob("claude-daily", key, &encode_summaries(&summaries));
+    }
+    Ok(summaries)
 }
 
-/// Period reports use the full-entry parser, which differs from daily
-/// for agent-progress wrappers. Never share a derived cache between them.
+/// Both period reports bucket the same unfiltered days. Their original
+/// full-entry parser differs from the daily fast path for agent-progress
+/// wrappers, so the two caches must never share an entry.
 pub(super) fn load_period_days(
     shared: &SharedArgs,
-    files: ReportFiles<'_>,
-) -> Result<(Vec<UsageSummary>, bool)> {
-    if files.paths.is_empty() {
-        return Ok((Vec::new(), true));
+    files: &[PathBuf],
+) -> Result<Vec<UsageSummary>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
     }
+    const KIND: &str = "claude-periods";
     let tz = parse_tz(shared.timezone.as_deref()).unwrap_or_else(JiffTimeZone::system);
-    if files.retry {
-        return period_days(shared, files);
+    let key = daily_report_key(shared, files, None, false, &tz);
+    if let Some(key) = key
+        && let Some(days) =
+            cache::read_report_blob(KIND, key).and_then(|bytes| decode_summaries(&bytes))
+    {
+        return Ok(days);
     }
-    cached_summaries(
-        "claude-periods",
-        || daily_report_key(shared, files.paths, None, false, &tz),
-        || period_days(shared, files),
-    )
-}
 
-fn period_days(shared: &SharedArgs, files: ReportFiles<'_>) -> Result<(Vec<UsageSummary>, bool)> {
     let (entries, complete) = super::load_entries_from_files(shared, None, files)?;
     let days = crate::summarize_by_key(
         &entries,
         |entry| entry.date.clone(),
         |date| (date.to_string(), None),
     )?;
-    Ok((days, complete))
+    if complete
+        && let Some(key) = key
+        && daily_report_key(shared, files, None, false, &tz) == Some(key)
+    {
+        cache::write_report_blob(KIND, key, &encode_summaries(&days));
+    }
+    Ok(days)
 }
 
 /// Folds everything that can change the daily report into one hash. Returns
@@ -541,10 +531,9 @@ pub(super) fn read_daily_usage_file(
     tz: Option<&JiffTimeZone>,
     mode: CostMode,
     pricing: Option<&PricingMap>,
-    retry: bool,
 ) -> Option<DailyLoadedFile> {
     let project: Arc<str> = Arc::from(extract_project(path));
-    let (_, raw_entries) = super::read_records(path, retry)?;
+    let (_, raw_entries) = super::read_records(path)?;
     let mut loaded_file = DailyLoadedFile {
         entries: Vec::with_capacity(raw_entries.len()),
     };
@@ -1038,65 +1027,6 @@ mod tests {
     };
     use crate::TokenUsageRaw;
     use crate::cache::{Reader, Writer};
-
-    #[test]
-    fn incomplete_file_load_vetoes_period_and_daily_cache_publication() {
-        use turbotokens_test_support::{EnvVarsGuard, Fixture};
-        let f = Fixture::new();
-        let root = f.path("cache");
-        let _env = EnvVarsGuard::set_many([
-            ("TURBOTOKENS_CACHE_DIR", Some(root.clone().into_os_string())),
-            ("TURBOTOKENS_CACHE", None),
-        ]);
-        let args = super::SharedArgs {
-            mode: super::CostMode::Display,
-            offline: true,
-            ..Default::default()
-        };
-        let row = r#"{"timestamp":"2026-12-11T12:00:00Z","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#;
-        let good = f.write_file("projects/a/good.jsonl", row);
-        for kind in ["claude-daily", "claude-periods"] {
-            let missing = f.path(format!("projects/a/{kind}.jsonl"));
-            let files = super::ReportFiles {
-                paths: &[good.clone(), missing.clone()],
-                retry: false,
-            };
-            // Hold the key fixed to simulate an I/O failure invisible to stat.
-            // A changing key would hide a missing publication guard.
-            let read = || {
-                super::cached_summaries(
-                    kind,
-                    || Some(42),
-                    || {
-                        if kind == "claude-daily" {
-                            super::daily_summaries(
-                                &args,
-                                files,
-                                None,
-                                false,
-                                &jiff::tz::TimeZone::UTC,
-                            )
-                        } else {
-                            super::period_days(&args, files)
-                        }
-                    },
-                )
-                .unwrap()
-            };
-            let (partial, complete) = read();
-            assert!(!complete);
-            assert_eq!(partial[0].input_tokens, 100);
-            assert!(super::cache::read_report_blob(kind, 42).is_none(), "{kind}");
-            std::fs::write(missing, row).unwrap();
-            let (_, complete) = read();
-            assert!(complete);
-            let saved = super::cache::read_report_blob(kind, 42).unwrap();
-            assert_eq!(
-                super::decode_summaries(&saved).unwrap()[0].input_tokens,
-                200
-            );
-        }
-    }
 
     #[test]
     fn report_cache_key_tracks_replacement_with_preserved_size_and_mtime() {

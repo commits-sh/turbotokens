@@ -11,7 +11,10 @@ use crate::{
 
 use super::{
     parser::visit_codex_session_file,
-    paths::{self, CodexUsageFileGroup},
+    paths::{
+        CodexUsageFileGroup, CodexUsageSource, codex_usage_sources, collect_codex_usage_files,
+        collect_deduped_codex_usage_files,
+    },
     replay::CodexReplayPlan,
 };
 
@@ -19,20 +22,17 @@ pub fn load_codex_events_from_directory(
     sessions_dir: &Path,
     single_thread: bool,
 ) -> Result<Vec<CodexTokenUsageEvent>> {
-    CodexReplayPlan::full_report(
-        single_thread,
-        |listing| Ok(paths::directory(sessions_dir, listing)),
-        |groups, plan| load_once(groups, single_thread, None, plan),
-    )
-    .map(|(events, _)| events)
+    let files = collect_codex_usage_files(sessions_dir);
+    let group = CodexUsageFileGroup {
+        dir: sessions_dir.to_owned(),
+        files,
+    };
+    load_groups(&[group], single_thread, None).map(|(events, _)| events)
 }
 
 pub fn load_codex_events(shared: &SharedArgs) -> Result<Vec<CodexTokenUsageEvent>> {
     progress::track_usage_load(progress::UsageLoadAgent("Codex"), shared.json, || {
-        CodexReplayPlan::full_report(shared.single_thread, paths::report_files, |groups, plan| {
-            load_once(groups, shared.single_thread, None, plan)
-        })
-        .map(|(events, _)| events)
+        load_codex_events_from_sources(&codex_usage_sources()?, shared.single_thread)
     })
 }
 
@@ -41,23 +41,36 @@ pub fn load_codex_events(shared: &SharedArgs) -> Result<Vec<CodexTokenUsageEvent
 /// the detection bit even when every event falls outside the selected dates.
 pub fn load_window_events(shared: &SharedArgs) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
     progress::track_usage_load(progress::UsageLoadAgent("Codex"), shared.json, || {
-        CodexReplayPlan::full_report(shared.single_thread, paths::report_files, |groups, plan| {
-            load_once(groups, shared.single_thread, Some(shared), plan)
-        })
+        let groups = collect_deduped_codex_usage_files(&codex_usage_sources()?);
+        load_groups(&groups, shared.single_thread, Some(shared))
     })
 }
 
-#[cfg(test)]
 fn load_codex_events_from_sources(
-    sources: &[paths::CodexUsageSource],
+    sources: &[CodexUsageSource],
     single_thread: bool,
 ) -> Result<Vec<CodexTokenUsageEvent>> {
-    CodexReplayPlan::full_report(
+    load_groups(
+        &collect_deduped_codex_usage_files(sources),
         single_thread,
-        |listing| Ok(paths::collect_groups(sources, Some(listing))),
-        |groups, plan| load_once(groups, single_thread, None, plan),
+        None,
     )
     .map(|(events, _)| events)
+}
+
+fn load_groups(
+    groups: &[CodexUsageFileGroup],
+    single_thread: bool,
+    window: Option<&SharedArgs>,
+) -> Result<(Vec<CodexTokenUsageEvent>, bool)> {
+    let replay_plan = CodexReplayPlan::new(
+        groups
+            .iter()
+            .map(|group| (group.dir.as_path(), group.files.as_slice())),
+        single_thread,
+    )
+    .full_report();
+    replay_plan.report(|plan| load_once(groups, single_thread, window, plan))
 }
 
 fn load_once(

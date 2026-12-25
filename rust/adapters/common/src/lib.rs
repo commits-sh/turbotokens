@@ -11,7 +11,6 @@ pub mod live;
 pub mod period;
 pub mod recorded;
 pub mod report;
-pub mod scan;
 
 pub use report::print_table_for_agent;
 
@@ -20,18 +19,6 @@ pub fn collect_usage_files(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 pub fn collect_files_with_extension(dir: &Path, extension: &str, files: &mut Vec<PathBuf>) {
-    collect_tracked(dir, extension, files, None);
-}
-
-fn collect_tracked(
-    dir: &Path,
-    extension: &str,
-    files: &mut Vec<PathBuf>,
-    listing: Option<&scan::Listing>,
-) {
-    if let Some(listing) = listing {
-        listing.watch(dir);
-    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -44,7 +31,7 @@ fn collect_tracked(
         if file_type.is_file() && path.extension().is_some_and(|ext| ext == extension) {
             files.push(path);
         } else if file_type.is_dir() {
-            collect_tracked(&path, extension, files, listing);
+            collect_files_with_extension(&path, extension, files);
         }
     }
 }
