@@ -12,6 +12,8 @@ const runtime = process.env.TURBOTOKENS_TEST_NODE || process.execPath;
 
 const pkg = require("../package.json");
 const arch = execFileSync(runtime, ["-p", "process.arch"], { encoding: "utf8" }).trim();
+// A translated runtime (e.g. Rosetta) can take longer to start than native Node.
+const timeout = arch === process.arch ? 15000 : 60000;
 const target = `${process.platform}-${arch}`;
 const name = `@commits-sh/turbotokens-${target}`;
 
@@ -46,7 +48,7 @@ function fixture(t, installBinary = true) {
 
 function run(launcher, args, options = {}) {
   return spawnSync(runtime, [launcher, ...args], {
-    encoding: "utf8", timeout: 15000, ...options,
+    encoding: "utf8", timeout, ...options,
   });
 }
 
@@ -128,7 +130,7 @@ test("preserves a signal from the native child", { skip: process.platform === "w
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
   test(`forwards ${signal} sent only to the launcher and waits for cleanup`, {
-    skip: process.platform === "win32", timeout: 30000,
+    skip: process.platform === "win32", timeout: timeout * 2,
   }, async (t) => {
     const { directory, launcher } = fixture(t);
     const cleanupFile = path.join(directory, "cleaned-up");
@@ -142,7 +144,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
         }, 25);
       });
       process.stdout.write(String(process.pid));
-      setTimeout(() => process.exit(1), 30000);
+      setTimeout(() => process.exit(1), ${timeout * 2});
     `;
     const wrapper = spawn(runtime, [launcher, "-e", code, cleanupFile, signal], {
       stdio: ["ignore", "pipe", "pipe"],

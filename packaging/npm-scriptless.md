@@ -70,6 +70,38 @@ npm 11 and earlier: npm install -g turbotokens --ignore-scripts=false
 Native downloads: https://github.com/commits-sh/turbotokens/releases/latest
 ```
 
+## Packed results
+
+On macOS arm64, Node 22.23.2 and npm 10.9.8 packed the verified 1.6.0
+executables and the revised launcher from commit `0c28cc3`. The npm set
+digest was `025534bae13542f5ede1ce848c180b8856e24f4c9bdd836f7bc45f4b2187e303`.
+Repeating `node packaging/verify-npm.mjs 1.6.0 "$out"` in a fresh directory
+with Node 24.24.0 and npm 11.21.3 produced the same seven digests.
+This is local test evidence only. The next release needs its own version,
+review and set digest.
+
+| Tarball | Compressed bytes |
+| --- | ---: |
+| turbotokens | 5,187 |
+| darwin-arm64 | 3,993,962 |
+| darwin-x64 | 4,363,640 |
+| linux-arm64 | 4,333,627 |
+| linux-x64 | 4,626,186 |
+| win32-arm64 | 3,688,938 |
+| win32-x64 | 4,108,025 |
+
+The local registry saw requests for just the wrapper and darwin-arm64 tarballs
+(3,999,149 bytes combined) from npm, pnpm, Yarn 4 and Bun. Yarn Classic
+requested all seven (25,128,077 bytes) and linked two. These are distinct
+tarballs requested, excluding metadata and repeat requests.
+
+All clients launched the native version. The npm smoke test also checked
+that a modified executable and an absent platform package both failed.
+A separate synthetic report from the Apple silicon launcher matched the
+Intel macOS binary under Rosetta byte for byte (830 bytes, 370 tokens).
+Only macOS binaries ran locally. Linux and Windows execution remains a CI
+check. The [Linux workflow](linux.md) covers both glibc and musl distributions.
+
 ## Repeating the packed checks
 
 Run `node packaging/smoke-npm.mjs` for the host-only test. For the full set,
@@ -85,12 +117,327 @@ printed loopback URL. Put the selected package manager on PATH.
 ```sh
 export HOME="$PWD/home" npm_config_registry="$registry" npm_config_ignore_scripts=true
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
+export npm_config_loglevel=error npm_config_progress=false CI=1 NO_PROXY=127.0.0.1
 export npm_config_prefix="$HOME/prefix" npm_config_cache="$HOME/cache"
-export YARN_REGISTRY="$registry" BUN_CONFIG_REGISTRY="$registry"
-mkdir -p "$npm_config_prefix"
+export BUN_CONFIG_REGISTRY="$registry"
+mkdir -p "$npm_config_prefix/lib/node_modules"
 printf '{"name":"probe","version":"1.0.0","private":true}\n' > package.json
 ```
 
-For Yarn Modern use `YARN_NPM_REGISTRY_SERVER="$registry"`,
+After each global install, prepend `$npm_config_prefix/bin` to PATH for the
+version check. Keep the original PATH free of existing Turbo Tokens binaries.
+For pnpm, set `registry` to the same URL in the project's `.npmrc` and
+`ignore-scripts=true`. For Bun, use a fresh `BUN_INSTALL_CACHE_DIR` and set
+`[install]` → `registry` in `bunfig.toml` to the same URL.
+For Yarn Classic, export `YARN_REGISTRY="$registry"` and set `packageManager`
+to `yarn@1.22.22` in the disposable project if a parent directory specifies
+another manager. For Yarn Modern use `YARN_NPM_REGISTRY_SERVER="$registry"`,
 `YARN_UNSAFE_HTTP_WHITELIST=127.0.0.1` and `YARN_ENABLE_SCRIPTS=false`.
 Only the synthetic registry uses HTTP. Registry writes are disabled.
+
+## Local runs against packed tarballs
+
+The transcripts below show the commands and trimmed output, with stderr
+before stdout for each command and temporary pnpm home paths shown as
+`$HOME`. npm 9 initially failed to inspect an empty global prefix, so the
+fixture now creates its standard library directory. Yarn Classic initially
+inherited a pnpm declaration from a parent directory. Its rerun pins the
+manager in the test project. Neither fix changes the installed packages.
+
+The default-policy npm 12 run unset `npm_config_ignore_scripts` and used one
+synthetic Claude entry. All other runs disabled scripts. The upgrade used the
+published tarball as `old.tgz`, added a stale `vendor/turbotokens` file and
+installed the local registry's `latest` into the same prefix. The old
+`install.js` was gone and the new launcher worked. Both packages deliberately
+had version 1.6.0. A public upgrade to a higher version has yet to ship.
+
+### npm 9
+
+```text
+$ npm --version
+9.9.4
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 806ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 1s
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 613ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### npm 10
+
+```text
+$ npm --version
+10.9.8
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 304ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 431ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 463ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### npm 11
+
+```text
+$ npm --version
+11.21.3
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 558ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 1s
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 648ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### npm 12.0
+
+```text
+$ npm --version
+12.0.0
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 768ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 650ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 436ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### npm 12.2
+
+```text
+$ npm --version
+12.2.3
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 418ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 671ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 551ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### npm 12 with default script policy
+
+```text
+$ npm --version
+12.2.3
+$ npx turbotokens
+╭────────────────────────────────────────────╮
+│                                            │
+│  Coding (Agent) CLI Usage Report - Daily   │
+│              Detected: Claude              │
+│                                            │
+╰────────────────────────────────────────────╯
+
+┌───────────┬──────────────┬───────────┬──────────┬──────────┬──────────────┬────────────┬──────────────┬────────────┐
+│ Date      │ Agent        │ Models    │    Input │   Output │ Cache Create │ Cache Read │ Total Tokens │ Cost (USD) │
+├───────────┼──────────────┼───────────┼──────────┼──────────┼──────────────┼────────────┼──────────────┼────────────┤
+│ 2026-12-… │ All          │           │      100 │      200 │           30 │         40 │          370 │      $0.12 │
+├───────────┼──────────────┼───────────┼──────────┼──────────┼──────────────┼────────────┼──────────────┼────────────┤
+│           │ - Claude     │ -         │      100 │      200 │           30 │         40 │          370 │      $0.12 │
+│           │              │ sonnet-4  │          │          │              │            │              │            │
+├───────────┼──────────────┼───────────┼──────────┼──────────┼──────────────┼────────────┼──────────────┼────────────┤
+│ Total     │              │           │      100 │      200 │           30 │         40 │          370 │      $0.12 │
+└───────────┴──────────────┴───────────┴──────────┴──────────┴──────────────┴────────────┴──────────────┴────────────┘
+$ npx turbotokens --version
+turbotokens 1.6.0
+$ npm install -g turbotokens
+added 2 packages in 793ms
+$ turbotokens --version
+turbotokens 1.6.0
+$ npm install turbotokens
+added 2 packages in 556ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+$ npm ci --offline
+added 2 packages in 491ms
+$ ./node_modules/.bin/turbotokens --version
+turbotokens 1.6.0
+```
+
+### Replacing the published 1.6.0 installation
+
+```text
+$ npm install -g ./old.tgz
+added 1 package in 333ms
+$ npm install -g turbotokens@latest
+added 1 package, and changed 1 package in 849ms
+$ turbotokens --version
+turbotokens 1.6.0
+```
+
+### pnpm 10
+
+```text
+$ pnpm --version
+10.34.10
+$ pnpm add --ignore-scripts turbotokens
+$ pnpm exec turbotokens --version
+turbotokens 1.6.0
+```
+
+### pnpm 11
+
+```text
+$ pnpm --version
+11.29.1
+$ pnpm add --ignore-scripts turbotokens
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages: +2
+++
+Packages are cloned from the content-addressable store to the virtual store.
+  Content-addressable store is at: $HOME/pnpm/store/v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 7, reused 0, downloaded 2, added 2, done
+
+dependencies:
++ turbotokens 1.6.0
+
+Done in 1.1s using pnpm v11.29.1
+$ pnpm exec turbotokens --version
+turbotokens 1.6.0
+```
+
+### pnpm 12
+
+```text
+$ pnpm --version
+12.30.1
+$ pnpm add --ignore-scripts turbotokens
+Progress: resolved 0, reused 0, downloaded 1, added 0
+Packages are cloned from the content-addressable store to the virtual store.
+  Content-addressable store is at: $HOME/pnpm/store/v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 2, reused 0, downloaded 2, added 2, done
+Packages: +2 (100% downloaded)
+↓↓
+
+dependencies:
++ turbotokens 1.6.0
+
+Done in 201ms using pnpm v12.30.1
+$ pnpm exec turbotokens --version
+turbotokens 1.6.0
+```
+
+### Yarn Classic
+
+```text
+$ yarn --version
+1.22.22
+$ yarn add --ignore-scripts --no-progress turbotokens
+warning ../../../../package.json: No license field
+warning Ignored scripts due to flag.
+yarn add v1.22.22
+info No lockfile found.
+[1/4] Resolving packages...
+[2/4] Fetching packages...
+[3/4] Linking dependencies...
+[4/4] Building fresh packages...
+success Saved lockfile.
+success Saved 2 new dependencies.
+info Direct dependencies
+└─ turbotokens@1.6.0
+info All dependencies
+├─ @commits-sh/turbotokens-darwin-arm64@1.6.0
+└─ turbotokens@1.6.0
+Done in 1.42s.
+$ yarn --silent turbotokens --version
+warning ../../../../package.json: No license field
+turbotokens 1.6.0
+```
+
+### Yarn Plug’n’Play
+
+```text
+$ yarn --version
+4.19.0
+$ yarn add turbotokens
+➤ YN0000: · Yarn 4.19.0
+➤ YN0000: ┌ Resolution step
+➤ YN0085: │ + turbotokens@npm:1.6.0, and 6 more.
+➤ YN0000: └ Completed
+➤ YN0000: ┌ Fetch step
+➤ YN0013: │ 2 packages were added to the project (+ 7.3 MiB).
+➤ YN0000: └ Completed
+➤ YN0000: ┌ Link step
+➤ YN0000: └ Completed
+➤ YN0000: · Done in 0s 235ms
+$ yarn turbotokens --version
+turbotokens 1.6.0
+```
+
+### Bun
+
+```text
+$ bun --version
+1.3.11
+$ bun add --ignore-scripts turbotokens
+Resolving dependencies
+Resolved, downloaded and extracted [18]
+Saved lockfile
+bun add v1.3.11 (af24e281)
+
+installed turbotokens@1.6.0 with binaries:
+ - turbotokens
+
+2 packages installed [144.00ms]
+$ bunx turbotokens --version
+turbotokens 1.6.0
+$ bunx --bun turbotokens --version
+turbotokens 1.6.0
+```
+
+### Intel macOS compatibility
+
+The older runtime check used a separate pack under Intel Node 14.14.0 and
+npm 6.14.8 on PATH, with Node 22 as the test runner. The smoke test sets
+`npm_config_ignore_scripts=true` and exercises both installed shims. It skips
+npm 6's standalone npx. Two launcher tests initially exceeded 15 seconds
+under translation. All 11 passed with the longer cross-architecture timeout.
+
+```text
+$ "$runner" packaging/smoke-npm.mjs
+npm 6.14.8 • local and global shims passed for darwin-x64
+Rejected a modified executable and a missing platform package
+```

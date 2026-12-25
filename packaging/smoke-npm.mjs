@@ -35,7 +35,8 @@ try {
     return stdout.trim();
   };
 
-  mkdirSync(prefix);
+  // npm 9's npx inspects the global lib directory before its first install.
+  mkdirSync(join(prefix, 'lib', 'node_modules'), { recursive: true });
   writeFileSync(join(temporary, 'package.json'), '{"name":"smoke","private":true}');
   const npm = await run('npm', '--version');
   // npm 6 ships the old standalone npx. Its local and global shims are covered below.
