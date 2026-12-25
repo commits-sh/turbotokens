@@ -1,7 +1,7 @@
 {
   "name": "turbotokens",
   "version": "1.6.0",
-  "description": "Track live token usage, model costs and cache reuse for Claude Code, Codex, Antigravity and other AI coding agents with a native Rust CLI.",
+  "description": "Track token usage and estimated costs from local Claude Code, Codex and Gemini CLI logs. Watch live in the terminal or export JSON.",
   "keywords": [
     "claude-code",
     "codex",
@@ -39,12 +39,12 @@
     "turbotokens": "bin/turbotokens.js"
   },
   "scripts": {
-    "postinstall": "node install.js",
-    "test": "node --test test/*.test.cjs"
+    "test": "node --test --test-concurrency=2 test/*.test.cjs"
   },
   "files": [
-    "install.js",
     "checksums.json",
+    "bin/download.js",
+    "binary-checksums.json",
     "bin/turbotokens.js",
     "LICENSE",
     "README.md"

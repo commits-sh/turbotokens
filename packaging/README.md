@@ -1,21 +1,22 @@
 # Release packaging
 
-The Rust version in `rust/Cargo.toml` is the binary's source of truth. The npm wrapper and Homebrew formula must match the published release they download.
+The Rust version in `rust/Cargo.toml` is the binary's source of truth. The npm wrapper and Homebrew formula must match the published native release.
 
 ## Before publishing
 
 1. Run the workspace tests, Clippy, and formatting checks under `rust/`.
-2. Push the version tag to build all six release assets in `.github/workflows/release.yml`.
+2. Push the version tag to build all six release assets in `.github/workflows/release.yml`. The workflow only creates releases. Inspect interrupted uploads for a draft. Never overwrite public binaries or their pinned checksums on a rerun.
 3. Download the release assets and verify their SHA-256 digests against GitHub's release metadata.
 4. Update all four checksums in `Formula/turbotokens.rb` and all six in `npm/checksums.json`. Set the formula and npm package versions to the release version.
 5. Run the packaging tests from the repository root:
 
 ```sh
 python3 -m unittest discover -s packaging/tests -v
-node packaging/smoke-npm.cjs
+npm test --prefix npm
+node packaging/smoke-npm.mjs
 ```
 
-The npm smoke test packs the package, installs it in a temporary directory, exercises the executable shim, and checks missing-binary and checksum-failure handling. It downloads the published GitHub release binary, so help assertions must match that release, not unreleased commands on `main`. It works on macOS, Linux, and Windows. The shell tests use a local archive and require a Unix shell.
+The npm smoke test serves the packed launcher and any selected host package from a temporary read-only registry. It exercises npx and local and global installs with scripts blocked, then checks offline use and handling of missing or damaged binaries. It uses the published GitHub release binary, so help assertions must match that release, not unreleased commands on `main`. It works on macOS, Linux, and Windows. The shell tests use a local archive and require a Unix shell.
 
 ## Homebrew
 
@@ -31,25 +32,45 @@ The formula includes macOS and Linux builds for arm64 and x64. Mirror the verifi
 
 ## npm
 
-Commits publishes the existing [`turbotokens` package](https://www.npmjs.com/package/turbotokens) from this repository. The tarball contains a downloader and a Node launcher. Its six SHA-256 pins tie the installer to the native release. The binary goes into `vendor/` at install time.
+### Release order
 
-From a clean checkout of reviewed `main`, use Node 24.24.0 and its bundled npm on macOS or Linux. Run the packaging tests above, then check the version, release checksums and contents of the exact tarball you plan to publish.
+1. Use a **new**, reviewed Rust release after 1.6.0. The published `turbotokens@1.6.0` is immutable. Never try to ship the changed wrapper at that version. The [native workflow](../.github/workflows/release.yml) still runs first. It uploads six archives, `SHA256SUMS`, `binary-checksums.json` and the pricing record.
+2. Update the formula, archive pins and wrapper version. Copy the verified release's `binary-checksums.json` to `npm/`. **For 1.6.1 use `node packaging/npm-mode.mjs download`**. This leaves `optionalDependencies` absent. Only the existing unscoped package is published. No owner setup is needed. Review and merge the changes before dispatch.
+
+3. From a clean checkout of that reviewed `main` revision on Linux or macOS, use Node 24.24.0 and its bundled npm, as in [npm-publish.yml](../.github/workflows/npm-publish.yml). Run the packaging checks above. Then generate the complete npm set in a fresh directory.
 
 ```sh
 version=$(node -p 'require("./npm/package.json").version')
 out=$(mktemp -d)
 node packaging/verify-npm.mjs "$version" "$out"
-tar -tzf "$out/turbotokens-$version.tgz"
+(cd "$out" && shasum -a 256 -c SHA256SUMS)
+node packaging/smoke-npm.mjs "$out"
+for file in "$out"/*.tgz; do
+  tar -tvzf "$file"
+  tar -xOzf "$file" package/package.json
+done
 ```
 
-Review those six files and the SHA-256 printed by the verifier. In [Publish Turbo Tokens to npm](https://github.com/commits-sh/turbotokens/actions/workflows/npm-publish.yml), choose **Run workflow** on `main`. Enter the exact version and digest. A checksum or content mismatch stops publication. npm trusts only this workflow through [GitHub Actions OIDC](https://docs.npmjs.com/trusted-publishers/). It publishes the verified tarball with provenance and needs no stored npm token.
+The verifier checks all six archives and executable pins in both modes. Review the wrapper's manifest, README, license, two scripts and two sets of pins. In platform mode also review the six native packages, each with just its manifest, MIT license and executable. Confirm executable modes. Record the last printed digest, **the SHA-256 of the npm set's SHA256SUMS**, even for a single tarball. Do not enter a tarball hash or the native archive list's hash.
 
-Verify the publisher, integrity and provenance, then run the public package outside the checkout. With npm 12 add `--allow-scripts=turbotokens` after `npx`.
+### Future platform packages
+
+The sole switch is `optionalDependencies` in `npm/package.json`. Leave it absent until the owner has established all six public `@commits-sh/turbotokens-{darwin,linux,win32}-{arm64,x64}` packages and their trusted publishers for this repository's `npm-publish.yml`. Only then run `node packaging/npm-mode.mjs platforms` after setting the wrapper version. This writes all six exact pins. Repeat after each version change. Use `node packaging/npm-mode.mjs download` to return to one package before review. CI exercises both modes. Neither uses install scripts.
+
+### Dispatch and verify
+
+In [Publish Turbo Tokens to npm](https://github.com/commits-sh/turbotokens/actions/workflows/npm-publish.yml), choose **Run workflow** on `main`. Enter the exact version and the reviewed **set** digest. The workflow rebuilds the set, checks every byte against review, preflights the selected versions and publishes with provenance using the existing GitHub Actions trusted publisher. In platform mode it publishes native packages first, then rechecks all six registry manifests and downloads all six tarballs to compare with the reviewed bytes immediately before publishing the wrapper.
+
+For a partial failure, check registry propagation and the trusted publisher for the affected package. If the wrapper is absent, rerun with the same revision, version and digest. Matching platforms are reused. A conflicting immutable version requires a fresh coordinated release. If the wrapper exists, verify it directly before taking any other action.
 
 ```sh
-npm view "turbotokens@$version" author _npmUser dist.integrity dist.attestations
-(cd "$out" && npx --yes "turbotokens@$version" --version)
+for name in $(node -p 'Object.keys(require("./npm/package.json").optionalDependencies ?? {}).join(" ")') turbotokens; do
+  npm view "$name@$version" author _npmUser dist.integrity dist.attestations
+done
+(cd "$out" && npx "turbotokens@$version" --version && npx turbotokens --version)
 ```
+
+See [the design comparison and local registry results](npm-scriptless.md).
 
 ## Direct downloads
 
