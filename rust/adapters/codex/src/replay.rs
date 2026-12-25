@@ -12,12 +12,15 @@ use turbotokens_adapter_common::live::snapshot::{SourceFile, Stamp};
 
 use crate::{CodexRawUsage, TimestampMs, parse_ts_timestamp};
 
+use super::cache::Log;
 use super::parser::{CopyStarts, ReadMode, codex_value_timestamp, visit_timed_file};
 use super::positions::Origin;
 
 pub(super) struct CodexReplayPlan {
     pub(super) home_tiers: super::speed::HomeTiers,
     files: Vec<(PathBuf, PathBuf)>,
+    logs: HashMap<PathBuf, OnceLock<Log>>,
+    persistent: bool,
     single_thread: bool,
     parents: OnceLock<HashMap<String, Copies>>,
     anonymous: OnceLock<Box<CopyStarts>>,
@@ -52,18 +55,28 @@ impl CodexReplayPlan {
         groups: impl IntoIterator<Item = (&'a Path, &'a [PathBuf])>,
         single_thread: bool,
     ) -> Self {
+        let files: Vec<_> = groups
+            .into_iter()
+            .flat_map(|(dir, files)| files.iter().map(move |path| (path.clone(), dir.to_owned())))
+            .collect();
         Self {
-            home_tiers: super::speed::HomeTiers::load(),
-            files: groups
-                .into_iter()
-                .flat_map(|(dir, files)| {
-                    files.iter().map(move |path| (path.clone(), dir.to_owned()))
-                })
+            logs: files
+                .iter()
+                .map(|(path, _)| (path.clone(), OnceLock::new()))
                 .collect(),
+            persistent: true,
+            home_tiers: super::speed::HomeTiers::load(),
+            files,
             single_thread,
             parents: OnceLock::new(),
             anonymous: OnceLock::new(),
         }
+    }
+
+    // Initialize without consulting the plan. A parent lookup from another
+    // worker can request this file while the first worker is parsing it.
+    pub(super) fn log(&self, path: &Path) -> &Log {
+        self.logs[path].get_or_init(|| Log::load(path, self.persistent))
     }
 
     // Only matching session IDs need to reconstruct the context of a
@@ -75,6 +88,7 @@ impl CodexReplayPlan {
         let Some(id) = id else {
             return Some(self.anonymous.get_or_init(|| {
                 Box::new(CopyStarts::collect(
+                    self,
                     self.files
                         .iter()
                         .map(|(path, dir)| (path.as_path(), dir.as_path(), 0)),
@@ -91,12 +105,13 @@ impl CodexReplayPlan {
                 let (path, dir) = &self.files[parent.file];
                 (path.as_path(), dir.as_path(), parent.offset)
             });
-            Box::new(CopyStarts::collect(sources, Some(id)))
+            Box::new(CopyStarts::collect(self, sources, Some(id)))
         }))
     }
 
     // LiveScan creates a plan only when a newly discovered fork or copy needs it.
-    pub(super) fn with_cache(self, cache: &mut HeaderCache) -> Self {
+    pub(super) fn with_cache(mut self, cache: &mut HeaderCache) -> Self {
+        self.persistent = false;
         self.parents.get_or_init(|| self.index(Some(cache)));
         self
     }
@@ -121,15 +136,17 @@ impl CodexReplayPlan {
         for parent in &parents.segments {
             let stream = parent.usage.get_or_init(|| {
                 let (path, dir) = &self.files[parent.file];
-                read_parent_usage(dir, path, id, parent.offset)
+                read_parent_usage(self, dir, path, id, parent.offset)
             });
             // Usage the parent recorded after the fork was never replayed, so it must
             // not mask the child's own events.
-            let replay_len = child.timestamp.map_or(stream.usage.len(), |forked_at| {
+            let replay_len = child.timestamp_ms.map_or(stream.usage.len(), |forked_at| {
                 stream
                     .timestamps
                     .iter()
-                    .position(|timestamp| timestamp.is_some_and(|timestamp| timestamp > forked_at))
+                    .position(|timestamp| {
+                        timestamp.is_some_and(|timestamp| timestamp.as_millis() > forked_at)
+                    })
                     .unwrap_or(stream.usage.len())
             });
             prefixes.push(&stream.usage[..replay_len]);
@@ -152,7 +169,14 @@ impl CodexReplayPlan {
         let read = |files: &[(PathBuf, PathBuf)]| {
             files
                 .iter()
-                .map(|(path, _)| file_segments(path, old))
+                .map(|(path, _)| {
+                    if let Some(old) = old {
+                        // Live scans retain their lightweight header-only index.
+                        file_segments(path, old)
+                    } else {
+                        (None, segments(self.log(path).headers()))
+                    }
+                })
                 .collect::<Vec<_>>()
         };
         let workers = if self.single_thread {
@@ -205,11 +229,9 @@ impl CodexReplayPlan {
     }
 }
 
-fn file_segments(path: &Path, cache: Option<&HeaderCache>) -> (Option<Stamp>, Segments) {
-    let stamp = cache
-        .and_then(|_| SourceFile::file(path.to_owned()).ok())
-        .map(|f| f.stamp);
-    if let Some((previous, segments)) = cache.and_then(|cache| cache.get(path))
+fn file_segments(path: &Path, cache: &HeaderCache) -> (Option<Stamp>, Segments) {
+    let stamp = SourceFile::file(path.to_owned()).ok().map(|f| f.stamp);
+    if let Some((previous, segments)) = cache.get(path)
         && stamp.as_ref() == Some(previous)
     {
         return (stamp, segments.clone());
@@ -218,24 +240,38 @@ fn file_segments(path: &Path, cache: Option<&HeaderCache>) -> (Option<Stamp>, Se
         // Do not cache a transient open or read failure as an empty file.
         return (None, Vec::new());
     };
-    let mut segments = Segments::new();
-    for (offset, header) in headers {
-        if let Some(id) = header.session_id
-            && segments.last().is_none_or(|(prev, _)| prev != &id)
-        {
-            segments.push((id, offset));
-        }
-    }
-    (stamp, segments)
+    (
+        stamp,
+        segments(headers.iter().map(|(offset, header)| (*offset, header))),
+    )
 }
 
-fn read_parent_usage(dir: &Path, path: &Path, id: &str, offset: u64) -> ParentUsage {
+fn segments<'a>(headers: impl Iterator<Item = (u64, &'a CodexSessionMetadata)>) -> Segments {
+    let mut segments = Segments::new();
+    for (offset, header) in headers {
+        if let Some(id) = &header.session_id
+            && segments.last().is_none_or(|(prev, _)| prev != id)
+        {
+            segments.push((id.clone(), offset));
+        }
+    }
+    segments
+}
+
+fn read_parent_usage(
+    plan: &CodexReplayPlan,
+    dir: &Path,
+    path: &Path,
+    id: &str,
+    offset: u64,
+) -> ParentUsage {
     // Read untrimmed history, including the parent's own inherited turns.
     // This never follows another fork or re-enters an in-progress OnceLock.
     let mut stream = ParentUsage::default();
     let _ = visit_timed_file(
         dir,
         path,
+        plan,
         ReadMode::Parent {
             id,
             offset,
@@ -256,12 +292,12 @@ fn read_parent_usage(dir: &Path, path: &Path, id: &str, offset: u64) -> ParentUs
     stream
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CodexSessionMetadata {
     pub(super) origin: Option<Origin>,
     pub(super) session_id: Option<String>,
     pub(super) parent_id: Option<String>,
-    timestamp: Option<TimestampMs>,
+    timestamp_ms: Option<i64>,
 }
 
 pub(super) fn fork_parents(path: &Path) -> Vec<String> {
@@ -308,7 +344,7 @@ fn session_headers(path: &Path) -> std::io::Result<Vec<(u64, CodexSessionMetadat
 // A fork can copy its parent's own header (and its ancestors) before
 // replaying the history. Only that chain is inherited. An unrelated header
 // starts another session even if the previous fork never wrote any usage.
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct HeaderTracker {
     inherited: Option<String>,
 }
@@ -336,7 +372,7 @@ fn session_header(line: &[u8]) -> Option<CodexSessionMetadata> {
     let payload = &value["payload"];
     Some(CodexSessionMetadata {
         origin: Origin::from_payload(payload),
-        timestamp: codex_value_timestamp(value.get("timestamp")),
+        timestamp_ms: codex_value_timestamp(value.get("timestamp")).map(TimestampMs::as_millis),
         session_id: payload["id"].as_str().map(str::to_owned),
         parent_id: parent_session_id(payload).map(str::to_owned),
     })

@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::BTreeMap, marker::PhantomData};
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct CodexRawUsage {
     pub(crate) input_tokens: u64,
     pub(crate) cached_input_tokens: u64,
@@ -11,7 +11,7 @@ pub struct CodexRawUsage {
     pub(crate) total_tokens: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub enum CodexServiceTier {
     Standard,
     Fast,

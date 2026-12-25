@@ -101,7 +101,8 @@ pub fn selected_entries(
             visit_timed_file(
                 &group.dir,
                 path,
-                ReadMode::Report(&replay),
+                &replay,
+                ReadMode::Report,
                 |mut event, position, timed| {
                     let Some(timestamp) = parse_ts_timestamp(&event.timestamp) else {
                         return Ok(());

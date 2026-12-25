@@ -229,3 +229,62 @@ fn large_counts_and_model_suffixes_are_never_clipped() {
         }
     }
 }
+
+#[test]
+fn cached_child_rechecks_parent_and_copies_on_every_report() {
+    let f = Fixture::new();
+    let header = |id: &str, parent: Option<&str>| {
+        json!({"type":"session_meta","payload":{"id":id, "forked_from_id":parent}}).to_string()
+    };
+    let usage = |second: u32, input: u32| {
+        json!({
+            "timestamp":format!("2026-12-11T00:00:{second:02}Z"),
+            "type":"event_msg", "payload":{"type":"token_count","info":{
+                "model":"gpt-5", "last_token_usage":{"input_tokens":input}
+            }}
+        })
+        .to_string()
+    };
+    let parent = |input| format!("{}\n{}\n", header("p", None), usage(1, input));
+    let child = format!(
+        "{}\n{}\n{}",
+        header("c", Some("p")),
+        usage(6, 100),
+        usage(9, 10)
+    );
+    let _ = f.write_file("codex/sessions/child.jsonl", &child);
+    let _ = f.write_file("codex/sessions/parent.jsonl", parent(100));
+    let run = |mode: &str| {
+        let result = command(&f)
+            .env("CODEX_HOME", f.path("codex"))
+            .env("TURBOTOKENS_CACHE_DIR", f.path("cache"))
+            .env("TURBOTOKENS_CACHE", mode)
+            .args(["--json", "--since", "20261210", "--until", "20261212"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let check = |expected: u64| {
+        let full = run("off");
+        assert_eq!(run("on"), full);
+        assert_eq!(run("on"), full);
+        let data: Value = serde_json::from_slice(&full).unwrap();
+        assert_eq!(data["totals"]["totalTokens"], expected);
+    };
+    check(110);
+    assert!(f.path("cache/parse-v1/codex").is_dir());
+    // A different parent leaves the child's first turn unmatched.
+    std::fs::write(f.path("codex/sessions/parent.jsonl"), parent(101)).unwrap();
+    check(211);
+    // A matching archived copy anchors the replay again. Both distinct
+    // parent turns still count, along with the independent ten-token turn.
+    let _ = f.write_file("codex/archived_sessions/other.jsonl", parent(100));
+    check(211);
+    std::fs::remove_file(f.path("codex/sessions/parent.jsonl")).unwrap();
+    check(110);
+}

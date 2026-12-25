@@ -6,6 +6,7 @@ into the usage entries the reports render.
 ## Owns
 
 - `aggregate.rs` — grouping events into report periods, including cross-session dedupe.
+- `cache.rs` — caching per-file inputs to replay and verifying appends.
 - `loader.rs` — reading the source, dedupe, and date filtering.
 - `parser.rs` — raw record parsing, token mapping, and model naming.
 - `paths.rs` — environment variables, default directories, and file discovery.
@@ -32,6 +33,20 @@ Record shapes, token mapping, and cost rules are documented in [`src/README.md`]
 
 Reads plain files through `turbotokens-adapter-common`, which handles walking, size-balanced
 chunking, and ordered parallel reads.
+
+## Report cache
+
+Reports share one scan per file across usage, fork and copy checks. The
+`parse-v1/codex` cache stores session IDs, parent IDs, header offsets, times,
+model and tier changes, and token counters. Message bodies and instructions
+stay out of the cache. Each report resolves copies, parents, pricing and date
+filters again. Changed parents can affect an unchanged child.
+
+Unchanged logs need only a metadata check. A growing log needs a read of the
+complete prefix to rule out a rewrite. If the hash matches, parsing resumes
+at the last newline, including any unfinished line. Corrupt entries and
+unverified changes trigger a full scan. Set `TURBOTOKENS_CACHE_DIR` for a
+separate cache or `TURBOTOKENS_CACHE=off` to disable disk caching.
 
 ## Live file replay
 

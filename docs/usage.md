@@ -433,7 +433,9 @@ Import uses the exported report rather than reading the original agent logs.
 
 ## Repeated reports
 
-The Claude adapter caches parsing results automatically. Starting in v1.3.0, it also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass this cache for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
+Claude and Codex reports cache parsed records by file. Once the relevant parser has a cache entry, an unchanged log needs only a metadata check. Claude uses separate parsers for daily and full session records. When a log grows, the reader verifies the old bytes before parsing from the last complete line. This still reads the old prefix to catch edits made alongside an append. Codex checks copies and fork parents against the current set of files on every run.
+
+Claude also reuses cached days for eligible unfiltered offline weekly and monthly reports. To bypass the caches for diagnosis, run the same command with `TURBOTOKENS_CACHE=off`.
 
 ```sh
 TURBOTOKENS_CACHE=off turbotokens claude daily --offline --json
