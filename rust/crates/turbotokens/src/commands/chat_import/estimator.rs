@@ -343,6 +343,7 @@ pub(super) fn export(
                 return grok(
                     nodes,
                     conv.grok_meta_day.or(conv.create_time).or(conv.created_at),
+                    default,
                     index,
                     buckets,
                 );
@@ -357,6 +358,7 @@ pub(super) fn export(
 pub(super) fn grok(
     nodes: Vec<GrokNode>,
     day: Option<String>,
+    default: Option<&str>,
     index: usize,
     buckets: &mut Buckets,
 ) -> Result<(), &'static str> {
@@ -403,7 +405,7 @@ pub(super) fn grok(
             steps: &node.steps,
         })
         .collect();
-    walk("grok", None, &turns, aggregate("grok", index, buckets)).ok_or(INCOMPLETE)
+    walk("grok", default, &turns, aggregate("grok", index, buckets)).ok_or(INCOMPLETE)
 }
 
 pub(super) fn append_steps(out: &mut Vec<u64>, value: &Value) {

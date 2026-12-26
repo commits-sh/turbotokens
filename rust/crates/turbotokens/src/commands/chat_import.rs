@@ -632,11 +632,12 @@ impl ExportStreamVisitor {
         &self,
         nodes: Vec<GrokNode>,
         day: Option<String>,
+        model: Option<&str>,
         index: usize,
         buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
     ) -> std::result::Result<(), &'static str> {
         if self.current {
-            return estimator::grok(nodes, day, index, buckets);
+            return estimator::grok(nodes, day, model, index, buckets);
         }
         process_grok_conversation(nodes, day, index, buckets);
         Ok(())
@@ -726,6 +727,7 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
         let mut saw_conversations = false;
         let mut single_responses: Option<Vec<GrokNode>> = None;
         let mut single_fallback_day: Option<String> = None;
+        let mut single_model = None;
 
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
@@ -736,6 +738,7 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
                         self.grok(
                             conversation.nodes,
                             conversation.fallback_day,
+                            conversation.model.as_deref(),
                             conv_idx,
                             &mut buckets,
                         )
@@ -746,6 +749,7 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
                 "responses" => {
                     single_responses = Some(map.next_value::<LossyGrokResponses>()?.0);
                 }
+                "model" => single_model = map.next_value::<LossyOptString>()?.0,
                 "create_time" | "created_at" | "createTime" if single_fallback_day.is_none() => {
                     single_fallback_day = map.next_value::<LossyGrokDay>()?.0;
                 }
@@ -764,8 +768,14 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
                     "Unrecognized export format: Grok export has both 'conversations' and top-level 'responses'",
                 ));
             }
-            self.grok(responses, single_fallback_day, conv_idx, &mut buckets)
-                .map_err(de::Error::custom)?;
+            self.grok(
+                responses,
+                single_fallback_day,
+                single_model.as_deref(),
+                conv_idx,
+                &mut buckets,
+            )
+            .map_err(de::Error::custom)?;
             return Ok(buckets);
         }
         if !saw_conversations {
@@ -5368,9 +5378,11 @@ impl GrokNode {
     }
 }
 
+#[derive(Default)]
 struct GrokConversation {
     nodes: Vec<GrokNode>,
     fallback_day: Option<String>,
+    model: Option<String>,
 }
 
 #[derive(Default)]
@@ -5378,6 +5390,8 @@ struct GrokResponseBuilder {
     calls: Vec<u64>,
     results: Vec<u64>,
     alternate_results: Vec<u64>,
+    response_results: Vec<u64>,
+    step_results: Vec<u64>,
     has_tool_results: bool,
     id: Option<String>,
     parent: Option<String>,
@@ -5451,13 +5465,20 @@ impl GrokResponseBuilder {
                 file_index,
             };
         }
-        // A response may contain both spellings of the same tool results.
-        // Keep the original context size for the legacy offline report.
+        // The same result list can be mirrored at message and step level.
+        // Use one source and keep the legacy report's context unchanged.
         let mut results = self.results;
         let mut extra_result_tokens = 0;
         if !self.has_tool_results {
-            extra_result_tokens = self.alternate_results.iter().sum();
-            results.extend(self.alternate_results);
+            let extra = if !self.alternate_results.is_empty() {
+                self.alternate_results
+            } else if !self.response_results.is_empty() {
+                self.response_results
+            } else {
+                self.step_results
+            };
+            extra_result_tokens = extra.iter().sum();
+            results.extend(extra);
         }
         if is_assistant {
             let output_tokens = message_tokens
@@ -5702,6 +5723,25 @@ impl<'de> Deserialize<'de> for LossyGrokResponse {
                             let value = map.next_value::<Value>()?;
                             estimator::append_steps(&mut builder.alternate_results, &value);
                         }
+                        "toolResponses" | "tool_responses" => {
+                            let value = map.next_value::<Value>()?;
+                            if builder.response_results.is_empty() {
+                                estimator::append_steps(&mut builder.response_results, &value);
+                            }
+                        }
+                        "steps" => {
+                            let value = map.next_value::<Value>()?;
+                            if let Some(steps) = value.as_array() {
+                                for step in steps {
+                                    if let Some(results) = step
+                                        .get("toolUsageResults")
+                                        .or_else(|| step.get("tool_usage_results"))
+                                    {
+                                        estimator::append_steps(&mut builder.step_results, results);
+                                    }
+                                }
+                            }
+                        }
                         "tool_results" | "tool_result" | "web_results" | "search_results"
                         | "results" | "web_search_results" => {
                             let value = map.next_value::<Value>()?;
@@ -5908,12 +5948,10 @@ impl<'de> Deserialize<'de> for LossyGrokConversation {
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut conversation = GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                };
+                let mut conversation = GrokConversation::default();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
+                        "model" => conversation.model = map.next_value::<LossyOptString>()?.0,
                         "conversation" => {
                             let day = map.next_value::<LossyGrokConversationMeta>()?.0;
                             if conversation.fallback_day.is_none() {
@@ -5939,56 +5977,32 @@ impl<'de> Deserialize<'de> for LossyGrokConversation {
                 Ok(LossyGrokConversation(conversation))
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyGrokConversation(GrokConversation {
-                    nodes: Vec::new(),
-                    fallback_day: None,
-                }))
+                Ok(LossyGrokConversation(GrokConversation::default()))
             }
         }
         deserializer.deserialize_any(V)

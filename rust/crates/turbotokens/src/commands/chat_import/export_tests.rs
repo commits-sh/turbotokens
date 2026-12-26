@@ -178,6 +178,40 @@ fn file_text_is_part_of_visible_deepseek_and_grok_replies() {
 }
 
 #[test]
+fn grok_accepts_response_aliases_and_mirrored_step_results() {
+    let calls = json!([{"id":"a","name":"find"},{"id":"b","function":{"name":"open","arguments":"abcdefgh"}}]);
+    let results =
+        json!([{"toolCallId":"a","output":"data"},{"toolCallId":"b","output":"12345678"}]);
+    let steps = json!([{"toolUsageResults":[results[0]]},{"toolUsageResults":[results[1]]}]);
+    for key in [
+        "toolResponses",
+        "tool_responses",
+        "toolResults",
+        "tool_results",
+        "steps",
+    ] {
+        let mut reply =
+            json!({"sender":"assistant","message":"done","tool_calls":calls,"steps":steps});
+        if key != "steps" {
+            reply[key] = results.clone();
+        }
+        let conversation = json!({"model":"grok-4","createTime":AT,"responses":[
+            {"sender":"human","message":"user"},reply,
+            {"sender":"human","message":"followup"},{"sender":"assistant","message":"last"}
+        ]});
+        for data in [
+            conversation.clone(),
+            json!({"conversations":[conversation]}),
+        ] {
+            let rows = current(data);
+            assert_eq!(rows.len(), 1);
+            check(&rows[0], 11, 12, 6);
+            assert_eq!(rows[0].model, "grok-4");
+        }
+    }
+}
+
+#[test]
 fn grok_reads_tool_result_aliases_once_and_carries_them_into_later_turns() {
     let mut export = json!({"create_time":AT,"responses":[
         {"response":{"sender":"user","message":"abcd"}},
