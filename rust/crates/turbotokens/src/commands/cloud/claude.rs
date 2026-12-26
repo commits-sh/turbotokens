@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
-use turbotokens_adapter_all::cloud::Counts;
+use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
 
 use super::{super::chat_import::normalize_model, Rows};
-use crate::{format_date, parse_ts_timestamp};
+use crate::{TimestampMs, format_date, parse_ts_timestamp};
 
 type Models = BTreeMap<String, Counts>;
 
@@ -16,7 +16,9 @@ type Models = BTreeMap<String, Counts>;
 #[serde(try_from = "Value")]
 pub(super) struct Event {
     day: String,
+    timestamp: TimestampMs,
     sequence: Option<u64>,
+    event_id: Option<String>,
     usage: Usage,
 }
 
@@ -30,17 +32,16 @@ enum Usage {
     Other,
 }
 
-fn day(value: &Value) -> Option<String> {
-    let stamp = if let Some(n) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) {
+fn timestamp(value: &Value) -> Option<TimestampMs> {
+    if let Some(n) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) {
         let ms = if n < 1e11 { n * 1000.0 } else { n };
         if !(1.0..253402300800000.0).contains(&ms) {
             return None;
         }
-        crate::TimestampMs::from_millis(ms as i64)
+        Some(TimestampMs::from_millis(ms as i64))
     } else {
-        parse_ts_timestamp(value.as_str()?)?
-    };
-    Some(format_date(stamp, Some("UTC")))
+        parse_ts_timestamp(value.as_str()?)
+    }
 }
 
 fn model(raw: &str) -> String {
@@ -56,6 +57,10 @@ impl TryFrom<Value> for Event {
         let sequence = event["sequence_num"]
             .as_u64()
             .or_else(|| event["sequence"].as_u64());
+        let event_id = event["event_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let mut payload = if event.get("payload").is_some() {
             event["payload"].take()
         } else {
@@ -92,18 +97,21 @@ impl TryFrom<Value> for Event {
             }
             _ => Usage::Other,
         };
-        let day = if matches!(usage, Usage::Other) {
-            String::new()
+        let (day, timestamp) = if matches!(usage, Usage::Other) {
+            (String::new(), TimestampMs::UNIX_EPOCH)
         } else {
-            day(&event["created_at"])
-                .or_else(|| day(&event["timestamp"]))
-                .or_else(|| day(&payload["created_at"]))
-                .or_else(|| day(&payload["timestamp"]))
-                .ok_or("missing event date")?
+            let stamp = timestamp(&event["created_at"])
+                .or_else(|| timestamp(&event["timestamp"]))
+                .or_else(|| timestamp(&payload["created_at"]))
+                .or_else(|| timestamp(&payload["timestamp"]))
+                .ok_or("missing event date")?;
+            (format_date(stamp, Some("UTC")), stamp)
         };
         Ok(Self {
             day,
+            timestamp,
             sequence,
+            event_id,
             usage,
         })
     }
@@ -127,31 +135,115 @@ fn excess(a: Counts, b: Counts) -> Counts {
     }
 }
 
-fn record_increases(rows: &mut Rows, day: &str, counts: &Models, baseline: &Models) {
-    for (model, &current) in counts {
-        let extra = excess(current, baseline.get(model).copied().unwrap_or_default());
-        if extra != Counts::default() {
-            *rows.entry((day.to_owned(), model.clone())).or_default() += extra;
+fn record_request(row: &mut RequestTotals, model: &str, counts: Counts) {
+    let context = counts.input + counts.cache_write + counts.cache_read;
+    row.record(model, counts, context, 0);
+}
+
+// Result deltas decide the UTC day, while each message decides its
+// pricing tier. Keep the original request order until the whole process
+// is known because a fragment can raise a counter after its result.
+#[derive(Default)]
+struct ProcessModel<'a> {
+    increases: Vec<(&'a str, Counts)>,
+    messages: Vec<(usize, Counts)>,
+}
+
+impl ProcessModel<'_> {
+    fn finish(mut self, rows: &mut Rows, model: &str, last_day: &str) {
+        self.messages.sort_unstable_by_key(|(index, _)| *index);
+        let mut calls = Vec::with_capacity(self.messages.len());
+        let mut sum = Counts::default();
+        for (_, counts) in self.messages {
+            let mut call = RequestTotals::default();
+            record_request(&mut call, model, counts);
+            calls.push(call);
+            sum += counts;
+        }
+        // The four fields can be covered by different amounts. Consume
+        // them independently, leaving only the excess for last_day.
+        let mut cursors = [0; 4];
+        for (day, increase) in self.increases {
+            let row = rows.entry((day.to_owned(), model.to_owned())).or_default();
+            let mut unmatched = increase;
+            for (i, field) in FIELDS.iter().enumerate() {
+                let left = field(&mut unmatched);
+                while *left > 0 && cursors[i] < calls.len() {
+                    let call = &mut calls[cursors[i]];
+                    let remaining = field(&mut call.counts);
+                    let take = (*remaining).min(*left);
+                    *remaining -= take;
+                    *left -= take;
+                    *field(&mut row.counts) += take;
+                    for (from, to) in [
+                        (&mut call.long_requests, &mut row.long_requests),
+                        (&mut call.marginal, &mut row.marginal),
+                    ] {
+                        // Marginal rates apply to the end of each call.
+                        let premium = field(from);
+                        let paid = premium.saturating_sub(*remaining);
+                        *premium -= paid;
+                        *field(to) += paid;
+                    }
+                    if *remaining == 0 {
+                        cursors[i] += 1;
+                    }
+                }
+            }
+            // No individual request size is available for a result-only
+            // increment. Use that increment, never a day's aggregate.
+            record_request(row, model, unmatched);
+            sum = excess(sum, increase);
+        }
+        if sum != Counts::default() {
+            let row = rows
+                .entry((last_day.to_owned(), model.to_owned()))
+                .or_default();
+            row.counts += sum;
+            for call in calls {
+                row.long_requests += call.long_requests;
+                row.marginal += call.marginal;
+            }
         }
     }
 }
 
+const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
+    |c| &mut c.input,
+    |c| &mut c.output,
+    |c| &mut c.cache_write,
+    |c| &mut c.cache_read,
+];
+
 pub(super) fn replay(mut events: Vec<Event>) -> Rows {
+    events.retain(|e| !matches!(e.usage, Usage::Other));
+    // Newest-first is the only tie-breaker for fragments without a
+    // sequence number. Sort by absolute time if the sequence is incomplete.
+    events.reverse();
     if events.iter().all(|e| e.sequence.is_some()) {
         events.sort_by_key(|e| e.sequence);
-        events.dedup_by_key(|e| e.sequence);
     } else {
-        events.reverse(); // newest-first pages
+        events.sort_by_key(|e| e.timestamp);
     }
+    // An overlapping page can repeat an old result after newer work,
+    // which would otherwise look like a counter reset.
+    let mut sequences = HashSet::new();
+    let mut ids = HashSet::new();
     let mut rows = Rows::new();
     let empty = Models::new();
     let mut previous = &empty;
+    let mut process = HashMap::<&str, ProcessModel>::new();
     let mut completed = HashSet::new();
     let mut settled = HashMap::new();
     let mut pending = HashMap::new();
     let mut last_day = "";
     let mut pending_day = "";
-    for event in &events {
+    for (index, event) in events.iter().enumerate() {
+        if event.sequence.is_some_and(|n| !sequences.insert(n))
+            || event.event_id.as_ref().is_some_and(|id| !ids.insert(id))
+        {
+            continue;
+        }
         let now = match &event.usage {
             Usage::Other => continue,
             Usage::Message { id, model, counts } => {
@@ -161,11 +253,11 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
                 if completed.contains(&key) {
                     continue;
                 }
-                if let Some(old) = settled.get_mut(&key) {
+                if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
                     last_day = &event.day;
                 } else {
-                    let (_, old) = pending.entry(key).or_insert((&event.day, *counts));
+                    let (_, _, old) = pending.entry(key).or_insert((&event.day, index, *counts));
                     *old = maximum(*old, *counts);
                     pending_day = &event.day;
                 }
@@ -180,7 +272,7 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
             maximum(new, old) != new
         }) {
             completed.extend(settled.keys().copied());
-            finish_process(&mut rows, last_day, settled.drain(), previous);
+            finish_process(&mut rows, last_day, settled.drain(), &mut process);
             last_day = "";
             previous = &empty;
         }
@@ -188,31 +280,47 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
         // than every new message since the previous result.
         last_day = last_day.max(pending_day);
         pending_day = "";
-        settled.extend(pending.drain().map(|(key, (_, counts))| (key, counts)));
-        record_increases(&mut rows, &event.day, now, previous);
+        for (model, &counts) in now {
+            let increase = excess(counts, previous.get(model).copied().unwrap_or_default());
+            if increase != Counts::default() {
+                process
+                    .entry(model)
+                    .or_default()
+                    .increases
+                    .push((&event.day, increase));
+            }
+        }
+        settled.extend(
+            pending
+                .drain()
+                .map(|(key, (_, index, counts))| (key, (index, counts))),
+        );
         previous = now;
     }
-    finish_process(&mut rows, last_day, settled, previous);
+    finish_process(&mut rows, last_day, settled, &mut process);
     // No subsequent result covers this tail (or this entire session).
-    for ((_, model), (day, counts)) in pending {
+    for ((_, model), (day, _, counts)) in pending {
         if counts != Counts::default() {
-            *rows.entry((day.clone(), model.to_owned())).or_default() += counts;
+            record_request(
+                rows.entry((day.clone(), model.to_owned())).or_default(),
+                model,
+                counts,
+            );
         }
     }
     rows
 }
 
-// The cumulative result has already been counted on its own days. Only
-// message usage above it, independently per field and model, is missing.
 fn finish_process<'a>(
     rows: &mut Rows,
     day: &str,
-    messages: impl IntoIterator<Item = ((&'a str, &'a str), Counts)>,
-    result: &Models,
+    messages: impl IntoIterator<Item = ((&'a str, &'a str), (usize, Counts))>,
+    process: &mut HashMap<&'a str, ProcessModel<'a>>,
 ) {
-    let mut totals = Models::new();
-    for ((_, model), counts) in messages {
-        *totals.entry(model.to_owned()).or_default() += counts;
+    for ((_, model), message) in messages {
+        process.entry(model).or_default().messages.push(message);
     }
-    record_increases(rows, day, &totals, result);
+    for (model, usage) in process.drain() {
+        usage.finish(rows, model, day);
+    }
 }

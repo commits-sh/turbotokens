@@ -51,7 +51,10 @@ fn lock(file: &Path) -> Result<File> {
 }
 
 pub(super) fn forget(file: &Path) -> Result<()> {
-    if file.parent().is_some_and(|p| p.is_dir()) {
+    // Missing state is fine. Permission and path errors must reach the CLI.
+    if let Some(parent) = file.parent()
+        && parent.try_exists()?
+    {
         let _guard = lock(file)?;
         remove(file)?;
     }
@@ -111,8 +114,15 @@ impl State {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let revision = stamp
-            .map(|s| u64::from_be_bytes(self.hash(&[&key, s]).as_ref()[..8].try_into().unwrap()));
+        // Revisit snapshots saved before per-call tier counts were recorded,
+        // without changing the provider's counting rule.
+        let revision = stamp.map(|s| {
+            u64::from_be_bytes(
+                self.hash(&[&key, "tiers-v1", s]).as_ref()[..8]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
         if self.ledger.sessions.get(&key).is_some_and(|old| {
             old.rule > source.rule()
                 || (old.rule == source.rule() && revision.is_some() && old.revision == revision)
@@ -131,7 +141,7 @@ impl State {
     ) -> Result<()> {
         let rows = rows
             .into_iter()
-            .map(|((day, model), counts)| Day { day, model, counts })
+            .map(|((day, model), usage)| Day { day, model, usage })
             .collect();
         self.ledger.sessions.insert(
             key,

@@ -9,9 +9,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use turbotokens_core::{
     ModelBreakdown, PricingMap, Result, TokenUsageRaw,
-    cli::{AgentReportKind, SharedArgs},
-    cli_error, cost_and_missing_model_for_usage_at, date_within_range, home, model_aliases,
-    parse_ts_timestamp, total_usage_tokens,
+    cli::{AgentReportKind, CostMode, SharedArgs},
+    cli_error,
+    cost::cost_for_request_totals,
+    date_within_range, home, model_aliases, parse_ts_timestamp,
+    pricing::{DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS, long_context_split_threshold},
+    total_usage_tokens,
 };
 
 use super::types::{AllAccumulator, AllRow};
@@ -68,13 +71,55 @@ impl Counts {
     pub fn total(self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_write
     }
+
+    fn usage(self) -> TokenUsageRaw {
+        TokenUsageRaw {
+            input_tokens: self.input,
+            output_tokens: self.output,
+            cache_creation_input_tokens: self.cache_write,
+            cache_read_input_tokens: self.cache_read,
+            ..Default::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Keep only the day totals and their two possible high-rate subsets.
+/// Prices (and overrides) are looked up when the report runs.
+#[derive(Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestTotals {
+    pub counts: Counts,
+    #[serde(default, skip_serializing_if = "Counts::is_empty")]
+    pub long_requests: Counts,
+    #[serde(default, skip_serializing_if = "Counts::is_empty")]
+    pub marginal: Counts,
+}
+
+impl RequestTotals {
+    pub fn record(&mut self, model: &str, counts: Counts, context: u64, prior_output: u64) {
+        self.counts += counts;
+        if context > long_context_split_threshold(model) {
+            self.long_requests += counts;
+        }
+        let excess = |n: u64| n.saturating_sub(DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS);
+        self.marginal += Counts {
+            input: excess(counts.input),
+            output: excess(prior_output + counts.output) - excess(prior_output),
+            cache_read: excess(counts.cache_read),
+            cache_write: excess(counts.cache_write),
+        };
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Day {
     pub day: String,
     pub model: String,
-    pub counts: Counts,
+    #[serde(flatten)]
+    pub usage: RequestTotals,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,21 +186,27 @@ pub(super) fn append(
             } else {
                 row.day.clone()
             };
-            let usage = TokenUsageRaw {
-                input_tokens: row.counts.input,
-                output_tokens: row.counts.output,
-                cache_creation_input_tokens: row.counts.cache_write,
-                cache_read_input_tokens: row.counts.cache_read,
-                ..Default::default()
+            let usage = row.usage.counts.usage();
+            let (cost, missing) = if shared.mode == CostMode::Display {
+                (0.0, false)
+            } else {
+                let rates = match parse_ts_timestamp(&format!("{}T00:00:00Z", row.day)) {
+                    Some(time) => pricing.find_at(&row.model, time),
+                    None => pricing.find(&row.model),
+                };
+                match rates {
+                    Some(rates) => (
+                        cost_for_request_totals(
+                            usage,
+                            row.usage.long_requests.usage(),
+                            row.usage.marginal.usage(),
+                            rates,
+                        ),
+                        false,
+                    ),
+                    None => (0.0, total_usage_tokens(usage) > 0),
+                }
             };
-            let (cost, missing) = cost_and_missing_model_for_usage_at(
-                Some(&row.model),
-                usage,
-                None,
-                shared.mode,
-                Some(pricing),
-                parse_ts_timestamp(&format!("{}T00:00:00Z", row.day)),
-            );
             let model = model_aliases::resolve_model_name(&row.model).into_owned();
             groups
                 .entry((session.source, period))
@@ -182,7 +233,7 @@ pub(super) fn append(
                         cache_creation_tokens: usage.cache_creation_input_tokens,
                         cache_read_tokens: usage.cache_read_input_tokens,
                         cost,
-                        missing_pricing: missing.is_some(),
+                        missing_pricing: missing,
                         ..Default::default()
                     }],
                 });

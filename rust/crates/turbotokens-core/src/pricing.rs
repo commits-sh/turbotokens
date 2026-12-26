@@ -66,7 +66,7 @@ pub struct Pricing {
 }
 
 /// Default tier boundary for LiteLLM `*_above_200k_tokens` pricing fields.
-pub(crate) const DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
+pub const DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
 
 /// OpenAI long-context pricing boundary: requests with more than 272K input
 /// tokens (GPT-5's maximum short-context input size) are billed at

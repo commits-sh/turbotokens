@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use turbotokens_adapter_all::cloud::{Counts, Ledger, Source, state_path};
+use turbotokens_adapter_all::cloud::{Counts, Ledger, RequestTotals, Source, state_path};
 
 use super::{chat_import::estimator, limits};
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 };
 use state::State;
 
-type Rows = BTreeMap<(String, String), Counts>;
+type Rows = BTreeMap<(String, String), RequestTotals>;
 
 pub(crate) fn run(daily: bool, json: bool, forget: bool) -> Result<()> {
     let path = state_path()
@@ -76,7 +76,7 @@ fn group(ledger: &Ledger, daily: bool) -> Report<'_> {
             };
             *rows
                 .entry((period, session.source, row.model.as_str(), session.rule))
-                .or_default() += row.counts;
+                .or_default() += row.usage.counts;
         }
     }
     rows

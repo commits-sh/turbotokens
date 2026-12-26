@@ -70,7 +70,7 @@ fn total(ledger: &Ledger) -> u64 {
         .sessions
         .values()
         .flat_map(|s| &s.rows)
-        .map(|r| r.counts.total())
+        .map(|r| r.usage.counts.total())
         .sum()
 }
 
@@ -130,11 +130,11 @@ fn reverse_pages_restarts_helpers_uncovered_runs_and_repeated_fragments() {
     let rows: Vec<_> = ledger.sessions.values().flat_map(|s| &s.rows).collect();
     assert!(
         rows.iter()
-            .any(|r| r.day == "2025-06-01" && r.model == "helper" && r.counts.input == 8)
+            .any(|r| r.day == "2025-06-01" && r.model == "helper" && r.usage.counts.input == 8)
     );
     assert!(
         rows.iter()
-            .any(|r| r.day == "2025-05-31" && r.counts.output == 5)
+            .any(|r| r.day == "2025-05-31" && r.usage.counts.output == 5)
     );
     let again = scan(&file, Source::Claude, vec![profile(), list, page2]).unwrap();
     assert_eq!(total(&ledger), total(&again));
@@ -214,7 +214,7 @@ fn interruption_reopens_checkpoint_and_only_replaces_changed_chats() {
     .unwrap();
     for s in ledger.sessions.values() {
         assert_eq!(
-            s.rows[0].counts,
+            s.rows[0].usage.counts,
             Counts {
                 input: 8,
                 output: 4,
@@ -281,6 +281,44 @@ fn errors_are_actionable_and_private() {
         assert!(!error.contains("private") && !error.contains("fake"));
         assert!(!file.exists());
     }
+}
+
+#[test]
+fn stopped_thoughts_count_chunks_as_output_and_ignore_non_strings() {
+    for (item, expected) in [
+        (
+            json!({"chunks":["abcdefgh", null, 4, {"text":"ignore"}, "a"]}),
+            3,
+        ),
+        (
+            json!({"summary":"hi","content":"abcdefghijkl","chunks":["abcd"]}),
+            5,
+        ),
+        (json!({"content":"abcd","chunks":"not an array"}), 1),
+    ] {
+        let detail = json!({"create_time":1700000000,"mapping":{
+            "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
+            "b":{"parent":"a","message":{"author":{"role":"assistant"},
+               "content":{"content_type":"thoughts","thoughts":[item]}}}
+        }});
+        let rows = estimator::chatgpt(detail.to_string().as_bytes()).unwrap();
+        let counts = rows.values().next().unwrap().counts;
+        assert_eq!((counts.input, counts.output), (1, expected));
+    }
+}
+
+#[test]
+fn thought_parts_take_priority_and_hidden_chunks_are_context_only() {
+    let detail = json!({"create_time":1700000000, "mapping":{
+        "a":{"message":{"author":{"role":"user"},"content":{"parts":["a"]}}},
+        "b":{"parent":"a","message":{"author":{"role":"assistant"},"is_hidden":true,
+            "content":{"content_type":"thoughts","thoughts":[{"chunks":["abcdefgh"]}]}}},
+        "c":{"parent":"b","message":{"author":{"role":"assistant"},"content":{
+            "content_type":"thoughts","parts":["abcd"],"thoughts":[{"chunks":["abcd"]}],"text":"abcd"}}}
+    }});
+    let rows = estimator::chatgpt(detail.to_string().as_bytes()).unwrap();
+    let counts = rows.values().next().unwrap().counts;
+    assert_eq!((counts.input, counts.output), (3, 1));
 }
 
 #[test]
@@ -363,12 +401,12 @@ fn model_slots_merge_before_reset_and_late_fragments_update_settled_messages() {
     let rows = &ledger.sessions.values().next().unwrap().rows;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].day, "2025-06-01");
-    assert_eq!(rows[0].counts.input, 22);
-    assert_eq!(rows[0].counts.output, 7);
+    assert_eq!(rows[0].usage.counts.input, 22);
+    assert_eq!(rows[0].usage.counts.output, 7);
     assert_eq!(rows[1].model, "helper");
-    assert_eq!(rows[1].counts.input, 4);
+    assert_eq!(rows[1].usage.counts.input, 4);
     assert_eq!(rows[2].day, "2025-06-02");
-    assert_eq!(rows[2].counts.output, 6);
+    assert_eq!(rows[2].usage.counts.output, 6);
     assert_eq!(total(&ledger), 39);
 }
 
@@ -400,7 +438,7 @@ fn excess_follows_the_last_fragment_in_each_process() {
                 .collect(),
         );
         rows.into_iter()
-            .map(|((day, _), counts)| (day, counts.output))
+            .map(|((day, _), usage)| (day, usage.counts.output))
             .collect::<Vec<_>>()
     };
     let day = |n, tokens| (format!("2025-06-{n:02}"), tokens);
@@ -465,11 +503,14 @@ fn report_groups_days_and_marks_only_chat_estimates() {
             .map(|day| {
                 (
                     (day.to_string(), "example".to_string()),
-                    Counts {
-                        input: 10,
-                        cache_write: 1,
-                        cache_read: 2,
-                        output: 3,
+                    RequestTotals {
+                        counts: Counts {
+                            input: 10,
+                            cache_write: 1,
+                            cache_read: 2,
+                            output: 3,
+                        },
+                        ..Default::default()
                     },
                 )
             })
@@ -522,4 +563,142 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
     assert!(State::open(file.clone()).is_err());
     state::forget(&file).unwrap();
     assert!(!file.exists());
+}
+
+fn fixture_event(index: usize, item: &Value) -> Value {
+    let (date, payload) = match item[0].as_str().unwrap() {
+        "i" => (&item[1], json!({"type":"system","subtype":"init"})),
+        "m" => (
+            &item[2],
+            json!({"type":"assistant","message":{
+                "id":item[1].to_string(), "model":item[3],
+                "usage":{"input_tokens":item[4], "cache_creation_input_tokens":item[5],
+                    "cache_read_input_tokens":item[6],"output_tokens":item[7]}
+            }}),
+        ),
+        "r" => {
+            let mut models = serde_json::Map::new();
+            for (model, c) in item[2].as_object().unwrap() {
+                models.insert(model.clone(),json!({"inputTokens":c[0],
+                    "cacheCreationInputTokens":c[1],"cacheReadInputTokens":c[2],"outputTokens":c[3]}));
+            }
+            (&item[1], json!({"type":"result","modelUsage":models}))
+        }
+        _ => unreachable!(),
+    };
+    json!({"sequence_num":index,"created_at":date,"payload":payload})
+}
+
+#[test]
+fn cloud_vectors_survive_out_of_order_pages_and_replayed_results() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/cloud-sessions.json")).unwrap();
+    for case in cases {
+        let mut events = case["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, item)| fixture_event(i, item))
+            .collect::<Vec<_>>();
+        events.extend_from_within(..);
+        events.rotate_left(1);
+        events.reverse();
+        let rows = claude::replay(serde_json::from_value(json!(events)).unwrap());
+        let expected = case["expected"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len(), "{}", case["name"]);
+        for row in expected {
+            let key = (
+                row["day"].as_str().unwrap().to_owned(),
+                row["model"].as_str().unwrap().to_owned(),
+            );
+            assert_eq!(
+                rows[&key].counts,
+                serde_json::from_value(row.clone()).unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn timestamps_order_results_with_missing_sequences_and_overlapping_pages() {
+    let result = |id, stamp, value| {
+        json!({"created_at":stamp,"event_id":id,
+        "type":"result","modelUsage":{"test":{"inputTokens":value}}})
+    };
+    let mut first = result("a", "2025-05-31T20:00:00-07:00", 10);
+    first["sequence_num"] = json!(1);
+    let next = result("b", "2025-06-01T03:01:00Z", 20);
+    let reset = result("c", "2025-06-01T03:02:00Z", 4);
+    let events = json!([first, reset, next, first, next, reset]);
+    let rows = claude::replay(serde_json::from_value(events).unwrap());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.values().next().unwrap().counts.input, 24);
+}
+
+#[test]
+fn request_tiers_survive_fragmentation_cache_reuse_and_cloud_snapshots() {
+    let detail = json!({"create_time":1700000000, "default_model_slug":"gpt-5.4-pro", "mapping":{
+        "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcd".repeat(150000)]}}},
+        "b":{"parent":"a","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["abcd"]}}},
+        "c":{"parent":"b","message":{"author":{"role":"user"},"content":{"parts":["abcd".repeat(149999)]}}},
+        "d":{"parent":"c","message":{"author":{"role":"assistant"},"content":{"content_type":"thoughts","thoughts":["abcd"]}}},
+        "e":{"parent":"d","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["abcd"]}}}
+    }});
+    let rows = estimator::chatgpt(detail.to_string().as_bytes()).unwrap();
+    let usage = rows.values().next().unwrap();
+    assert_eq!(usage.counts.input, 300000);
+    assert_eq!(usage.counts.output, 3);
+    assert_eq!(
+        usage.long_requests,
+        Counts {
+            input: 150000,
+            cache_read: 150000,
+            output: 2,
+            cache_write: 0
+        }
+    );
+    assert_eq!(usage.marginal, Counts::default());
+
+    let message = |id| {
+        json!({"type":"assistant", "created_at":1700000000,
+        "message":{"id":id,"model":"claude-sonnet-4","usage":{"input_tokens":150000}}})
+    };
+    let result = json!({"type":"result","created_at":1700000001,
+        "modelUsage":{"claude-sonnet-4":{"inputTokens":300000}}});
+    let rows = claude::replay(
+        serde_json::from_value(json!([result, message("m2"), message("m1")])).unwrap(),
+    );
+    let usage = rows.values().next().unwrap();
+    assert_eq!(usage.counts.input, 300000);
+    assert_eq!(usage.marginal, Counts::default());
+    assert_eq!(usage.long_requests, Counts::default());
+}
+
+#[test]
+fn claude_marginal_rates_follow_requests_split_between_results_and_message_excess() {
+    let message = |seq, id, count| {
+        json!({"sequence":seq, "created_at":"2026-01-01T01:00:00Z",
+        "type":"assistant","message":{"model":"example","id":id,"usage":{"input_tokens":count}}})
+    };
+    let result = |seq, day, count| {
+        json!({"sequence":seq,"created_at":format!("2026-01-{day:02}T00:00:00Z"),
+        "type":"result","modelUsage":{"example":{"inputTokens":count}}})
+    };
+    // Two requests each read 250k. The first result has not caught up,
+    // and the second still misses the final 100k at the end of the run.
+    let events = json!([
+        message(1, "a", 250_000),
+        result(2, 2, 200_000),
+        message(3, "b", 250_000),
+        result(4, 3, 400_000)
+    ]);
+    let rows = claude::replay(serde_json::from_value(events).unwrap());
+    let prices = rows
+        .values()
+        .map(|r| (r.counts.input, r.marginal.input))
+        .collect::<Vec<_>>();
+    assert_eq!(prices, [(100_000, 50_000), (200_000, 0), (200_000, 50_000)]);
 }

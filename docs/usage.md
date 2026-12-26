@@ -150,9 +150,9 @@ turbotokens cloud --forget
 
 The table groups tokens by UTC month, source and model. Use `--daily` for UTC days. `--json` prints an array of rows with a `day` or `month`, `source`, `model`, `rule` (counting version), `estimated`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheCreationTokens` and `totalTokens`. Progress goes to stderr. Press Ctrl-C to stop. Run the command again to check the lists and continue from the last complete session. Changed sessions replace their previous counts. If a sign-in expires, sign in again with the corresponding CLI.
 
-Unified reports include saved counts and apply the usual model prices, even offline. Since the file stores only UTC days, `--timezone` leaves those days unchanged. Use `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1` to exclude both sources. When adding reports from several computers, include shared account usage on only one computer.
+Unified reports include saved counts and apply the usual model prices, even offline. Each call determines its own long-context tier. If a Claude Code result has no message breakdown, the estimate uses the increase since the previous result for that model. Since the file stores only UTC days, `--timezone` leaves those days unchanged. Use `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1` to exclude both sources. When adding reports from several computers, include shared account usage on only one computer.
 
-The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains counts by UTC day, source and model, the counting version, a random salt, and hashed session and change markers. No sign-ins, messages, titles, URLs or raw identifiers are saved. Counts remain available across sign-in changes. Run `turbotokens cloud --forget` to remove them locally without contacting either provider.
+The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains token counts by UTC day, source, model and pricing tier, the counting version, a random salt, and hashed session and change markers. No sign-ins, messages, titles, URLs or raw identifiers are saved. Counts remain available across sign-in changes. Run `turbotokens cloud --forget` to remove them locally without contacting either provider.
 
 ## Import chat exports
 

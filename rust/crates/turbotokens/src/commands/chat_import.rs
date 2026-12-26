@@ -2451,10 +2451,11 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
     let meta = msg.metadata.unwrap_or_default();
     let content = msg.content.unwrap_or_default();
 
-    let hidden = meta.is_visually_hidden_from_conversation
+    let hidden = msg.hidden
+        || meta.is_visually_hidden_from_conversation
         || meta.is_user_system_message
         || meta.is_hidden
-        || matches!(role, Some("system" | "developer"))
+        || matches!(role, Some("system" | "developer" | "hidden"))
         || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
         || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
 
@@ -2909,6 +2910,11 @@ impl<'de> Deserialize<'de> for LossyUnifiedMessage {
                         "recipient" => {
                             msg.chatgpt.recipient = map.next_value::<LossyOptString>()?.0;
                         }
+                        "is_hidden"
+                        | "is_visually_hidden_from_conversation"
+                        | "is_user_system_message" => {
+                            msg.chatgpt.hidden |= map.next_value::<LossyBool>()?.0;
+                        }
                         "create_time" => {
                             msg.chatgpt.create_time = map.next_value::<LossyUtcDay>()?.0;
                         }
@@ -2994,6 +3000,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedMessage {
 
 #[derive(Default)]
 struct RawChatGptMessage {
+    hidden: bool,
     author_role: Option<String>,
     author_name: Option<String>,
     recipient: Option<String>,
@@ -3418,6 +3425,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut content = RawChatGptContent::default();
+                let mut thought_parts = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "content_type" => {
@@ -3425,6 +3433,9 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         }
                         "parts" => {
                             let parsed = map.next_value::<LossyChatGptParts>()?;
+                            if parsed.has_parts {
+                                thought_parts = Some(parsed.text_tokens);
+                            }
                             content.text_tokens =
                                 content.text_tokens.saturating_add(parsed.text_tokens);
                             content.part_images.extend(parsed.images);
@@ -3453,6 +3464,16 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
+                    }
+                }
+                // Parts, structured thoughts and plain text can be three
+                // representations of the same stopped reply.
+                if content.content_type.as_deref() == Some("thoughts") {
+                    if let Some(parts) = thought_parts {
+                        content.text_tokens = parts;
+                        content.thoughts_tokens = 0;
+                    } else if content.thoughts_tokens > 0 {
+                        content.text_tokens = 0;
                     }
                 }
                 Ok(LossyChatGptContent(Some(content)))
@@ -3492,6 +3513,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
 
 #[derive(Default)]
 struct LossyChatGptParts {
+    has_parts: bool,
     text_tokens: u64,
     images: Vec<ImageRef>,
 }
@@ -3513,6 +3535,7 @@ impl<'de> Deserialize<'de> for LossyChatGptParts {
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut out = LossyChatGptParts::default();
                 while let Some(part) = seq.next_element::<LossyChatGptPart>()? {
+                    out.has_parts = true;
                     out.text_tokens = out.text_tokens.saturating_add(part.text_tokens);
                     if let Some(img) = part.image {
                         out.images.push(img);
@@ -3725,16 +3748,16 @@ fn is_chatgpt_image_part_fields(content_type: Option<&str>, part_type: Option<&s
     false
 }
 
-struct LossyChatGptThoughts(u64);
+struct LossyChatGptThoughts<const STRINGS_ONLY: bool = false>(u64);
 
-impl<'de> Deserialize<'de> for LossyChatGptThoughts {
+impl<'de, const STRINGS_ONLY: bool> Deserialize<'de> for LossyChatGptThoughts<STRINGS_ONLY> {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = LossyChatGptThoughts;
+        struct V<const STRINGS_ONLY: bool>;
+        impl<'de, const STRINGS_ONLY: bool> Visitor<'de> for V<STRINGS_ONLY> {
+            type Value = LossyChatGptThoughts<STRINGS_ONLY>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("ChatGPT thoughts array")
             }
@@ -3743,8 +3766,14 @@ impl<'de> Deserialize<'de> for LossyChatGptThoughts {
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut tokens: u64 = 0;
-                while let Some(item) = seq.next_element::<LossyChatGptThoughtItem>()? {
-                    tokens = tokens.saturating_add(item.0);
+                if STRINGS_ONLY {
+                    while let Some(chunk) = seq.next_element::<TokenizedOptStr>()? {
+                        tokens = tokens.saturating_add(chunk.tokens);
+                    }
+                } else {
+                    while let Some(item) = seq.next_element::<LossyChatGptThoughtItem>()? {
+                        tokens = tokens.saturating_add(item.0);
+                    }
                 }
                 Ok(LossyChatGptThoughts(tokens))
             }
@@ -3777,7 +3806,7 @@ impl<'de> Deserialize<'de> for LossyChatGptThoughts {
                 Ok(LossyChatGptThoughts(0))
             }
         }
-        deserializer.deserialize_any(V)
+        deserializer.deserialize_any(V::<STRINGS_ONLY>)
     }
 }
 
@@ -3807,6 +3836,10 @@ impl<'de> Deserialize<'de> for LossyChatGptThoughtItem {
                         "summary" | "content" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
                             tokens = tokens.saturating_add(tok.tokens);
+                        }
+                        "chunks" => {
+                            let chunks = map.next_value::<LossyChatGptThoughts<true>>()?;
+                            tokens = tokens.saturating_add(chunks.0);
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;

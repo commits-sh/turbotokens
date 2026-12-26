@@ -381,8 +381,13 @@ fn parse_command(
         "import" => parse_import_command(parser, shared),
         "cloud" => {
             let (mut daily, mut json, mut forget) = (false, shared.json, false);
-            while parser.peek().is_some() {
-                match parser.next_flag()?.as_str() {
+            // These flags never take a value. In particular, next_flag()
+            // would strip "=false" and turn it into a destructive request.
+            while let Some(arg) = parser.next() {
+                if let Some((name, _)) = arg.split_once('=') {
+                    return Err(format!("Cloud option '{name}' does not take a value."));
+                }
+                match arg.as_str() {
                     "--daily" => daily = true,
                     "-j" | "--json" => json = true,
                     "--forget" => forget = true,

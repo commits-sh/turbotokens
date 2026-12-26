@@ -243,6 +243,47 @@ pub fn calculate_cost_from_pricing(usage: crate::TokenUsageRaw, pricing: Pricing
     )
 }
 
+/// Price standard-speed totals whose request boundaries have already been
+/// accounted for. Whole-request and marginal rates select different subsets.
+/// Cloud counters carry only 5-minute cache writes.
+pub fn cost_for_request_totals(
+    total: crate::TokenUsageRaw,
+    long_requests: crate::TokenUsageRaw,
+    marginal: crate::TokenUsageRaw,
+    pricing: Pricing,
+) -> f64 {
+    let high = if pricing.long_context_threshold.is_some() {
+        long_requests
+    } else {
+        marginal
+    };
+    let cost = |all: u64, high: u64, base: f64, above: Option<f64>| {
+        let high = high.min(all);
+        (all - high) as f64 * base + high as f64 * above.unwrap_or(base)
+    };
+    cost(
+        total.input_tokens,
+        high.input_tokens,
+        pricing.input,
+        pricing.input_above_200k,
+    ) + cost(
+        total.output_tokens,
+        high.output_tokens,
+        pricing.output,
+        pricing.output_above_200k,
+    ) + cost(
+        total.cache_creation_input_tokens,
+        high.cache_creation_input_tokens,
+        pricing.cache_create,
+        pricing.cache_create_above_200k,
+    ) + cost(
+        total.cache_read_input_tokens,
+        high.cache_read_input_tokens,
+        pricing.cache_read,
+        pricing.cache_read_above_200k,
+    )
+}
+
 pub fn tiered_cost(tokens: u64, base: f64, above: Option<f64>, threshold: u64) -> f64 {
     if tokens == 0 {
         return 0.0;
@@ -365,6 +406,32 @@ mod tests {
         assert!(
             (cost - 0.42004).abs() < 1e-9,
             "short-context cost was {cost}"
+        );
+    }
+
+    #[test]
+    fn daily_tiers_price_only_the_portion_of_each_call_above_the_breakpoint() {
+        let model = pricing().find("test-model").unwrap();
+        // A 300k and a 100k request. Each writes 150k cache tokens.
+        let request = |input| TokenUsageRaw {
+            input_tokens: input,
+            cache_creation_input_tokens: 150_000,
+            ..Default::default()
+        };
+        let total = TokenUsageRaw {
+            input_tokens: 400_000,
+            cache_creation_input_tokens: 300_000,
+            ..Default::default()
+        };
+        let marginal = TokenUsageRaw {
+            input_tokens: 100_000,
+            ..Default::default()
+        };
+        let cost = super::cost_for_request_totals(total, request(300_000), marginal, model);
+        assert_eq!(
+            cost,
+            super::calculate_cost_from_pricing(request(300_000), model)
+                + super::calculate_cost_from_pricing(request(100_000), model)
         );
     }
 

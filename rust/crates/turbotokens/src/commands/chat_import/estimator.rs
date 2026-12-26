@@ -2,7 +2,7 @@
 //! streaming projection, leaving the export format and its totals alone.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use turbotokens_adapter_all::cloud::Counts;
+use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
 
 use super::{ChatGptNodeKind as Kind, RawConversation, RawMapping, normalize_model};
 
@@ -36,17 +36,19 @@ struct Branch<'a> {
     size: u64,
     previous: u64,
     awaiting_reply: bool,
+    call_context: u64,
+    call_output: u64,
     model: Option<&'a str>,
 }
 
-pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), Counts>> {
+pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), RequestTotals>> {
     let chat: RawConversation = serde_json::from_slice(bytes).ok()?;
     let RawMapping::ChatGpt(nodes) = chat.mapping? else {
         return None;
     };
     let fallback = chat.create_time.or(chat.update_time);
     let default_model = chat.default_model_slug.or(chat.model);
-    let mut rows = BTreeMap::<_, Counts>::new();
+    let mut rows = BTreeMap::<_, RequestTotals>::new();
     let mut branches = HashMap::<&str, Branch>::with_capacity(nodes.len());
 
     // Mapping order is arbitrary. Unwind each unvisited path iteratively so
@@ -89,11 +91,16 @@ pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), Counts>
                     counts = call(window(&model), branch.size, branch.previous);
                     branch.previous = branch.size;
                     branch.awaiting_reply = false;
+                    branch.call_context = counts.input + counts.cache_read;
+                    branch.call_output = 0;
                 }
                 counts.output = tokens;
                 if let Some(day) = node.day.as_ref().or(fallback.as_ref()) {
-                    *rows.entry((day.clone(), model)).or_default() += counts;
+                    rows.entry((day.clone(), model.clone()))
+                        .or_default()
+                        .record(&model, counts, branch.call_context, branch.call_output);
                 }
+                branch.call_output += tokens;
             }
             branch.size += tokens;
             branches.insert(key, branch);
@@ -176,7 +183,7 @@ fn shared_estimator_vectors() {
             let rows = chatgpt(tree.to_string().as_bytes()).unwrap();
             let mut actual = Counts::default();
             let mut actual_reads = Vec::new();
-            for row in rows.into_values() {
+            for row in rows.into_values().map(|usage| usage.counts) {
                 if row.input > 0 || row.cache_read > 0 {
                     actual_reads.push((row.input, row.cache_read));
                 }
