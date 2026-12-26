@@ -22,6 +22,24 @@ pub(super) struct Event {
     usage: Usage,
 }
 
+pub(super) fn sequence(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+// A list can lead the events endpoint. Include non-usage events in this
+// check, and keep supporting older streams without sequence numbers.
+pub(super) fn behind(events: &[Event], expected: Option<u64>) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    events.is_empty()
+        || events
+            .iter()
+            .filter_map(|event| event.sequence)
+            .max()
+            .is_some_and(|latest| latest < expected)
+}
+
 enum Usage {
     Message {
         id: String,
@@ -54,9 +72,7 @@ fn model(raw: &str) -> String {
 impl TryFrom<Value> for Event {
     type Error = &'static str;
     fn try_from(mut event: Value) -> Result<Self, Self::Error> {
-        let sequence = event["sequence_num"]
-            .as_u64()
-            .or_else(|| event["sequence"].as_u64());
+        let sequence = sequence(&event["sequence_num"]).or_else(|| sequence(&event["sequence"]));
         let event_id = event["event_id"]
             .as_str()
             .filter(|s| !s.is_empty())

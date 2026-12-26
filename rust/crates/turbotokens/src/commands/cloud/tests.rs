@@ -254,14 +254,20 @@ fn interruption_reopens_checkpoint_and_only_replaces_changed_chats() {
             (
                 "/conversation/private-chat",
                 200,
-                json!({"mapping":{}}).to_string(),
+                json!({"create_time":1700000000,"mapping":{
+                    "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
+                    "b":{"parent":"a","message":{"author":{"role":"assistant"},
+                        "content":{"content_type":"text","parts":["ok"]}}}
+                }})
+                .to_string(),
             ),
             second,
             archive,
         ],
     )
     .unwrap();
-    assert_eq!(total(&revised), 14);
+    // A shorter, complete tree replaces the old chat. The other is unchanged.
+    assert_eq!(total(&revised), 16);
 }
 
 #[test]
@@ -701,4 +707,162 @@ fn claude_marginal_rates_follow_requests_split_between_results_and_message_exces
         .map(|r| (r.counts.input, r.marginal.input))
         .collect::<Vec<_>>();
     assert_eq!(prices, [(100_000, 50_000), (200_000, 0), (200_000, 50_000)]);
+}
+
+#[test]
+fn stale_or_truncated_claude_history_preserves_the_last_session_until_retry() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let list = |seq| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"work","last_event_sequence_num":seq}]}).to_string(),
+        )
+    };
+    let result = |seq, input| {
+        json!({"sequence_num":seq,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"model":{"inputTokens":input}}}})
+    };
+    let page = |value: Value| (EVENTS, 200, value.to_string());
+    let first = scan(
+        &file,
+        Source::Claude,
+        vec![profile(), list(7), page(json!({"data":[result(7,100)]}))],
+    )
+    .unwrap();
+    assert_eq!(total(&first), 100);
+    let saved = fs::read(&file).unwrap();
+    for partial in [
+        json!({"data":[result(6,20)]}),
+        json!({"data":[]}),
+        json!({"data":[result(8,20)], "has_more":true}),
+        json!({"data":[result(8,20)], "has_more":true,"next_cursor":"   "}),
+    ] {
+        assert!(
+            scan(
+                &file,
+                Source::Claude,
+                vec![profile(), list(8), page(partial)]
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+
+    // The session list overlaps and so do the event pages. The final
+    // sequence is metadata. It still proves the stream reached the marker.
+    let newest = (
+        LIST,
+        200,
+        json!({"data":[{"id":"work","last_event_sequence":"8"}],"next_cursor":"p2"}).to_string(),
+    );
+    let older = ("/v1/code/sessions?limit=100&cursor=p2", 200, list(7).2);
+    let first_page = page(json!({"data":[
+        {"sequence":"8","payload":{"type":"system"}},result(7,140)
+    ],"has_more":true,"next_cursor":"old"}));
+    let next_page = (
+        "/v1/code/sessions/work/events?limit=500&cursor=old",
+        200,
+        json!({"data":[result(7,140),result(6,100)]}).to_string(),
+    );
+    let complete = scan(
+        &file,
+        Source::Claude,
+        vec![profile(), newest, first_page, next_page, older],
+    )
+    .unwrap();
+    assert_eq!(total(&complete), 140);
+    let unchanged = scan(&file, Source::Claude, vec![profile(), list(8)]).unwrap();
+    assert_eq!(total(&unchanged), 140);
+}
+
+#[test]
+fn incomplete_chat_trees_keep_the_previous_revision_and_do_not_block_other_chats() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let list = |version| {
+        (
+            CHATS,
+            200,
+            json!({"items":[{"id":"a","update_time":version}]}).to_string(),
+        )
+    };
+    let detail = |tree: Value| ("/conversation/a", 200, tree.to_string());
+    let archive = (ARCHIVE, 200, json!({"items":[]}).to_string());
+    let full = json!({"create_time":1700000000,"mapping":{
+        "user":{"message":{"author":{"role":"user"},"content":{"parts":["abcdefgh"]}}},
+        "reply":{"parent":"user","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["ok"]}}}
+    }});
+    let first = scan(
+        &file,
+        Source::ChatGPT,
+        vec![list(1), detail(full.clone()), archive.clone()],
+    )
+    .unwrap();
+    assert_eq!(total(&first), 3);
+    let saved = fs::read(&file).unwrap();
+    let mut future = full.clone();
+    future["mapping"]["new"] = json!({"parent":"reply","message":{
+        "author":{"role":"assistant"},"content":{"content_type":"future_answer","parts":["abcd"]}}});
+    let mut missing_body = future.clone();
+    missing_body["mapping"]["new"]["message"]["content"] = json!({"content_type":"text"});
+    let mut missing_ancestor = full.clone();
+    missing_ancestor["mapping"]["reply"]["parent"] = json!("missing");
+    for partial in [
+        missing_body,
+        missing_ancestor,
+        json!({"mapping":{}}),
+        json!({"mapping":{"user":full["mapping"]["user"]}}),
+        future.clone(),
+    ] {
+        let result = scan(
+            &file,
+            Source::ChatGPT,
+            vec![list(2), detail(partial), archive.clone()],
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+    let both = (
+        CHATS,
+        200,
+        json!({"items":[{"id":"a","update_time":2},{"id":"b","update_time":1}]}).to_string(),
+    );
+    assert!(
+        scan(
+            &file,
+            Source::ChatGPT,
+            vec![
+                both.clone(),
+                detail(future.clone()),
+                ("/conversation/b", 200, full.to_string()),
+                archive.clone()
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(
+        total(
+            &turbotokens_adapter_all::cloud::read(&file)
+                .unwrap()
+                .unwrap()
+        ),
+        6
+    );
+    // The same list revision retries only the incomplete tree. A recognized
+    // UI-only node remains harmless to otherwise complete snapshots.
+    future["mapping"]["new"]["message"]["content"] = json!({"content_type":"text","text":"abcd"});
+    future["mapping"]["recap"] = json!({"parent":"new","message":{
+        "author":{"role":"assistant"},"content":{"content_type":"reasoning_recap","parts":["ignored"]}}});
+    let restored = scan(
+        &file,
+        Source::ChatGPT,
+        vec![both.clone(), detail(future), archive.clone()],
+    )
+    .unwrap();
+    assert_eq!(total(&restored), 7);
+    let unchanged = scan(&file, Source::ChatGPT, vec![both, archive]).unwrap();
+    assert_eq!(total(&unchanged), 7);
 }

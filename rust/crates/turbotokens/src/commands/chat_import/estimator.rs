@@ -63,8 +63,8 @@ pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), Request
                 branch = *parent;
                 break;
             }
-            let Some(node) = nodes.get(key) else { break };
-            if !visiting.insert(key) {
+            let node = nodes.get(key)?;
+            if node.incomplete_reply || !visiting.insert(key) {
                 return None;
             }
             path.push((key, node));

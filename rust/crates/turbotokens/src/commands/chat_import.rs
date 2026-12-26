@@ -2176,6 +2176,7 @@ enum ChatGptContentKind {
     Message,
     Thoughts,
     Ignored,
+    Unsupported,
 }
 
 fn classify_chatgpt_content_type(content_type: Option<&str>) -> ChatGptContentKind {
@@ -2185,9 +2186,14 @@ fn classify_chatgpt_content_type(content_type: Option<&str>) -> ChatGptContentKi
     match ct.to_ascii_lowercase().as_str() {
         "text" | "multimodal_text" | "code" | "execution_output" => ChatGptContentKind::Message,
         "thoughts" => ChatGptContentKind::Thoughts,
-        // UI chrome & hidden/editable context (`reasoning_recap`, `user_editable_context`,
-        // `model_editable_context`, `system_error`, `super_widget`, etc.).
-        _ => ChatGptContentKind::Ignored,
+        "reasoning_recap"
+        | "user_editable_context"
+        | "model_editable_context"
+        | "system_error"
+        | "super_widget"
+        | "app_pairing_content"
+        | "sonic_webpage" => ChatGptContentKind::Ignored,
+        _ => ChatGptContentKind::Unsupported,
     }
 }
 
@@ -2202,6 +2208,7 @@ enum ChatGptNodeKind {
 struct ChatGptNode {
     /// Only visible user and tool content opens a new model call.
     prompt: bool,
+    incomplete_reply: bool,
     parent: Option<String>,
     kind: ChatGptNodeKind,
     /// Tokens written by the model (text/thoughts; never attachment text or tool content).
@@ -2379,6 +2386,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
                     return Ok(LossyUnifiedNode(Some(UnifiedMappingNode {
                         chatgpt: ChatGptNode {
                             prompt: false,
+                            incomplete_reply: false,
                             parent: parent.clone(),
                             kind: ChatGptNodeKind::Ignored,
                             output_tokens: 0,
@@ -2459,6 +2467,7 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
         || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
 
+    let mut incomplete_reply = false;
     let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none() {
         // The export reader ignores these nodes entirely. Provider estimates
         // include their text only as context, never as a call or an image.
@@ -2485,7 +2494,18 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         (ChatGptNodeKind::Context, 0, context_tokens, images)
     } else {
         let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
-        if content_kind == ChatGptContentKind::Ignored {
+        // Keep local exports tolerant. A provider scan must not replace a
+        // complete tree after interpreting only some of its replies.
+        incomplete_reply = role == Some("assistant")
+            && match content_kind {
+                ChatGptContentKind::Unsupported => true,
+                ChatGptContentKind::Message => !content.has_message_body,
+                ChatGptContentKind::Thoughts | ChatGptContentKind::Ignored => false,
+            };
+        if matches!(
+            content_kind,
+            ChatGptContentKind::Ignored | ChatGptContentKind::Unsupported
+        ) {
             (ChatGptNodeKind::Ignored, 0, 0, 0)
         } else if content_kind == ChatGptContentKind::Thoughts {
             let output_tokens = content.thoughts_tokens.saturating_add(content.text_tokens);
@@ -2524,6 +2544,7 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
 
     ChatGptNode {
         prompt: !hidden && matches!(role, Some("user" | "tool")),
+        incomplete_reply,
         parent,
         kind,
         output_tokens,
@@ -3400,6 +3421,7 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
 #[derive(Default)]
 struct RawChatGptContent {
     content_type: Option<String>,
+    has_message_body: bool,
     text_tokens: u64,
     snippet_tokens: u64,
     raw_content_tokens: u64,
@@ -3434,6 +3456,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         "parts" => {
                             let parsed = map.next_value::<LossyChatGptParts>()?;
                             if parsed.has_parts {
+                                content.has_message_body = true;
                                 thought_parts = Some(parsed.text_tokens);
                             }
                             content.text_tokens =
@@ -3442,6 +3465,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         }
                         "text" | "result" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
+                            content.has_message_body |= tok.present;
                             content.text_tokens = content.text_tokens.saturating_add(tok.tokens);
                         }
                         "snippet" => {

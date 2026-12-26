@@ -101,6 +101,13 @@ impl State {
         ctx.finish()
     }
 
+    pub fn has_counts(&self, key: &str) -> bool {
+        self.ledger
+            .sessions
+            .get(key)
+            .is_some_and(|s| !s.rows.is_empty())
+    }
+
     pub fn pending(
         &self,
         source: Source,

@@ -255,7 +255,7 @@ impl<'a> Client<'a> {
         loop {
             let page: Page<T> = self.json(&url)?;
             visit(page.data)?;
-            let Some(cursor) = page.next_cursor.filter(|s| !s.is_empty()) else {
+            let Some(cursor) = page.next_cursor.filter(|s| !s.trim().is_empty()) else {
                 if page.has_more == Some(true) {
                     return Err(self.invalid("pagination data"));
                 }
@@ -277,26 +277,32 @@ impl<'a> Client<'a> {
             .ok_or_else(|| self.invalid("profile data"))?
             .into();
         let mut changed = 0;
+        let mut incomplete = false;
+        let mut visited = HashSet::new();
         self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
             for item in items {
                 if item["environment_kind"] == "bridge" {
                     continue;
                 }
                 let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
+                if !visited.insert(id.to_owned()) {
+                    continue;
+                }
                 let running = matches!(
                     item["session_status"].as_str(),
                     Some("running" | "active" | "starting" | "in_progress")
                 );
-                let stamp = [
-                    "last_event_sequence_num",
-                    "last_event_sequence",
-                    "last_event_at",
-                    "updated_at",
-                ]
-                .iter()
-                .map(|k| &item[k])
-                .find(|v| !v.is_null() && **v != 0 && **v != "")
-                .map(|v| format!("{running}:{v}"));
+                let expected = ["last_event_sequence_num", "last_event_sequence"]
+                    .iter()
+                    .filter_map(|k| claude::sequence(&item[k]))
+                    .find(|&n| n > 0);
+                let stamp = expected.map(|n| format!("{running}:{n}")).or_else(|| {
+                    ["last_event_at", "updated_at"]
+                        .iter()
+                        .map(|k| &item[k])
+                        .find(|v| !v.is_null() && **v != 0 && **v != "")
+                        .map(|v| format!("{running}:{v}"))
+                });
                 let Some((key, revision)) =
                     state.pending(self.source, &self.account, id, stamp.as_deref())
                 else {
@@ -312,14 +318,27 @@ impl<'a> Client<'a> {
                         Ok(())
                     },
                 )?;
+                if claude::behind(&events, expected) {
+                    incomplete = true;
+                    continue;
+                }
                 let rows = claude::replay(events);
+                if rows.is_empty() && state.has_counts(&key) {
+                    incomplete = true;
+                    continue;
+                }
                 state.commit(self.source, key, revision, rows)?;
             }
             Ok(())
-        })
+        })?;
+        if incomplete {
+            return Err(self.invalid("session history"));
+        }
+        Ok(())
     }
 
     fn chats(&self, state: &mut State) -> Result<()> {
+        let mut incomplete = false;
         eprintln!("Checking ChatGPT conversations…");
         let mut visited = HashSet::new();
         let mut changed = 0;
@@ -361,8 +380,17 @@ impl<'a> Client<'a> {
                         Err(404) => continue,
                         Err(s) => return Err(self.error(s)),
                     };
-                    let rows = estimator::chatgpt(&bytes)
-                        .ok_or_else(|| self.invalid("conversation data"))?;
+                    let Some(rows) = estimator::chatgpt(&bytes) else {
+                        incomplete = true;
+                        continue;
+                    };
+                    // A draft can legitimately be empty, but an empty tree
+                    // is never proof that an earlier reply disappeared.
+                    // Leave the revision open for a later, complete read.
+                    if rows.is_empty() {
+                        incomplete |= state.has_counts(&key);
+                        continue;
+                    }
                     state.commit(self.source, key, revision, rows)?;
                 }
                 offset += items.len() as u64;
@@ -377,6 +405,9 @@ impl<'a> Client<'a> {
                     return Err(self.invalid("pagination data"));
                 }
             }
+        }
+        if incomplete {
+            return Err(self.invalid("conversation data"));
         }
         Ok(())
     }
