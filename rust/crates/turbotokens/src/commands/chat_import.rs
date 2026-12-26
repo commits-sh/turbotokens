@@ -793,6 +793,8 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
 
 #[derive(Debug, Default, Clone)]
 struct ImageSourceFields {
+    // Alternate spellings used only by the account readers.
+    aliases: BTreeMap<&'static str, String>,
     file_uuid: Option<String>,
     file_id: Option<String>,
     asset_pointer: Option<String>,
@@ -807,6 +809,64 @@ struct ImageSourceFields {
 }
 
 impl ImageSourceFields {
+    fn read_alias_or_skip<'de, A: MapAccess<'de>>(
+        &mut self,
+        key: &str,
+        map: &mut A,
+    ) -> std::result::Result<(), A::Error> {
+        const ALIASES: &[&str] = &[
+            "asset_pointer",
+            "fileId",
+            "fileUuid",
+            "file_metadata_id",
+            "fileMetadataId",
+            "document_id",
+            "documentId",
+            "file_hash",
+            "checksum",
+        ];
+        if let Some(&alias) = ALIASES.iter().find(|&&k| k == key) {
+            if let Some(value) = map.next_value::<LossyOptString>()?.0 {
+                let normalized = if matches!(alias, "file_hash" | "checksum") {
+                    normalize_non_empty(&value)
+                } else {
+                    normalize_image_identity(&value)
+                };
+                if let Some(value) = normalized {
+                    self.aliases.insert(alias, value);
+                }
+            }
+        } else {
+            let _ = map.next_value::<IgnoredAny>()?;
+        }
+        Ok(())
+    }
+
+    fn account_id(&self) -> Option<&String> {
+        self.asset_pointer
+            .as_ref()
+            .or_else(|| self.aliases.get("asset_pointer"))
+            .or(self.file_id.as_ref())
+            .or_else(|| self.aliases.get("fileId"))
+            .or(self.file_uuid.as_ref())
+            .or_else(|| self.aliases.get("fileUuid"))
+            .or_else(|| self.aliases.get("file_metadata_id"))
+            .or_else(|| self.aliases.get("fileMetadataId"))
+            .or(self.uuid.as_ref())
+            .or(self.id.as_ref())
+            .or_else(|| self.aliases.get("document_id"))
+            .or_else(|| self.aliases.get("documentId"))
+    }
+
+    fn account_hash(&self) -> Option<&String> {
+        self.content_hash
+            .as_ref()
+            .or(self.sha256.as_ref())
+            .or_else(|| self.aliases.get("file_hash"))
+            .or(self.hash.as_ref())
+            .or_else(|| self.aliases.get("checksum"))
+    }
+
     fn set_file_uuid(&mut self, value: &str) {
         if self.file_uuid.is_none() {
             self.file_uuid = normalize_image_identity(value);
@@ -903,6 +963,35 @@ struct ImageRef {
 }
 
 impl ImageRef {
+    // Source IDs outrank all outer IDs. Keep IDs, hashes and URLs in
+    // separate namespaces even when the underlying strings happen to match.
+    fn account_identity(&self) -> Option<String> {
+        self.source
+            .account_id()
+            .or_else(|| self.outer.account_id())
+            .map(|id| format!("id:{id}"))
+            .or_else(|| {
+                self.source
+                    .account_hash()
+                    .or_else(|| self.outer.account_hash())
+                    .map(|hash| format!("hash:{hash}"))
+            })
+            .or_else(|| {
+                self.source
+                    .url
+                    .as_ref()
+                    .or(self.outer.image_url.as_ref())
+                    .map(|url| format!("url:{url}"))
+            })
+            .or_else(|| {
+                self.source
+                    .data_hash
+                    .as_ref()
+                    .or(self.outer.data_hash.as_ref())
+                    .map(|data| format!("data:{data}"))
+            })
+    }
+
     fn set_source(&mut self, src: ImageSourceFields) {
         self.source = src;
     }
@@ -1000,11 +1089,15 @@ fn attachment_tokens(text: u64, images: u64) -> u64 {
 ///   (content parts if any, else attachments, else files).
 /// - Never dedupe by file name.
 fn count_message_images(sources: &[&[ImageRef]]) -> u64 {
-    count_image_refs(sources.iter().map(|source| source.iter()))
+    count_image_refs(
+        sources.iter().map(|source| source.iter()),
+        ImageRef::canonical_identity,
+    )
 }
 
 fn count_image_refs<'a>(
     sources: impl IntoIterator<Item = impl Iterator<Item = &'a ImageRef>>,
+    identity: fn(&ImageRef) -> Option<String>,
 ) -> u64 {
     let mut distinct_ids: HashSet<String> = HashSet::new();
     let mut unidentified_from_one_source: Option<u64> = None;
@@ -1012,7 +1105,7 @@ fn count_image_refs<'a>(
     for source in sources {
         let mut unidentified: u64 = 0;
         for img in source {
-            if let Some(id) = img.canonical_identity() {
+            if let Some(id) = identity(img) {
                 distinct_ids.insert(id);
             } else {
                 unidentified = unidentified.saturating_add(1);
@@ -2171,9 +2264,7 @@ impl<'de> Deserialize<'de> for LossyImageSource {
                                 src.set_image_url_or_data(&v);
                             }
                         }
-                        _ => {
-                            let _ = map.next_value::<IgnoredAny>()?;
-                        }
+                        _ => src.read_alias_or_skip(&key, &mut map)?,
                     }
                 }
                 Ok(LossyImageSource(src))
@@ -2575,7 +2666,10 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
     let images = if hidden || role.is_none() {
         0
     } else {
-        count_image_refs(sources.map(|items| items.iter().filter(|i| i.legacy).map(|i| &i.image)))
+        count_image_refs(
+            sources.map(|items| items.iter().filter(|i| i.legacy).map(|i| &i.image)),
+            ImageRef::canonical_identity,
+        )
     };
 
     // Match the extension and Mac before applying the legacy report's filters.
@@ -2594,16 +2688,10 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
             let text = content
                 .account_text_tokens
                 .saturating_add(meta.account_att_text_tokens);
-            let account_images = if sources
-                .iter()
-                .any(|src| src.iter().any(|i| i.account != i.legacy))
-            {
-                count_image_refs(
-                    sources.map(|items| items.iter().filter(|i| i.account).map(|i| &i.image)),
-                )
-            } else {
-                images
-            };
+            let account_images = count_image_refs(
+                sources.map(|items| items.iter().filter(|i| i.account).map(|i| &i.image)),
+                ImageRef::account_identity,
+            );
             let size = attachment_tokens(text, account_images);
             Some((speaker, size))
         }
@@ -3540,9 +3628,7 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
                             let src = map.next_value::<LossyImageSource>()?.0;
                             img.set_source(src);
                         }
-                        _ => {
-                            let _ = map.next_value::<IgnoredAny>()?;
-                        }
+                        _ => img.outer.read_alias_or_skip(&key, &mut map)?,
                     }
                 }
 
@@ -3935,9 +4021,7 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                                 inner_content_tok = Some(tok.tokens);
                             }
                         }
-                        _ => {
-                            let _ = map.next_value::<IgnoredAny>()?;
-                        }
+                        _ => img.outer.read_alias_or_skip(&key, &mut map)?,
                     }
                 }
 

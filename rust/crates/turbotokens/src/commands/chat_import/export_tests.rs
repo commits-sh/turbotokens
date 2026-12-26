@@ -173,6 +173,36 @@ fn chatgpt_account_images_match_across_parts_and_attachments() {
     let attached = json!({"name":"diagram.png","file_id":"sample"});
     for (part, file, expected) in [
         (
+            json!({"content_type":"image","asset_pointer":"sample","file_id":"other"}),
+            json!({"type":"image","fileId":"sample"}),
+            1000,
+        ),
+        (
+            json!({"content_type":"image","file_id":"sample","file_uuid":"other"}),
+            attached.clone(),
+            1000,
+        ),
+        (
+            json!({"content_type":"image","source":{"documentId":"sample"},"file_id":"other"}),
+            attached.clone(),
+            1000,
+        ),
+        (
+            json!({"content_type":"image","content_hash":"sample"}),
+            attached.clone(),
+            2000,
+        ),
+        (
+            json!({"type":"image","file_hash":"sample"}),
+            json!({"type":"image","source":{"checksum":"sample"}}),
+            1000,
+        ),
+        (
+            json!({"type":"image","fileMetadataId":"sample"}),
+            json!({"type":"image","asset_pointer":"sediment://sample"}),
+            1000,
+        ),
+        (
             json!({"content_type":"image","asset_pointer":"sample"}),
             attached.clone(),
             1000,
