@@ -245,22 +245,28 @@ impl<'a> Client<'a> {
         })
     }
 
+    // The visitor reports new records, including bridges and non-usage
+    // events. Allow two overlapping pages before giving up on this read.
     fn pages<T: DeserializeOwned>(
         &self,
         path: &str,
-        mut visit: impl FnMut(Vec<T>) -> Result<()>,
-    ) -> Result<()> {
+        mut visit: impl FnMut(Vec<T>) -> Result<bool>,
+    ) -> Result<bool> {
         let mut url = path.to_owned();
         let mut seen = HashSet::new();
+        let mut stalled = 0;
         loop {
             let page: Page<T> = self.json(&url)?;
-            visit(page.data)?;
+            stalled = if visit(page.data)? { 0 } else { stalled + 1 };
             let Some(cursor) = page.next_cursor.filter(|s| !s.trim().is_empty()) else {
                 if page.has_more == Some(true) {
                     return Err(self.invalid("pagination data"));
                 }
-                return Ok(());
+                return Ok(true);
             };
+            if stalled >= 3 {
+                return Ok(false);
+            }
             url = format!("{path}&cursor={}", encode(&cursor));
             if !seen.insert(cursor) {
                 return Err(self.invalid("pagination data"));
@@ -279,9 +285,15 @@ impl<'a> Client<'a> {
         let mut changed = 0;
         let mut incomplete = false;
         let mut visited = HashSet::new();
-        self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
+        let mut bridges = HashSet::new();
+        let mut stalled = false;
+        let finished = self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
+            let before = visited.len() + bridges.len();
             for item in items {
                 if item["environment_kind"] == "bridge" {
+                    if let Some(id) = identifier(&item) {
+                        bridges.insert(id.to_owned());
+                    }
                     continue;
                 }
                 let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
@@ -310,27 +322,31 @@ impl<'a> Client<'a> {
                 };
                 changed += 1;
                 eprintln!("Reading Claude Code cloud session {changed}…");
-                let mut events = Vec::new();
-                self.pages(
+                let mut history = claude::History::default();
+                let complete = self.pages(
                     &format!("/v1/code/sessions/{id}/events?limit=500"),
-                    |page| {
-                        events.extend(page);
-                        Ok(())
-                    },
+                    |page| Ok(history.append_page(page)),
                 )?;
-                if claude::behind(&events, expected) {
+                if !complete {
+                    stalled = true;
+                    continue;
+                }
+                if history.behind(expected) {
                     incomplete = true;
                     continue;
                 }
-                let rows = claude::replay(events);
+                let rows = claude::replay(history.events);
                 if rows.is_empty() && state.has_counts(&key) {
                     incomplete = true;
                     continue;
                 }
                 state.commit(self.source, key, revision, rows)?;
             }
-            Ok(())
+            Ok(visited.len() + bridges.len() > before)
         })?;
+        if !finished || stalled {
+            return Err(self.invalid("pagination data"));
+        }
         if incomplete {
             return Err(self.invalid("session history"));
         }

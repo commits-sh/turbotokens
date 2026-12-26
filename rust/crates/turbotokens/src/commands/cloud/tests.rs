@@ -75,6 +75,127 @@ fn total(ledger: &Ledger) -> u64 {
 }
 
 #[test]
+fn overlapping_legacy_pages_do_not_invent_process_restarts() {
+    for (first, second, expected) in [
+        (vec![40, 30, 20], vec![30, 20, 10], 40),
+        (vec![30, 20], vec![30, 20, 10], 30),
+        (vec![20, 10, 20, 10], vec![10], 40),
+    ] {
+        let fixture = Fixture::new();
+        let page = |counts: Vec<u64>, next: Option<&str>| {
+            let events = counts
+                .into_iter()
+                .map(|n| {
+                    json!({
+                        "created_at": 1700000000,
+                        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":n}}}
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({"data":events,"next_cursor":next}).to_string()
+        };
+        let ledger = scan(
+            &fixture.path("state/cloud.json"),
+            Source::Claude,
+            vec![
+                profile(),
+                (LIST, 200, json!({"data":[{"id":"one"}]}).to_string()),
+                (
+                    "/v1/code/sessions/one/events?limit=500",
+                    200,
+                    page(first, Some("next")),
+                ),
+                (
+                    "/v1/code/sessions/one/events?limit=500&cursor=next",
+                    200,
+                    page(second, None),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(total(&ledger), expected);
+    }
+}
+
+#[test]
+fn rotating_cursors_cannot_keep_stalled_session_or_event_pages_alive() {
+    let bridge = json!({"id":"local","environment_kind":"bridge"});
+    let event = json!({"sequence_num":5,"payload":{"type":"system"}});
+    for (base, row) in [
+        (LIST, bridge),
+        ("/v1/code/sessions/one/events?limit=500", event),
+    ] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let mut script = vec![profile()];
+        if base != LIST {
+            script.push((
+                LIST,
+                200,
+                json!({"data":[{"id":"one"},{"id":"two"}]}).to_string(),
+            ));
+        }
+        for (index, path) in (if base == LIST {
+            [
+                LIST,
+                "/v1/code/sessions?limit=100&cursor=a",
+                "/v1/code/sessions?limit=100&cursor=b",
+                "/v1/code/sessions?limit=100&cursor=c",
+            ]
+        } else {
+            [
+                base,
+                "/v1/code/sessions/one/events?limit=500&cursor=a",
+                "/v1/code/sessions/one/events?limit=500&cursor=b",
+                "/v1/code/sessions/one/events?limit=500&cursor=c",
+            ]
+        })
+        .into_iter()
+        .enumerate()
+        {
+            let cursor = ["a", "b", "c", "d"][index];
+            script.push((
+                path,
+                200,
+                json!({"data":[row],"next_cursor":cursor}).to_string(),
+            ));
+        }
+        if base != LIST {
+            script.push(("/v1/code/sessions/two/events?limit=500", 200,
+                json!({"data":[{"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":17}}}}]}).to_string()));
+        }
+        let error = scan(&file, Source::Claude, script).err().unwrap();
+        assert!(error.to_string().contains("pagination data"), "{error}");
+        if base != LIST {
+            let ledger = State::open(file).unwrap().ledger;
+            assert_eq!(total(&ledger), 17);
+            assert_eq!(ledger.sessions.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn metadata_only_pages_and_tied_legacy_records_prove_progress() {
+    let mut history = claude::History::default();
+    for n in (1..=12).rev() {
+        for data in [
+            json!({"type":"system","sequence_num":n}),
+            json!({"type":"system","event_id":format!("evt-{n}")}),
+            json!({"type":"system","timestamp":1700000000+n}),
+            json!({"type":"result","created_at":1700000000,"modelUsage":{"main":{"inputTokens":n}}}),
+        ] {
+            let page = || vec![serde_json::from_value(data.clone()).unwrap()];
+            assert!(history.append_page(page()));
+            assert!(!history.append_page(page()));
+            assert!(!history.append_page(page()));
+        }
+    }
+    assert!(!history.behind(Some(12)));
+    assert!(history.behind(Some(13)));
+    assert_eq!(history.events.len(), 12);
+}
+
+#[test]
 fn reverse_pages_restarts_helpers_uncovered_runs_and_repeated_fragments() {
     let f = Fixture::new();
     let file = f.path("state/cloud.json");

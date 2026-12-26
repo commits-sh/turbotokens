@@ -12,7 +12,7 @@ use crate::{TimestampMs, format_date, parse_ts_timestamp};
 
 type Models = BTreeMap<String, Counts>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(try_from = "Value")]
 pub(super) struct Event {
     day: String,
@@ -26,20 +26,60 @@ pub(super) fn sequence(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-// A list can lead the events endpoint. Include non-usage events in this
-// check, and keep supporting older streams without sequence numbers.
-pub(super) fn behind(events: &[Event], expected: Option<u64>) -> bool {
-    let Some(expected) = expected else {
-        return false;
-    };
-    events.is_empty()
-        || events
-            .iter()
-            .filter_map(|event| event.sequence)
-            .max()
-            .is_some_and(|latest| latest < expected)
+#[derive(PartialEq, Eq, Hash)]
+enum EventKey {
+    Sequence(u64),
+    Id(String),
+    Legacy(TimestampMs, Usage),
 }
 
+#[derive(Default)]
+pub(super) struct History {
+    pub events: Vec<Event>,
+    seen: HashSet<EventKey>,
+    latest: Option<u64>,
+}
+
+impl History {
+    // A list can lead the events endpoint. Non-usage events still prove
+    // freshness, and older streams may have no sequence numbers at all.
+    pub fn behind(&self, expected: Option<u64>) -> bool {
+        expected
+            .is_some_and(|n| self.seen.is_empty() || self.latest.is_some_and(|latest| latest < n))
+    }
+
+    pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
+        let before = self.seen.len();
+        for event in &page {
+            let key = if let Some(number) = event.sequence {
+                self.latest = self.latest.max(Some(number));
+                EventKey::Sequence(number)
+            } else if let Some(id) = &event.event_id {
+                EventKey::Id(id.clone())
+            } else {
+                EventKey::Legacy(event.timestamp, event.usage.clone())
+            };
+            self.seen.insert(key);
+        }
+        page.retain(|e| !matches!(e.usage, Usage::Other));
+        // A repeated range of old, unnumbered results at one timestamp
+        // looks like a process reset. Only remove boundary overlap.
+        let mut overlap = 0;
+        if page
+            .iter()
+            .any(|e| e.sequence.is_none() && e.event_id.is_none())
+        {
+            overlap = self.events.len().min(page.len());
+            while overlap > 0 && !self.events.ends_with(&page[..overlap]) {
+                overlap -= 1;
+            }
+        }
+        self.events.extend(page.into_iter().skip(overlap));
+        self.seen.len() > before
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Usage {
     Message {
         id: String,
@@ -113,14 +153,21 @@ impl TryFrom<Value> for Event {
             }
             _ => Usage::Other,
         };
-        let (day, timestamp) = if matches!(usage, Usage::Other) {
-            (String::new(), TimestampMs::UNIX_EPOCH)
-        } else {
-            let stamp = timestamp(&event["created_at"])
+        let stamp = || {
+            timestamp(&event["created_at"])
                 .or_else(|| timestamp(&event["timestamp"]))
                 .or_else(|| timestamp(&payload["created_at"]))
                 .or_else(|| timestamp(&payload["timestamp"]))
-                .ok_or("missing event date")?;
+        };
+        let (day, timestamp) = if matches!(usage, Usage::Other) {
+            let time = if sequence.is_none() && event_id.is_none() {
+                stamp()
+            } else {
+                None
+            };
+            (String::new(), time.unwrap_or(TimestampMs::UNIX_EPOCH))
+        } else {
+            let stamp = stamp().ok_or("missing event date")?;
             (format_date(stamp, Some("UTC")), stamp)
         };
         Ok(Self {
