@@ -8,6 +8,7 @@ USAGE:
   turbotokens models <OPTIONS>
 
 OPTIONS:
+  --no-cloud                           Exclude saved cloud usage
   --match <text>                       Match part of a model name, ignoring case
   --sort <field>                       Ranking metric (default: tokens, choices: tokens | output | cost)
   -o, --order <order>                  Display order (default: desc, choices: asc | desc)

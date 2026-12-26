@@ -20,6 +20,7 @@ COMMANDS:
   doctor                     Diagnose data directories, cache health, and pricing setup
   limits                     Show plan-limit / quota usage for subscription agents (Claude, Codex, Gemini CLI, Antigravity)
   import                     Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report
+  cloud                      Read Claude Code cloud sessions and estimate ChatGPT usage
   chat                       Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports
   dashboard                  Explore token usage and estimated cost in a local HTML file
   heatmap                    Show a GitHub-style token usage heatmap for the last year
@@ -62,6 +63,7 @@ For more info, run any command with the `--help` flag:
   turbotokens doctor --help
   turbotokens limits --help
   turbotokens import --help
+  turbotokens cloud --help
   turbotokens chat --help
   turbotokens dashboard --help
   turbotokens heatmap --help
@@ -91,6 +93,7 @@ For more info, run any command with the `--help` flag:
   turbotokens t3code --help
 
 OPTIONS:
+  --no-cloud                           Exclude saved cloud usage
   -j, --json                           Output in JSON format (default: false)
   -s, --since <since>                  Filter from date (YYYY-MM-DD or YYYYMMDD)
   -u, --until <until>                  Filter until date (inclusive)

@@ -946,6 +946,7 @@ dependencies = [
  "insta",
  "memchr",
  "mimalloc",
+ "ring",
  "serde",
  "serde_json",
  "sqlite",

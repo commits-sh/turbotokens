@@ -42,6 +42,17 @@ fn main() -> Result<()> {
         Some(Command::Doctor(shared)) => commands::run_doctor(shared),
         Some(Command::Limits(args)) => commands::run_limits(args),
         Some(Command::Import(args)) => commands::run_import(args),
+        Some(Command::Cloud {
+            daily,
+            json,
+            forget,
+        }) => {
+            if let Err(error) = commands::cloud::run(daily, json, forget) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some(Command::ChatImport(args)) => commands::run_chat_import(args),
         Some(Command::Dashboard(args)) => commands::dashboard::run(&args),
         Some(Command::Models(args)) => {

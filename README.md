@@ -158,6 +158,9 @@ Using npm 12 with 1.6.0? [Check the install guide](docs/installation.md#npm-and-
 | [pi-agent](rust/adapters/pi) · `pi` | [Antigravity](rust/adapters/antigravity) · `antigravity` | [ZCode](rust/adapters/zcode) · `zcode` |
 | [Muse](rust/adapters/muse) · `muse` | [Codie via OpenRouter](rust/adapters/openrouter) · `openrouter` | [Grok Bot](rust/adapters/grokbot) · `grokbot` |
 
+- **Claude Code (cloud)** · [`turbotokens cloud`](docs/usage.md#cloud-usage) counts sessions run on Anthropic’s servers and skips sessions bridged to a local computer.
+- **ChatGPT ≈** · The same command estimates chat tokens using your Codex sign-in. Use `--no-cloud` to omit both sources from combined reports.
+
 [T3 Code](rust/adapters/t3code) (`t3code`) filters Claude Code and Codex sessions. Combined reports count the original records once. Model, project, cache and session details depend on what each agent records. [Adapter notes →](rust/adapters/README.md)
 
 </details>
@@ -299,6 +302,7 @@ Count each token once. When an agent includes cache hits in input, subtract them
 ## Data, costs, and privacy
 
 - **Local reports** read usage counters already on disk. Missing logs leave gaps. No prompts or code need to be uploaded. Installation, pricing refreshes, subscription limits, optional webhooks and paired Commits features can contact external services.
+- **`turbotokens cloud`** contacts Anthropic and ChatGPT with existing sign-ins and saves only UTC days, sources, models, token counts, counting versions and salted hashes for tracking session changes.
 - **Costs** use recorded spend or model prices. Offline prices depend on the build. A missing rate can make an estimate too low, even $0. If Codex omits a model, check `isFallback` in `turbotokens codex daily --json` for inferred prices. Compare estimates with your provider's bill. A subscription allowance and an API cost estimate measure different things.
 - **Efficiency** ratios help compare similar tasks. Token counts alone say nothing about the quality of the work or a developer's productivity.
 - **All images use synthetic data.** The banner adds the two agents in [one captured day](demo/fixtures/daily.json). Its timing is illustrative. [How to reproduce the examples and check model prices](demo/README.md)

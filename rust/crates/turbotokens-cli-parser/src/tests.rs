@@ -253,6 +253,11 @@ fn command_snapshot(command: Option<Command>) -> Value {
             "shared": shared_snapshot(&args.shared),
             "file": args.file.to_string_lossy().to_string(),
         }),
+        Some(Command::Cloud {
+            daily,
+            json,
+            forget,
+        }) => json!({"cloud": [daily, json, forget]}),
         Some(Command::ChatImport(args)) => json!({
             "type": "chat_import",
             "path": args.path.to_string_lossy().to_string(),
@@ -2124,4 +2129,24 @@ fn chat_command_errors_never_leak_token_values() {
         parse_error(&["turbotokens", "chat", &inline_token]),
         "Unknown chat option '--token=<redacted>'"
     );
+}
+
+#[test]
+fn cloud_flags_and_help() {
+    assert!(matches!(
+        parse(&["turbotokens", "cloud", "--daily", "--json"]).command,
+        Some(Command::Cloud {
+            daily: true,
+            json: true,
+            forget: false
+        })
+    ));
+    assert!(matches!(
+        parse(&["turbotokens", "cloud", "--forget"]).command,
+        Some(Command::Cloud { forget: true, .. })
+    ));
+    assert!(parse_error(&["turbotokens", "cloud", "--forget", "--daily"]).contains("--forget"));
+    assert!(parse_error(&["turbotokens", "cloud", "--endpoint"]).contains("Unknown"));
+    let help = help_text_for_args(&["cloud".to_owned(), "--help".to_owned()]);
+    assert!(help.contains("--forget") && help.contains("--daily"));
 }

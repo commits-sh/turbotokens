@@ -11,6 +11,7 @@ use serde_json::json;
 use turbotokens_adapter_common::filter_loaded_entries_by_date;
 
 mod chat_import;
+pub(crate) mod cloud;
 mod completions;
 mod daemon;
 mod daemon_client;

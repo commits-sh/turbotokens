@@ -237,7 +237,7 @@ fn parse_claude_usage(body: &str) -> Result<AgentLimits> {
     })
 }
 
-fn claude_access_token() -> Option<String> {
+pub(super) fn claude_access_token() -> Option<String> {
     if let Ok(token) = env::var("CLAUDE_CODE_OAUTH_TOKEN") {
         let token = token.trim();
         if !token.is_empty() {
@@ -268,9 +268,9 @@ fn claude_config_dirs() -> Vec<PathBuf> {
 
 // --- Codex -----------------------------------------------------------------
 
-struct CodexAuth {
-    access_token: String,
-    account_id: Option<String>,
+pub(super) struct CodexAuth {
+    pub(super) access_token: String,
+    pub(super) account_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -405,7 +405,7 @@ fn codex_window(
     })
 }
 
-fn codex_auth() -> Option<CodexAuth> {
+pub(super) fn codex_auth() -> Option<CodexAuth> {
     codex_homes().into_iter().find_map(|home| {
         let content = fs::read_to_string(home.join("auth.json")).ok()?;
         let file: CodexAuthFile = serde_json::from_str(&content).ok()?;

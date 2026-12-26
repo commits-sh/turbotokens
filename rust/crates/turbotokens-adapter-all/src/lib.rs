@@ -1,3 +1,4 @@
+pub mod cloud;
 mod loader;
 pub mod models;
 mod monthly_guard;

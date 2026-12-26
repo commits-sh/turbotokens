@@ -1,0 +1,487 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::Path,
+    thread,
+};
+
+use turbotokens_test_support::Fixture;
+
+use super::*;
+
+const PROFILE: &str = "/api/oauth/profile";
+const LIST: &str = "/v1/code/sessions?limit=100";
+const CHATS: &str = "/conversations?offset=0&limit=28&order=updated";
+const ARCHIVE: &str = "/conversations?offset=0&limit=28&order=updated&is_archived=true";
+
+// No configurable host in the CLI. Feed only made-up credentials to loopback.
+fn scan(path: &Path, source: Source, script: Vec<(&'static str, u16, String)>) -> Result<Ledger> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (path, status, body) in script {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines().map(|s| s.unwrap());
+            assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+            let headers = lines
+                .take_while(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+            assert!(headers.contains("authorization: bearer fake-token"));
+            if source == Source::ChatGPT {
+                assert!(headers.contains("chatgpt-account-id: fake-account"));
+            } else if path != PROFILE {
+                assert!(headers.contains("x-organization-uuid: fake-org"));
+                assert!(headers.contains("anthropic-beta: ccr-byoc-2025-07-29"));
+            }
+            write!(
+                socket,
+                "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut state = State::open(path.to_owned())?;
+    let mut client = Client::new(source, &origin, "fake-token".into());
+    match source {
+        Source::Claude => client.sessions(&mut state)?,
+        Source::ChatGPT => {
+            client.account = "fake-account".into();
+            client.chats(&mut state)?;
+        }
+    }
+    server.join().unwrap();
+    Ok(state.ledger)
+}
+
+fn profile() -> (&'static str, u16, String) {
+    (
+        PROFILE,
+        200,
+        json!({"organization":{"uuid":"fake-org"}}).to_string(),
+    )
+}
+
+fn total(ledger: &Ledger) -> u64 {
+    ledger
+        .sessions
+        .values()
+        .flat_map(|s| &s.rows)
+        .map(|r| r.counts.total())
+        .sum()
+}
+
+#[test]
+fn reverse_pages_restarts_helpers_uncovered_runs_and_repeated_fragments() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let list = (
+        LIST,
+        200,
+        json!({"data":[{"id":"skip","environment_kind":"bridge"},
+        {"id":"private-code","last_event_sequence_num":7}],"next_cursor":"p+2="})
+        .to_string(),
+    );
+    let page2 = (
+        "/v1/code/sessions?limit=100&cursor=p%2B2%3D",
+        200,
+        json!({"data":[{"id":"unfinished","updated_at":"stamp"}]}).to_string(),
+    );
+    let event = |ts: &str, payload: Value| json!({"created_at":ts, "payload":payload});
+    let early = "2025-05-31T16:59:59-07:00";
+    let late = "2025-06-01T09:00:01+09:00";
+    let result = |i, o, h| json!({"type":"result","modelUsage":{"main[1m]":{"inputTokens":i,"outputTokens":o,"cacheReadInputTokens":6,"cacheCreationInputTokens":4},"helper":{"inputTokens":h}}});
+    let reply = |id, o| json!({"type":"assistant","message":{"id":id,"model":"main","usage":{"input_tokens":3,"output_tokens":o}}});
+    let head = json!({"data":[event(late, result(14,1,7)),event(late, result(12,3,5)),event(late,reply("covered",2))],"next_cursor":"more"});
+    let tail = json!({"data":[event(early,result(10,2,4)),event(early,reply("covered",1)),
+        {"payload":{"type":"system","subtype":"init"}},event(early,reply("before",1))]});
+    let unfinished =
+        json!({"data":[event(late,reply("private-msg",5)),event(early,reply("private-msg",1))]});
+    let ledger = scan(
+        &file,
+        Source::Claude,
+        vec![
+            profile(),
+            list.clone(),
+            (
+                "/v1/code/sessions/private-code/events?limit=500",
+                200,
+                head.to_string(),
+            ),
+            (
+                "/v1/code/sessions/private-code/events?limit=500&cursor=more",
+                200,
+                tail.to_string(),
+            ),
+            page2.clone(),
+            (
+                "/v1/code/sessions/unfinished/events?limit=500",
+                200,
+                unfinished.to_string(),
+            ),
+        ],
+    )
+    .unwrap();
+    // A turn init does not reset cumulative counters. Only the unfinished session has a tail.
+    assert_eq!(total(&ledger), 30 + 32 + 8);
+    let rows: Vec<_> = ledger.sessions.values().flat_map(|s| &s.rows).collect();
+    assert!(
+        rows.iter()
+            .any(|r| r.day == "2025-06-01" && r.model == "helper" && r.counts.input == 8)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.day == "2025-05-31" && r.counts.output == 5)
+    );
+    let again = scan(&file, Source::Claude, vec![profile(), list, page2]).unwrap();
+    assert_eq!(total(&ledger), total(&again));
+    let data = fs::read_to_string(&file).unwrap();
+    for secret in [
+        "fake-",
+        "private-",
+        "before",
+        "stamp",
+        "covered",
+        "09:00",
+        "unfinished",
+    ] {
+        assert!(!data.contains(secret));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    state::forget(&file).unwrap();
+    state::forget(&file).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn interruption_reopens_checkpoint_and_only_replaces_changed_chats() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let first = (
+        CHATS,
+        200,
+        json!({"total":2,"items":[{"id":"private-chat","update_time":1}]}).to_string(),
+    );
+    let second = (
+        "/conversations?offset=1&limit=28&order=updated",
+        200,
+        json!({"total":2,"items":[{"id":"other","update_time":2}]}).to_string(),
+    );
+    let archive = (ARCHIVE, 200, json!({"items":[]}).to_string());
+    let detail = json!({"title":"private-title","create_time":1700000000,"default_model_slug":"gpt-5","mapping":{
+        "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcdefgh"]}}},
+        "b":{"parent":"a","message":{"author":{"role":"assistant"},"content":{"content_type":"thoughts","thoughts":[{"summary":"abcd"}]}}},
+        "c":{"parent":"b","message":{"author":{"role":"assistant"},"content":{"content_type":"code","text":"abcd"}}},
+        "d":{"parent":"c","message":{"author":{"role":"tool"},"content":{"content_type":"execution_output","text":"abcdefgh"}}},
+        "e":{"parent":"d","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["ok"]}}},
+        "f":{"parent":"a","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["ok"]}}}
+    }}).to_string();
+    // Drop the listener while the second detail is outstanding.
+    assert!(
+        scan(
+            &file,
+            Source::ChatGPT,
+            vec![
+                first.clone(),
+                ("/conversation/private-chat", 200, detail.clone()),
+                second.clone()
+            ]
+        )
+        .is_err()
+    );
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("private") && !saved.contains("abcdefgh"));
+    let ledger = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            first.clone(),
+            second.clone(),
+            ("/conversation/other", 200, detail),
+            archive.clone(),
+        ],
+    )
+    .unwrap();
+    for s in ledger.sessions.values() {
+        assert_eq!(
+            s.rows[0].counts,
+            Counts {
+                input: 8,
+                output: 4,
+                cache_read: 2,
+                cache_write: 0
+            }
+        );
+    }
+    assert_eq!(total(&ledger), 28);
+    let update = (
+        CHATS,
+        200,
+        first.2.replace("\"update_time\":1", "\"update_time\":3"),
+    );
+    let bad = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            update.clone(),
+            ("/conversation/private-chat", 200, "{broken".into()),
+        ],
+    );
+    assert!(bad.is_err());
+    assert_eq!(
+        total(
+            &turbotokens_adapter_all::cloud::read(&file)
+                .unwrap()
+                .unwrap()
+        ),
+        28
+    );
+    let revised = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            update,
+            (
+                "/conversation/private-chat",
+                200,
+                json!({"mapping":{}}).to_string(),
+            ),
+            second,
+            archive,
+        ],
+    )
+    .unwrap();
+    assert_eq!(total(&revised), 14);
+}
+
+#[test]
+fn errors_are_actionable_and_private() {
+    for (status, expected) in [(401, "expired"), (403, "refused"), (200, "invalid")] {
+        let f = Fixture::new();
+        let file = f.path("state/cloud.json");
+        let error = scan(
+            &file,
+            Source::ChatGPT,
+            vec![(CHATS, status, "private-body".into())],
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains(expected));
+        assert!(!error.contains("private") && !error.contains("fake"));
+        assert!(!file.exists());
+    }
+}
+
+#[test]
+fn huge_chat_is_iterative_and_capped() {
+    let f = Fixture::new();
+    let mut body = String::from(
+        r#"{"create_time":1700000000,"default_model_slug":"gpt-instant","mapping":{"0":{"message":{"author":{"role":"user"},"content":{"parts":[""#,
+    );
+    body.push_str(&"a".repeat(1_200_000));
+    body.push_str(r#""]}}}"#);
+    for i in 1..=10000 {
+        body.push_str(&format!(r#", "{i}":{{"parent":"{}","message":{{"author":{{"role":"assistant"}},"content":{{"content_type":"text","parts":["abcd"]}}}}}}"#,i-1));
+    }
+    body.push_str("}}");
+    let ledger = scan(
+        &f.path("state/cloud.json"),
+        Source::ChatGPT,
+        vec![
+            (
+                CHATS,
+                200,
+                json!({"items":[{"id":"large","update_time":1}]}).to_string(),
+            ),
+            ("/conversation/large", 200, body),
+            (ARCHIVE, 200, json!({"items":[]}).to_string()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        total(&ledger),
+        // All assistant fragments after the user share one input.
+        5400 + (300000 - 54000) % 48600 + 10000
+    );
+}
+
+#[test]
+fn model_slots_merge_before_reset_and_late_fragments_update_settled_messages() {
+    let f = Fixture::new();
+    let msg = |seq, day, model, input, output| {
+        json!({
+            "sequence_num":seq, "created_at":format!("2025-06-{day:02}T12:00:00Z"),
+            "payload":{"type":"assistant","message":{"id":"shared","model":model,
+                "usage":{"input_tokens":input, "output_tokens":output}}}
+        })
+    };
+    let result = |seq, models| {
+        json!({
+            "sequence_num":seq,"created_at":1748736000,
+            "payload":{"type":"result","modelUsage":models}
+        })
+    };
+    let data = json!({"data":[
+        msg(1, 1, "primary", 2, 5),
+        msg(2, 1, "helper", 4, 0),
+        result(3, json!({"primary":{"inputTokens":3, "outputTokens":1},
+                         "primary[1m]":{"inputTokens":5, "outputTokens":1}})),
+        result(4, json!({"primary":{"inputTokens":10, "outputTokens":3}})),
+        msg(5, 2, "primary", 1, 9),
+        result(6, json!({})),
+        result(7, json!({"primary":{"inputTokens":12, "outputTokens":4}}))
+    ]});
+    let ledger = scan(
+        &f.path("state/cloud.json"),
+        Source::Claude,
+        vec![
+            profile(),
+            (
+                LIST,
+                200,
+                json!({"data":[{"id":"run","last_event_sequence":7}]}).to_string(),
+            ),
+            (
+                "/v1/code/sessions/run/events?limit=500",
+                200,
+                data.to_string(),
+            ),
+        ],
+    )
+    .unwrap();
+    let rows = &ledger.sessions.values().next().unwrap().rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].day, "2025-06-01");
+    assert_eq!(rows[0].counts.input, 22);
+    assert_eq!(rows[0].counts.output, 7);
+    assert_eq!(rows[1].model, "helper");
+    assert_eq!(rows[1].counts.input, 4);
+    assert_eq!(rows[2].day, "2025-06-02");
+    assert_eq!(rows[2].counts.output, 6);
+    assert_eq!(total(&ledger), 39);
+}
+
+#[test]
+fn a_truncated_event_list_does_not_replace_a_session() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let list = |seq| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"work","last_event_sequence_num":seq}]}).to_string(),
+        )
+    };
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    let page = json!({"data":[{"created_at":1700000000000u64,"payload":{"type":"result",
+        "modelUsage":{"alpha":{"inputTokens":17}}}}]});
+    scan(
+        &file,
+        Source::Claude,
+        vec![profile(), list(1), (EVENTS, 200, page.to_string())],
+    )
+    .unwrap();
+    let original = fs::read(&file).unwrap();
+    let partial = json!({"data":[],"next_cursor":"loop"});
+    assert!(
+        scan(
+            &file,
+            Source::Claude,
+            vec![
+                profile(),
+                list(2),
+                (EVENTS, 200, partial.to_string()),
+                (
+                    "/v1/code/sessions/work/events?limit=500&cursor=loop",
+                    200,
+                    partial.to_string()
+                )
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(original, fs::read(&file).unwrap());
+}
+
+#[test]
+fn report_groups_days_and_marks_only_chat_estimates() {
+    let f = Fixture::new();
+    let mut state = State::open(f.path("state/cloud.json")).unwrap();
+    for source in [Source::Claude, Source::ChatGPT] {
+        let (key, revision) = state
+            .pending(source, "account", "conversation", Some("a"))
+            .unwrap();
+        let rows = ["2025-02-01", "2025-02-02"]
+            .into_iter()
+            .map(|day| {
+                (
+                    (day.to_string(), "example".to_string()),
+                    Counts {
+                        input: 10,
+                        cache_write: 1,
+                        cache_read: 2,
+                        output: 3,
+                    },
+                )
+            })
+            .collect();
+        state.commit(source, key, revision, rows).unwrap();
+    }
+    let ledger = &state.ledger;
+    let monthly = report_json(group(ledger, false), false);
+    assert_eq!(monthly.as_array().unwrap().len(), 2);
+    assert_eq!(monthly[0]["month"], "2025-02");
+    assert_eq!(monthly[0]["estimated"], false);
+    assert_eq!(monthly[0]["totalTokens"], 32);
+    assert_eq!(monthly[1]["estimated"], true);
+    assert_eq!(monthly[1]["source"], "ChatGPT ≈");
+    assert_eq!(monthly[1]["rule"], 2);
+    let daily = report_json(group(ledger, true), true);
+    assert_eq!(daily.as_array().unwrap().len(), 4);
+    assert_eq!(daily[0]["day"], "2025-02-01");
+    assert_eq!(daily[2]["totalTokens"], 16);
+}
+
+#[test]
+fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let mut state = State::open(file.clone()).unwrap();
+    let source = Source::ChatGPT;
+    let (key, revision) = state
+        .pending(source, "test", "chat", Some("unchanged"))
+        .unwrap();
+    state
+        .commit(source, key.clone(), revision, Rows::new())
+        .unwrap();
+    let original = fs::read(&file).unwrap();
+    assert!(State::open(file.clone()).is_err());
+    assert!(state::forget(&file).is_err());
+    state.ledger.sessions.get_mut(&key).unwrap().rule = 1;
+    assert!(
+        state
+            .pending(source, "test", "chat", Some("unchanged"))
+            .is_some()
+    );
+    fs::write(file.with_extension("tmp"), b"partial").unwrap();
+    assert!(state.commit(source, key, None, Rows::new()).is_err());
+    drop(state);
+    let _ = State::open(file.clone()).unwrap();
+    assert_eq!(original, fs::read(&file).unwrap());
+    assert!(!file.with_extension("tmp").exists());
+    fs::write(&file, b"{").unwrap();
+    assert!(State::open(file.clone()).is_err());
+    state::forget(&file).unwrap();
+    assert!(!file.exists());
+}

@@ -475,6 +475,9 @@ fn load_base_rows(
             loaded.agent_rows,
         );
     }
+    if !shared.no_cloud && std::env::var("TURBOTOKENS_NO_CLOUD").as_deref() != Ok("1") {
+        super::cloud::append(&mut rows, &mut detected_agents, load_kind, shared, pricing)?;
+    }
     Ok(AllLoadResult {
         rows,
         detected_agents,

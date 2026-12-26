@@ -16,6 +16,7 @@ Moving an existing app or script? See [migrating from ccusage](migrating-from-cc
 | `blocks` | Claude usage in five-hour billing blocks |
 | `limits` | Available Claude, Codex, Antigravity, and Gemini CLI subscription windows and reset times |
 | `doctor` | Detected data, cache health, and pricing diagnostics |
+| [`cloud`](#cloud-usage) | Read Claude Code cloud sessions and estimate ChatGPT usage by month or day and model |
 | [`chat import`](#import-chat-exports) | Estimate tokens in a chat export by UTC day, app and model (v1.6.0+) |
 
 ```sh
@@ -131,6 +132,27 @@ turbotokens models --sort output --last 7 --offline --json
 Ranks start at 1. Ties use the model ID. Cost ranking compares known amounts to 12 decimal places. `--order asc` reverses the display and keeps ranks fixed. A partial cost can understate spend. [Require complete pricing](#checking-estimates-before-publication) to reject incomplete JSON before writing it.
 
 Keep exports private. Model names and usage dates can identify local work, even with `--no-cost`.
+
+## Cloud usage
+
+Run `turbotokens cloud` to add usage that has no log on this computer. Only this command reads provider history. It uses the available sign-ins and never writes or refreshes them.
+
+```sh
+turbotokens cloud
+turbotokens cloud --daily --json
+turbotokens monthly --by-agent --json --offline
+turbotokens monthly --no-cloud
+turbotokens cloud --forget
+```
+
+- **Claude Code (cloud)** uses the same sign-in as `limits`. It checks `CLAUDE_CODE_OAUTH_TOKEN`, then `.credentials.json` in `CLAUDE_CONFIG_DIR` or the default `~/.config/claude` and `~/.claude` directories. It reads the profile, session list and events from `api.anthropic.com`. It skips local bridge sessions and ordinary Claude chats. For each process, model and token category, it takes the larger of the cumulative result and the sum of unique assistant messages, including helpers. Any messages after the last result count separately.
+- **ChatGPT ≈** uses the sign-in from `auth.json` in `CODEX_HOME` or `~/.codex` to read conversation lists and message trees from `chatgpt.com`. Each answer reads its branch once and reads it again after a tool result. Consecutive pieces of an answer add output only. Hidden and system text contributes context. Images count as 1,000 tokens each. It counts new context as input and reused context as cache reads. When context exceeds the window it starts again at a tenth of the window plus the overflow, repeating as needed. Windows are 54,000 tokens for Instant, 400,000 for Pro and 256,000 otherwise.
+
+The table groups tokens by UTC month, source and model. Use `--daily` for UTC days. `--json` prints an array of rows with a `day` or `month`, `source`, `model`, `rule` (counting version), `estimated`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheCreationTokens` and `totalTokens`. Progress goes to stderr. Press Ctrl-C to stop. Run the command again to check the lists and continue from the last complete session. Changed sessions replace their previous counts. If a sign-in expires, sign in again with the corresponding CLI.
+
+Unified reports include saved counts and apply the usual model prices, even offline. Since the file stores only UTC days, `--timezone` leaves those days unchanged. Use `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1` to exclude both sources. When adding reports from several computers, include shared account usage on only one computer.
+
+The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains counts by UTC day, source and model, the counting version, a random salt, and hashed session and change markers. No sign-ins, messages, titles, URLs or raw identifiers are saved. Counts remain available across sign-in changes. Run `turbotokens cloud --forget` to remove them locally without contacting either provider.
 
 ## Import chat exports
 

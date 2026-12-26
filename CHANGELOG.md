@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `turbotokens cloud` to count Claude Code cloud sessions and estimate ChatGPT chats by month or day. Scans resume after interruption. Combined reports include saved usage unless you pass `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1`. Remove the local counts with `turbotokens cloud --forget`.
+
 ## 1.6.2 · 2026-12-25
 
 - Read less from disk on repeat reports. `models` and `session` can reuse the same scan of Claude Code and Codex logs.

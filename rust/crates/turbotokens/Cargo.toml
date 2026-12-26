@@ -44,6 +44,9 @@ turbotokens-cli.workspace = true
 turbotokens-config.workspace = true
 turbotokens-core.workspace = true
 memchr.workspace = true
+# Already linked through ureq/rustls. Reuse its OS randomness and SHA-256
+# for private session keys instead of persisting provider identifiers.
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

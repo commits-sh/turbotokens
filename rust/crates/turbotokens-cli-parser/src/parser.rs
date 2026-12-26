@@ -85,10 +85,12 @@ impl Cli {
             Some(ControlArg::Help) => print_help_and_exit(&parser.args),
             None => {}
         }
-        if let Some(message) = report_flag_alias_error(&parser.args) {
+        let tokens = command_tokens(&parser.args);
+        if !matches!(tokens.first(), Some(command) if command == "cloud")
+            && let Some(message) = report_flag_alias_error(&parser.args)
+        {
             return Err(message);
         }
-        let tokens = command_tokens(&parser.args);
         if let Some(message) = agent_filter_option_error(&parser.args, &tokens) {
             return Err(message);
         }
@@ -377,6 +379,25 @@ fn parse_command(
         }
         "limits" => parse_limits_command(parser, shared, LimitsScope::All),
         "import" => parse_import_command(parser, shared),
+        "cloud" => {
+            let (mut daily, mut json, mut forget) = (false, shared.json, false);
+            while parser.peek().is_some() {
+                match parser.next_flag()?.as_str() {
+                    "--daily" => daily = true,
+                    "-j" | "--json" => json = true,
+                    "--forget" => forget = true,
+                    flag => return Err(format!("Unknown cloud option '{flag}'")),
+                }
+            }
+            if forget && daily {
+                return Err("Use --forget on its own to remove saved cloud usage.".into());
+            }
+            Ok(Command::Cloud {
+                daily,
+                json,
+                forget,
+            })
+        }
         "chat" => parse_chat_command(parser, shared),
         "dashboard" => {
             let mut args = DashboardArgs {
@@ -387,7 +408,7 @@ fn parse_command(
             while let Some(flag) = parser.peek_name() {
                 match flag {
                     "--last" | "-s" | "--since" | "-u" | "--until" | "-z" | "--timezone"
-                    | "--no-cost" | "--offline" | "-O" | "--config" => {
+                    | "--no-cloud" | "--no-cost" | "--offline" | "-O" | "--config" => {
                         parse_shared_arg(parser, &mut args.shared)?;
                     }
                     "--out" => {
@@ -1239,6 +1260,7 @@ fn parse_shared_arg(parser: &mut ArgParser, shared: &mut SharedArgs) -> Result<(
         "--config" => shared.config = Some(PathBuf::from(parser.value_for("--config")?)),
         "--compact" => shared.compact = true,
         "--single-thread" => shared.single_thread = true,
+        "--no-cloud" => shared.no_cloud = true,
         "--no-cost" => shared.no_cost = true,
         flag => return Err(format!("Unknown option '{flag}'")),
     }
@@ -1261,6 +1283,7 @@ fn is_command(arg: &str) -> bool {
             | "doctor"
             | "limits"
             | "import"
+            | "cloud"
             | "chat"
             | "dashboard"
             | "heatmap"
@@ -1559,6 +1582,7 @@ fn is_shared_flag(arg: &str) -> bool {
             | "--config"
             | "--compact"
             | "--single-thread"
+            | "--no-cloud"
             | "--no-cost"
     )
 }
@@ -1590,7 +1614,7 @@ fn last_option_error(command: Option<&Command>, root_shared: &SharedArgs) -> Opt
         Some(Command::Doctor(shared)) => (shared, false),
         Some(Command::Limits(args)) => (&args.shared, false),
         Some(Command::Import(args)) => (&args.shared, false),
-        Some(Command::ChatImport(_)) => (root_shared, false),
+        Some(Command::Cloud { .. } | Command::ChatImport(_)) => (root_shared, false),
         Some(Command::Dashboard(args)) => (&args.shared, true),
         Some(Command::Heatmap(args)) => (&args.shared, false),
         Some(Command::Wrapped(args)) => (&args.shared, false),

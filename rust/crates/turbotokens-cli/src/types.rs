@@ -35,6 +35,11 @@ pub enum Command {
     OpenClaw(AgentCommandArgs),
     Limits(LimitsArgs),
     Import(ImportArgs),
+    Cloud {
+        daily: bool,
+        json: bool,
+        forget: bool,
+    },
     ChatImport(ChatImportArgs),
     Dashboard(DashboardArgs),
     Heatmap(HeatmapArgs),
@@ -69,6 +74,7 @@ pub struct SharedArgs {
     pub compact: bool,
     pub single_thread: bool,
     pub no_cost: bool,
+    pub no_cloud: bool,
     pub pricing_overrides: BTreeMap<String, PricingOverride>,
     pub pi_stores: Vec<NamedPiStore>,
 }

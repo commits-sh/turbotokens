@@ -2200,6 +2200,8 @@ enum ChatGptNodeKind {
 }
 
 struct ChatGptNode {
+    /// Only visible user and tool content opens a new model call.
+    prompt: bool,
     parent: Option<String>,
     kind: ChatGptNodeKind,
     /// Tokens written by the model (text/thoughts; never attachment text or tool content).
@@ -2220,6 +2222,8 @@ impl ChatGptNode {
             .saturating_add(self.image_count.saturating_mul(IMAGE_INPUT_TOKENS))
     }
 }
+
+pub(super) mod estimator;
 
 struct LossyUnifiedMapping(Option<RawMapping>);
 
@@ -2374,6 +2378,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
                 let Some(msg) = message else {
                     return Ok(LossyUnifiedNode(Some(UnifiedMappingNode {
                         chatgpt: ChatGptNode {
+                            prompt: false,
                             parent: parent.clone(),
                             kind: ChatGptNodeKind::Ignored,
                             output_tokens: 0,
@@ -2454,7 +2459,14 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
 
     let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none() {
-        (ChatGptNodeKind::Ignored, 0, 0, 0)
+        // The export reader ignores these nodes entirely. Provider estimates
+        // include their text only as context, never as a call or an image.
+        let text = if hidden {
+            content.text_tokens + content.thoughts_tokens + meta.att_text_tokens
+        } else {
+            0
+        };
+        (ChatGptNodeKind::Ignored, 0, text, 0)
     } else if matches!(role, Some("tool")) {
         // Non-hidden `role: "tool"` nodes (browsing/search/`tether_quote`/
         // `tether_browsing_display`/`sonic_webpage`/code execution results and any
@@ -2510,6 +2522,7 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
     };
 
     ChatGptNode {
+        prompt: !hidden && matches!(role, Some("user" | "tool")),
         parent,
         kind,
         output_tokens,
@@ -5964,7 +5977,7 @@ fn non_empty_model(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn normalize_model(raw: Option<&str>) -> String {
+pub(super) fn normalize_model(raw: Option<&str>) -> String {
     let Some(raw) = raw else {
         return "unknown".to_string();
     };

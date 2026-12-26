@@ -74,6 +74,10 @@
 				"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report"
 			},
 			{
+				"name": "cloud",
+				"description": "Read Claude Code cloud sessions and estimate ChatGPT usage"
+			},
+			{
 				"name": "chat",
 				"description": "Estimate token usage from ChatGPT, Claude, DeepSeek and Grok exports"
 			},
@@ -261,6 +265,12 @@
 			"description": "Render a ccusage JSON export (ccusage daily/monthly/session --json) as a turbotokens report",
 			"usage": "turbotokens import <FILE> <OPTIONS>",
 			"options": "import_options"
+		},
+		{
+			"path": ["cloud"],
+			"description": "Read cloud usage with existing Claude Code and Codex sign-ins. Show UTC months by model. Run again to resume or update saved counts.",
+			"usage": "turbotokens cloud <OPTIONS>",
+			"options": "cloud_options"
 		},
 		{
 			"path": ["chat"],

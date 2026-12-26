@@ -144,3 +144,43 @@ pub(crate) fn post_json_with_bearer(
         retry_after,
     })
 }
+
+/// Reuse connections across pages. A redirect must never get account headers.
+pub(crate) fn cloud_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent()
+}
+
+/// Return only a status on failure. URLs, headers, and response excerpts
+/// could all contain private data.
+pub(crate) fn cloud_get(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<Vec<u8>, u16> {
+    let mut request = agent
+        .get(url)
+        .header(
+            "User-Agent",
+            concat!("turbotokens/", env!("TURBOTOKENS_VERSION")),
+        )
+        .header("Accept", "application/json");
+    for &(name, value) in headers {
+        request = request.header(name, value);
+    }
+    let mut response = request.call().map_err(|_| 0u16)?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(status);
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|_| 0u16)
+}

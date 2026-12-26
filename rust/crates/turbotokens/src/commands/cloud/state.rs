@@ -1,0 +1,153 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
+use turbotokens_adapter_all::cloud::{self, Day, Ledger, Session, Source};
+
+use super::Rows;
+use crate::{Result, cli_error};
+
+pub(super) struct State {
+    pub ledger: Ledger,
+    file: PathBuf,
+    _lock: File,
+}
+
+fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn lock(file: &Path) -> Result<File> {
+    let guard = private_file()
+        .create(true)
+        .truncate(false)
+        .open(file.with_extension("lock"))?;
+    guard
+        .try_lock()
+        .map_err(|_| cli_error("Another cloud scan is in progress."))?;
+    // On interruption the last committed snapshot is still intact.
+    remove(&file.with_extension("tmp"))?;
+    Ok(guard)
+}
+
+pub(super) fn forget(file: &Path) -> Result<()> {
+    if file.parent().is_some_and(|p| p.is_dir()) {
+        let _guard = lock(file)?;
+        remove(file)?;
+    }
+    Ok(())
+}
+
+impl State {
+    pub fn open(file: PathBuf) -> Result<Self> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(file.parent().unwrap())?;
+        let guard = lock(&file)?;
+        let ledger = if let Some(saved) = cloud::read(&file)? {
+            saved
+        } else {
+            let mut salt = [0; 16];
+            SystemRandom::new()
+                .fill(&mut salt)
+                .map_err(|_| cli_error("Cannot create cloud state salt."))?;
+            Ledger {
+                salt,
+                sessions: Default::default(),
+            }
+        };
+        Ok(Self {
+            ledger,
+            file,
+            _lock: guard,
+        })
+    }
+
+    fn hash(&self, values: &[&str]) -> digest::Digest {
+        let mut ctx = digest::Context::new(&digest::SHA256);
+        ctx.update(&self.ledger.salt);
+        for value in values {
+            ctx.update(&[0]);
+            ctx.update(value.as_bytes());
+        }
+        ctx.finish()
+    }
+
+    pub fn pending(
+        &self,
+        source: Source,
+        account: &str,
+        id: &str,
+        stamp: Option<&str>,
+    ) -> Option<(String, Option<u64>)> {
+        let key: String = self
+            .hash(&[source.label(), account, id])
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let revision = stamp
+            .map(|s| u64::from_be_bytes(self.hash(&[&key, s]).as_ref()[..8].try_into().unwrap()));
+        if self.ledger.sessions.get(&key).is_some_and(|old| {
+            old.rule > source.rule()
+                || (old.rule == source.rule() && revision.is_some() && old.revision == revision)
+        }) {
+            return None;
+        }
+        Some((key, revision))
+    }
+
+    pub fn commit(
+        &mut self,
+        source: Source,
+        key: String,
+        revision: Option<u64>,
+        rows: Rows,
+    ) -> Result<()> {
+        let rows = rows
+            .into_iter()
+            .map(|((day, model), counts)| Day { day, model, counts })
+            .collect();
+        self.ledger.sessions.insert(
+            key,
+            Session {
+                source,
+                rule: source.rule(),
+                revision,
+                rows,
+            },
+        );
+        let tmp = self.file.with_extension("tmp");
+        let mut next = private_file().create_new(true).open(&tmp)?;
+        next.write_all(&serde_json::to_vec(&self.ledger)?)?;
+        next.sync_all()?;
+        drop(next);
+        fs::rename(tmp, &self.file)?;
+        Ok(())
+    }
+}

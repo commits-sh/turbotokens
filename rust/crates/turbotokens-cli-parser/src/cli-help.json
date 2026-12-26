@@ -62,6 +62,10 @@
 	],
 	"all_agent_options": [
 		{
+			"flags": "--no-cloud",
+			"description": "Exclude saved cloud usage"
+		},
+		{
 			"flags": "-j, --json",
 			"description": "Output in JSON format",
 			"default": "false"
@@ -136,6 +140,10 @@
 		}
 	],
 	"models_options": [
+		{
+			"flags": "--no-cloud",
+			"description": "Exclude saved cloud usage"
+		},
 		{
 			"flags": "--match <text>",
 			"description": "Match part of a model name, ignoring case"
@@ -314,6 +322,24 @@
 			"description": "Display this version"
 		}
 	],
+	"cloud_options": [
+		{
+			"flags": "--daily",
+			"description": "Group by UTC day instead of month"
+		},
+		{
+			"flags": "-j, --json",
+			"description": "Print rows as JSON"
+		},
+		{
+			"flags": "--forget",
+			"description": "Delete saved cloud usage without contacting providers"
+		},
+		{
+			"flags": "-h, --help",
+			"description": "Display this help message"
+		}
+	],
 	"chat_import_options": [
 		{
 			"flags": "-j, --json",
@@ -344,6 +370,10 @@
 		}
 	],
 	"dashboard_options": [
+		{
+			"flags": "--no-cloud",
+			"description": "Exclude saved cloud usage"
+		},
 		{
 			"flags": "--out <file>",
 			"description": "Save the report to a new file, or use - for stdout",
@@ -383,6 +413,10 @@
 		}
 	],
 	"heatmap_options": [
+		{
+			"flags": "--no-cloud",
+			"description": "Exclude saved cloud usage"
+		},
 		{
 			"flags": "-j, --json",
 			"description": "Output one {date, tokens, cost} entry per day in JSON format",
@@ -438,6 +472,10 @@
 		}
 	],
 	"wrapped_options": [
+		{
+			"flags": "--no-cloud",
+			"description": "Exclude saved cloud usage"
+		},
 		{
 			"flags": "-j, --json",
 			"description": "Output the year-in-review summary in JSON format",
