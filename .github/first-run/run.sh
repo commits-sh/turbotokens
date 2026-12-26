@@ -8,6 +8,13 @@ tree(){ ./ui "${2:-$ID}" > "$OUT/$1.txt" 2>&1; note "== $1"; cat "$OUT/$1.txt"; 
 press(){ note "$(./ui "${2:-$ID}" "$1" 2>&1)"; }
 sw_vers; uname -m; sysctl -n hw.ncpu machdep.cpu.brand_string; spctl --status
 [ "$LOGS" = yes ] && python3 logs.py
+if [ "$REAL" = yes ]; then
+  # Made-up logins must never reach a provider.
+  for h in api.anthropic.com console.anthropic.com platform.claude.com claude.ai chatgpt.com auth.openai.com api.openai.com cursor.com www.cursor.com api2.cursor.sh; do echo "0.0.0.0 $h"; done | sudo tee -a /etc/hosts >/dev/null
+  python3 real.py
+fi
+# Anything macOS puts in front of a person that is neither ours nor expected.
+dialogs(){ ./ui windows | grep -vE "^(Window Server|Dock|Finder|Safari|commits.sh|CommitsSH|Control Center|SystemUIServer|Spotlight|WindowManager|Notification Center|Wallpaper|loginwindow|TextInputMenuAgent)	" | sort -u > "$OUT/dialogs-$1.txt"; [ -s "$OUT/dialogs-$1.txt" ] && { note "SOMETHING ELSE ON SCREEN at $1:"; cat "$OUT/dialogs-$1.txt" | tee -a "$OUT/notes.txt"; }; }
 curl -fsSL -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15" -w '%{http_code} %{size_download} bytes in %{time_total}s\n' -o "$OUT/../app.dmg" "$DMG"
 xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$OUT/../app.dmg"
 spctl -a -t open --context context:primary-signature -vv "$OUT/../app.dmg" 2>&1 | tee -a "$OUT/notes.txt"
@@ -23,11 +30,12 @@ note "opening $APP"; open "$APP" & sleep 8; shot 02-gatekeeper; tree 02-gatekeep
 T0=$(date +%s); for i in $(seq 25); do pgrep -f commits.sh.app/Contents/MacOS >/dev/null && break; sleep 1; done; note "running after ${i}s: $(pgrep -lf commits.sh.app/Contents/MacOS | head -3)"
 sleep 4; shot 02b-move; tree 02b-move
 for q in "Open from Applications" "Move to Applications"; do if ./ui $ID | grep -q "Button: $q"; then press "$q"; sleep 9; note "now running from $(pgrep -lf commits.sh.app/Contents/MacOS | cut -c1-120)"; fi; done
-shot 03-first; tree 03-first
-n=4; for b in $PAGES; do press "${b//_/ }"; sleep 2; shot "0$n-after-$b"; tree "0$n-after-$b"; n=$((n+1)); done
-sleep 15; shot 90-menu; tree 90-menu; grep -q "^Popover" "$OUT/90-menu.txt" || press "commits.sh"; sleep 4; shot 91-menu; tree 91-menu
+shot 03-first; tree 03-first; dialogs start
+n=4; for b in $PAGES; do press "${b//_/ }"; sleep 2; shot "0$n-after-$b"; tree "0$n-after-$b"; dialogs "after-$b"; n=$((n+1)); done
+sleep 15; dialogs menu; shot 90-menu; tree 90-menu; grep -q "^Popover" "$OUT/90-menu.txt" || press "commits.sh"; sleep 4; shot 91-menu; tree 91-menu
 press "LINE CHART"; sleep 2; shot 92-line; tree 92-line | grep -E "StaticText: [0-9]|Leaderboard|Not connected"; note "chart readers left: $(pgrep -fl 'turbotokens stream|limited-reader' | wc -l | tr -d ' ')"
 APP_PID=$(pgrep -f commits.sh.app/Contents/MacOS | head -1); A0=$(ps -o cputime= -p "$APP_PID"); sleep 30; note "processor time over 30 s with the menu open: $A0 -> $(ps -o cputime= -p "$APP_PID")"
 defaults read $ID 2>/dev/null | sed 's/publisher_id_v1" = .*/publisher_id" = (hidden)/' > "$OUT/settings.txt"; cat "$OUT/settings.txt" | head -60
 log show --last 6m --style compact --predicate 'process == "commits.sh" OR process == "CommitsSH" OR eventMessage CONTAINS "commits.sh"' 2>/dev/null | grep -iE "error|fail|denied|commits.sh |crash|deny" | cut -c1-260 | tail -60 | tee "$OUT/log.txt"
+note "macOS privacy checks for the app:"; log show --last 8m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "sh.commits.menubar"' 2>/dev/null | grep -oE "kTCCService[A-Za-z]+|preflight=[a-z]+|Prompting policy[^,]*" | sort | uniq -c | tee -a "$OUT/notes.txt"
 ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i commit; ps -axo pcpu,rss,etime,command | grep -i "commits.sh.app" | grep -v grep | cut -c1-140

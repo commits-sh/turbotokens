@@ -11,9 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, logs: "yes", from: applications }
-          - { os: macos-26, logs: "yes", from: applications }
-          - { os: macos-15, logs: "no", from: dmg }
+          - { os: macos-15, logs: "yes", from: applications, real: "yes" }
+          - { os: macos-26, logs: "yes", from: applications, real: "yes" }
+          - { os: macos-14, logs: "yes", from: dmg, real: "yes" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     steps:
@@ -22,7 +22,8 @@ jobs:
         env:
           LOGS: ${{ matrix.logs }}
           FROM: ${{ matrix.from }}
-          DMG: https://commit-markets-hjpatbo5o-zionbet.vercel.app/downloads/commits-sh-mac.dmg
+          REAL: ${{ matrix.real }}
+          DMG: https://commits.sh/downloads/commits-sh-mac.dmg
           PAGES: Get_Started Continue Continue Connect… Cancel Continue Start_Using
         run: bash .github/first-run/run.sh
       - if: always()

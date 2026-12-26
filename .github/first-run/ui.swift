@@ -1,7 +1,15 @@
 import AppKit
 import ApplicationServices
 // ui <bundle id or pid> [button]: prints an app's windows as text, or presses the first button with that name.
+// ui windows: every window on screen, with its owner.
 let args = CommandLine.arguments
+if args[1] == "windows" {
+  for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] {
+    let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+    print("\(w[kCGWindowOwnerName as String] as? String ?? "?")\t\(w[kCGWindowName as String] as? String ?? "")\t\(Int(b["Width"] ?? 0))x\(Int(b["Height"] ?? 0))")
+  }
+  exit(0)
+}
 let pid = Int32(args[1]) ?? NSRunningApplication.runningApplications(withBundleIdentifier: args[1]).first?.processIdentifier ?? 0
 guard pid > 0 else { print("no process \(args[1])"); exit(1) }
 let app = AXUIElementCreateApplication(pid), press = args.count > 2 ? args[2] : nil
