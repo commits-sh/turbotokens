@@ -175,6 +175,30 @@ fn rotating_cursors_cannot_keep_stalled_session_or_event_pages_alive() {
 }
 
 #[test]
+fn missing_or_malformed_event_pages_leave_other_sessions_readable() {
+    for (status, page) in [
+        (200, json!({"data":[],"has_more":true})),
+        (200, json!({"data":[],"next_cursor":42})),
+        (404, json!({})),
+        (410, json!({})),
+    ] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let script = vec![
+            profile(),
+            (LIST, 200, json!({"data":[{"id":"one"},{"id":"two"}]}).to_string()),
+            ("/v1/code/sessions/one/events?limit=500",status,page.to_string()),
+            ("/v1/code/sessions/two/events?limit=500",200,
+                json!({"data":[{"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":17}}}}]}).to_string()),
+        ];
+        assert!(scan(&file, Source::Claude, script).is_err());
+        let ledger = State::open(file).unwrap().ledger;
+        assert_eq!(total(&ledger), 17);
+        assert_eq!(ledger.sessions.len(), 1);
+    }
+}
+
+#[test]
 fn metadata_only_pages_and_tied_legacy_records_prove_progress() {
     let mut history = claude::History::default();
     for n in (1..=12).rev() {

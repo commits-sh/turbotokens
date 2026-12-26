@@ -150,6 +150,13 @@ struct Page<T> {
     has_more: Option<bool>,
 }
 
+// A missing or malformed page invalidates this history only. Propagate
+// service, authentication and transport failures to stop the whole scan.
+enum PageEnd {
+    Complete,
+    Incomplete(crate::CliError),
+}
+
 fn identifier(item: &Value) -> Option<&str> {
     item["id"].as_str().filter(|id| {
         !id.is_empty()
@@ -226,9 +233,8 @@ impl<'a> Client<'a> {
         })
     }
 
-    fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let data = self.get(path).map_err(|s| self.error(s))?;
-        serde_json::from_slice(&data).map_err(|e| {
+    fn decode<T: DeserializeOwned>(&self, path: &str, data: &[u8]) -> Result<T> {
+        serde_json::from_slice(data).map_err(|e| {
             let kind = if path.contains("/events?") {
                 "events"
             } else if path.starts_with("/v1/") {
@@ -251,42 +257,48 @@ impl<'a> Client<'a> {
         &self,
         path: &str,
         mut visit: impl FnMut(Vec<T>) -> Result<bool>,
-    ) -> Result<bool> {
+    ) -> Result<PageEnd> {
         let mut url = path.to_owned();
         let mut seen = HashSet::new();
         let mut stalled = 0;
         loop {
-            let page: Page<T> = self.json(&url)?;
+            let data = match self.get(&url) {
+                Ok(bytes) => bytes,
+                Err(status @ (404 | 410)) => return Ok(PageEnd::Incomplete(self.error(status))),
+                Err(status) => return Err(self.error(status)),
+            };
+            let page: Page<T> = match self.decode(path, &data) {
+                Ok(page) => page,
+                Err(error) => return Ok(PageEnd::Incomplete(error)),
+            };
+            drop(data);
             stalled = if visit(page.data)? { 0 } else { stalled + 1 };
             let Some(cursor) = page.next_cursor.filter(|s| !s.trim().is_empty()) else {
                 if page.has_more == Some(true) {
-                    return Err(self.invalid("pagination data"));
+                    return Ok(PageEnd::Incomplete(self.invalid("pagination data")));
                 }
-                return Ok(true);
+                return Ok(PageEnd::Complete);
             };
-            if stalled >= 3 {
-                return Ok(false);
-            }
             url = format!("{path}&cursor={}", encode(&cursor));
-            if !seen.insert(cursor) {
-                return Err(self.invalid("pagination data"));
+            if stalled >= 3 || !seen.insert(cursor) {
+                return Ok(PageEnd::Incomplete(self.invalid("pagination data")));
             }
         }
     }
 
     fn sessions(&mut self, state: &mut State) -> Result<()> {
         eprintln!("Checking Claude Code cloud sessions…");
-        let profile: Value = self.json("/api/oauth/profile")?;
+        let path = "/api/oauth/profile";
+        let profile: Value = self.decode(path, &self.get(path).map_err(|s| self.error(s))?)?;
         self.account = profile["organization"]["uuid"]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| self.invalid("profile data"))?
             .into();
         let mut changed = 0;
-        let mut incomplete = false;
+        let mut incomplete = None;
         let mut visited = HashSet::new();
         let mut bridges = HashSet::new();
-        let mut stalled = false;
         let finished = self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
             let before = visited.len() + bridges.len();
             for item in items {
@@ -323,32 +335,32 @@ impl<'a> Client<'a> {
                 changed += 1;
                 eprintln!("Reading Claude Code cloud session {changed}…");
                 let mut history = claude::History::default();
-                let complete = self.pages(
+                let end = self.pages(
                     &format!("/v1/code/sessions/{id}/events?limit=500"),
                     |page| Ok(history.append_page(page)),
                 )?;
-                if !complete {
-                    stalled = true;
+                if let PageEnd::Incomplete(error) = end {
+                    incomplete.get_or_insert(error);
                     continue;
                 }
                 if history.behind(expected) {
-                    incomplete = true;
+                    incomplete.get_or_insert_with(|| self.invalid("session history"));
                     continue;
                 }
                 let rows = claude::replay(history.events);
                 if rows.is_empty() && state.has_counts(&key) {
-                    incomplete = true;
+                    incomplete.get_or_insert_with(|| self.invalid("session history"));
                     continue;
                 }
                 state.commit(self.source, key, revision, rows)?;
             }
             Ok(visited.len() + bridges.len() > before)
         })?;
-        if !finished || stalled {
-            return Err(self.invalid("pagination data"));
+        if let PageEnd::Incomplete(error) = finished {
+            return Err(error);
         }
-        if incomplete {
-            return Err(self.invalid("session history"));
+        if let Some(error) = incomplete {
+            return Err(error);
         }
         Ok(())
     }
