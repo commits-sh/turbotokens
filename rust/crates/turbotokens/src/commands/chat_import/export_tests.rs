@@ -1,0 +1,231 @@
+//! Exercise the real streaming importers, not only the per-call arithmetic.
+use super::*;
+use serde_json::json;
+
+const AT: &str = "2026-01-05T12:00:00Z";
+
+fn current(value: Value) -> Vec<ChatLedgerRow> {
+    let bytes = serde_json::to_vec(&value).unwrap();
+    parse_export_reader(bytes.as_slice(), true).unwrap()
+}
+
+fn check(row: &ChatLedgerRow, input: u64, cache: u64, output: u64) {
+    assert_eq!(row.input, input);
+    assert_eq!(row.output, output);
+    assert_eq!(
+        row.estimate,
+        Some(Estimate {
+            rule: 2,
+            cache_read: cache
+        })
+    );
+}
+
+#[test]
+fn exported_conversations_match_shared_tree_cases() {
+    let fixtures: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/estimator-v2.json")).unwrap();
+    let mut covered = HashSet::new();
+    for case in fixtures {
+        let Some(nodes) = case["nodes"].as_array() else {
+            continue;
+        };
+        let app = case["app"].as_str().unwrap();
+        if !matches!(app, "chatgpt" | "deepseek" | "grok" | "claude") {
+            continue;
+        }
+        covered.insert(app.to_owned());
+        let model = &case["model"];
+        let mut mapping = serde_json::Map::new();
+        let mut messages = Vec::new();
+        let mut responses = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let id = index.to_string();
+            let p = node["parent"].as_i64().unwrap();
+            let parent = (p >= 0).then(|| p.to_string());
+            let text = "abcd".repeat(node["size"].as_u64().unwrap() as usize);
+            let role = node["role"].as_str().unwrap();
+            match app {
+                "claude" => messages.push(
+                    json!({"uuid":id,"sender":if role=="user" {"human"} else {role},
+                    "parent_message_uuid":parent,"created_at":AT,"text":text}),
+                ),
+                "grok" => responses.push(json!({"response":{"_id":id,"parent_response_id":parent,
+                    "sender":role,"model":model,"create_time":AT,"message":text}})),
+                "deepseek" => {
+                    let kind = match (role, node["kind"].as_str()) {
+                        ("assistant", Some("thoughts")) => "THINK",
+                        ("assistant", _) => "RESPONSE",
+                        _ => "REQUEST",
+                    };
+                    mapping.insert(id,json!({"parent":parent,"message":{"model":model,"inserted_at":AT,"role":role,
+                        "fragments":[{"type":kind,"content":text}]}}));
+                }
+                _ => {
+                    let hidden = role == "hidden";
+                    let content = match node["kind"].as_str() {
+                        Some("thoughts") => {
+                            json!({"content_type":"thoughts","thoughts":[{"content":text}]})
+                        }
+                        Some("code") => json!({"content_type":"code","text":text}),
+                        _ => json!({"content_type":"text","parts":[text]}),
+                    };
+                    mapping.insert(id,json!({"parent":parent,"message":{"create_time":1700000000,
+                        "author":{"role":if hidden {"assistant"} else {role}}, "metadata":{"is_hidden":hidden},"content":content}}));
+                }
+            }
+        }
+        let export = match app {
+            "claude" => json!([{"model":model,"chat_messages":messages}]),
+            "grok" => json!({"conversations":[{"responses":responses}]}),
+            _ => json!([{"default_model_slug":model,"mapping":mapping}]),
+        };
+        let rows = current(export);
+        assert_eq!(rows.len(), 1, "{}", case["name"]);
+        let row = &rows[0];
+        assert_eq!(row.app, app);
+        assert_eq!(row.model, model.as_str().unwrap());
+        assert_eq!(row.conversations, 1);
+        let expected = &case["expected"];
+        check(
+            row,
+            expected["input"].as_u64().unwrap(),
+            expected["cache_read"].as_u64().unwrap(),
+            expected["output"].as_u64().unwrap(),
+        );
+        if case["name"] == "one-answer-in-three-pieces" {
+            assert_eq!(row.messages, 1);
+        }
+    }
+    assert_eq!(covered.len(), 4);
+}
+
+#[test]
+fn assistant_attachments_and_images_are_context_only() {
+    let note = json!({"name":"notes.txt","extracted_content":"abcd".repeat(4)});
+    let image =
+        json!({"content_type":"image_asset_pointer","asset_pointer":"file-service://file-example"});
+    for (parts, attachments, input, output, messages) in [
+        (json!(["abcd"]), json!([note]), 7, 2, 2),
+        (json!([image]), json!([]), 1002, 1, 2),
+        (json!([""]), json!([note]), 6, 1, 1),
+    ] {
+        let export = json!([{"create_time":1700000000,"mapping":{
+            "a":{"message":{"author":{"role":"user"},"content":{"content_type":"text","parts":["abcd"]}}},
+            "b":{"parent":"a","message":{"author":{"role":"assistant"},
+                "content":{"content_type":"multimodal_text","parts":parts},"metadata":{"attachments":attachments}}},
+            "c":{"parent":"b","message":{"author":{"role":"user"},"content":{"content_type":"text","parts":["abcd"]}}},
+            "d":{"parent":"c","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["abcd"]}}}
+        }}]);
+        let rows = current(export);
+        assert_eq!(rows[0].messages, messages);
+        check(&rows[0], input, messages - 1, output);
+    }
+    let claude = current(json!([{"created_at":AT,"chat_messages":[
+        {"sender":"human","text":"abcd"},
+        {"sender":"assistant","text":"","attachments":[note]},
+        {"sender":"human","text":"abcd"},
+        {"sender":"assistant","text":"abcd"}
+    ]}]));
+    assert_eq!(claude[0].messages, 1);
+    check(&claude[0], 6, 0, 1);
+}
+
+#[test]
+fn grok_reads_tool_result_aliases_once_and_carries_them_into_later_turns() {
+    let mut export = json!({"create_time":AT,"responses":[
+        {"response":{"sender":"user","message":"abcd"}},
+        {"response":{"sender":"assistant","message":"abcd","toolCalls":["abcd"],
+            "toolResults":[{"text":"abcdabcd"}]}},
+        {"response":{"sender":"user","message":"abcd"}},
+        {"response":{"sender":"assistant","message":"abcd"}}
+    ]});
+    // The camelCase spelling was ignored by the original offline format.
+    let legacy =
+        parse_export_reader(serde_json::to_vec(&export).unwrap().as_slice(), false).unwrap();
+    assert_eq!(legacy[0].input, 5);
+    check(&current(export.clone())[0], 6, 5, 3); // reads of 1, 4, 6
+    let reply = &mut export["responses"][1]["response"];
+    reply["tool_results"] = reply["toolResults"].clone();
+    check(&current(export)[0], 6, 5, 3);
+}
+
+#[test]
+fn embedded_steps_use_distinct_prefixes_and_do_not_bill_tool_output() {
+    let text = |n| "abcd".repeat(n);
+    let claude = json!([{"created_at":AT,"chat_messages":[
+        {"sender":"human","text":text(3)},{"sender":"assistant","content":[
+            {"type":"text","text":text(2)},{"type":"tool_result","content":text(4)},
+            {"type":"text","text":text(3)},{"type":"tool_result","content":text(1)},
+            {"type":"text","text":text(1)}]}]}]);
+    let deepseek = json!([{"inserted_at":AT,"mapping":{
+        "a":{"message":{"role":"user","fragments":[{"type":"REQUEST","content":text(3)}]}},
+        "b":{"parent":"a","message":{"role":"assistant","fragments":[
+           {"type":"THINK","content":text(2)},{"type":"SEARCH","content":text(4)},
+           {"type":"RESPONSE","content":text(3)},{"type":"SEARCH","content":text(1)},
+           {"type":"RESPONSE","content":text(1)}]}}
+    }}]);
+    let grok = json!({"create_time":AT,"responses":[
+        {"response":{"sender":"user","message":text(3)}},
+        {"response":{"sender":"assistant","message":text(1),
+          "tool_calls":[text(2),text(3)],"tool_results":[text(4),text(1)]}}]});
+    for value in [claude, deepseek, grok] {
+        let rows = current(value);
+        assert_eq!(rows.len(), 1);
+        check(&rows[0], 13, 12, 6); // contexts 3, 9 and 13
+        assert_eq!(rows[0].messages, 1);
+        let summary = format_human_summary(&rows, &SkippedRows::default(), 0);
+        assert!(summary.contains("cached:   ≈ 12 tokens"));
+        assert!(summary.contains("1 (1 row)"));
+    }
+}
+
+#[test]
+fn incomplete_or_cyclic_mapping_cannot_publish_a_partial_recount() {
+    for parent in ["missing", "self"] {
+        let value = json!([{"mapping":{"self":{"parent":parent,"message":{
+            "author":{"role":"assistant"},"create_time":1700000000,
+            "content":{"content_type":"text","parts":["private-example"]}}}}}]);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let err = parse_export_reader(bytes.as_slice(), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("incomplete or cyclic"), "{err}");
+        assert!(!err.contains("private-example"));
+        assert!(parse_export_reader(bytes.as_slice(), false).is_ok());
+    }
+}
+
+#[test]
+fn current_row_retention_and_cache_cap_are_independent_of_legacy_preview() {
+    let row = |day: &str| ChatLedgerRow {
+        day: day.into(),
+        app: "claude".into(),
+        model: "unknown".into(),
+        estimate: Some(Estimate {
+            rule: 2,
+            cache_read: MAX_ROW_CACHE_READ + 1,
+        }),
+        input: 0,
+        output: 1,
+        messages: 100_000,
+        conversations: 1,
+    };
+    let rows = [
+        row("2025-11-20"),
+        row("2025-11-21"),
+        row("2026-12-27"),
+        row("2026-12-28"),
+    ];
+    let (payload, skipped, clamped) =
+        prepare_windowed_payload(true, &rows, parse_iso_day("2026-12-26").unwrap());
+    assert_eq!(payload.v, 2);
+    let (empty, _, _) = prepare_windowed_payload(true, &[], 0);
+    assert_eq!(empty.v, 2);
+    assert_eq!(skipped.total(), 2);
+    assert_eq!(clamped, 2);
+    assert_eq!(payload.rows.len(), 2);
+    assert_eq!(payload.rows[0].day, "2025-11-21");
+    assert_eq!(payload.rows[1].day, "2026-12-27");
+    check(&payload.rows[0], 0, MAX_ROW_CACHE_READ, 1);
+}

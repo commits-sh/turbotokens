@@ -162,12 +162,15 @@ In v1.6.0 and later, extract `conversations.json` from a ChatGPT, Claude or Deep
 
 ```sh
 turbotokens chat import conversations.json
-turbotokens chat import prod-grok-backend.json --json
+turbotokens chat import conversations.json --v2 --json
+turbotokens chat import prod-grok-backend.json --v2 --json
 ```
 
-Each assistant reply counts the context leading to it, so two branches can share input. The estimates include thinking and tool context where available and use 1,000 input tokens per image.
+The summary estimates usage for the entire export. Consecutive pieces of one answer share an input read. Each tool result can trigger another read. Edits use only the context on their own branch. The model's context window limits each read, and the summary separates new input from cached tokens. Images count as 1,000 tokens each. Counts can differ from a provider's records when the export omits context or groups several tool calls together.
 
-The summary includes the entire export. Use `--json` to preview the rows eligible for upload. The window runs from 799 days before today through tomorrow, inclusive, in UTC. Warnings about skipped or capped rows go to stderr.
+Use `--v2 --json` to preview the same rows that `--push` sends. The upload window runs from 400 days before today through tomorrow, inclusive, in UTC. Each version 2 row includes `rule` and `cache_read`. Add `input`, `cache_read` and `output` to get the total tokens. Warnings about skipped or capped rows go to stderr.
+
+For compatibility, bare `--json` still produces the original estimates and version 1 format with a 799-day lookback. With `--push --json`, stdout contains the version 2 payload after a successful upload.
 
 To upload, set `COMMITS_SH_DEVICE_TOKEN` in your environment and add `--push`. Turbo Tokens sends aggregates to commits.sh in batches of up to 2,000 rows, waiting 61 seconds between batches. The payload omits messages, titles and conversation IDs. Only use `--endpoint` with a service you trust to receive your device token.
 

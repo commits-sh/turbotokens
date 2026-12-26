@@ -343,12 +343,17 @@
 	"chat_import_options": [
 		{
 			"flags": "-j, --json",
-			"description": "Output the commits.sh chat usage JSON payload",
+			"description": "Print JSON (legacy format unless combined with --v2 or --push)",
+			"default": "false"
+		},
+		{
+			"flags": "--v2",
+			"description": "Preview the current upload with --json, including cached input",
 			"default": "false"
 		},
 		{
 			"flags": "--push",
-			"description": "POST the ledger rows to commits.sh",
+			"description": "Send version 2 estimates to commits.sh",
 			"default": "false"
 		},
 		{

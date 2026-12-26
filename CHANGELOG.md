@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Estimate exported chats by branch and context window, separating cached input in summaries and uploads. Preview the upload with `chat import --v2 --json`. Bare `--json` keeps its original format and estimates.
 - Report partial refusals and invalid upload receipts from `chat import --push` before sending another batch.
 
 - Add `turbotokens cloud` to count Claude Code cloud sessions and estimate ChatGPT chats by month or day. Scans resume after interruption. Combined reports include saved usage unless you pass `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1`. Remove the local counts with `turbotokens cloud --forget`.

@@ -37,12 +37,24 @@ const MAX_ROW_INPUT: u64 = 2_000_000_000;
 const MAX_ROW_OUTPUT: u64 = 200_000_000;
 const MAX_ROW_MESSAGES: u64 = 100_000;
 const MAX_ROW_CONVERSATIONS: u64 = 10_000;
-const PAYLOAD_VERSION: u32 = 1;
+const LEGACY_VERSION: u32 = 1;
+const CURRENT_VERSION: u32 = 2;
+const CURRENT_RULE: u32 = 2;
+const RETENTION_DAYS: i64 = 400;
+const MAX_ROW_CACHE_READ: u64 = 20_000_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Estimate {
+    rule: u32,
+    cache_read: u64,
+}
 const PAYLOAD_SOURCE: &str = "export";
 const CLIENT_NAME: &str = "turbotokens";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ChatLedgerRow {
+    #[serde(flatten)]
+    estimate: Option<Estimate>,
     pub day: String,
     pub app: String,
     pub model: String,
@@ -68,6 +80,7 @@ pub(crate) struct ChatUsagePayload {
 
 #[derive(Debug, Default)]
 struct RowAcc {
+    cache_read: u64,
     input: u64,
     output: u64,
     messages: u64,
@@ -101,6 +114,7 @@ struct PushSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SkippedRows {
+    current: bool,
     pub older_count: usize,
     pub first_older_day: Option<String>,
     pub future_count: usize,
@@ -123,12 +137,17 @@ impl SkippedRows {
         if total == 0 {
             return None;
         }
+        let age = if self.current {
+            RETENTION_DAYS
+        } else {
+            MAX_ROW_AGE_DAYS + 1
+        };
         let plural = |n: usize| if n == 1 { "row" } else { "rows" };
 
         if self.future_count == 0 && self.invalid_count == 0 {
             let first_day = self.first_older_day.as_deref().unwrap_or("unknown");
             return Some(format!(
-                "skipped {} {} older than 800 days (first day {first_day})",
+                "skipped {} {} older than {age} days (first day {first_day})",
                 self.older_count,
                 plural(self.older_count)
             ));
@@ -155,7 +174,7 @@ impl SkippedRows {
         if self.older_count > 0 {
             let first_day = self.first_older_day.as_deref().unwrap_or("unknown");
             parts.push(format!(
-                "{} older than 800 days, first day {first_day}",
+                "{} older than {age} days, first day {first_day}",
                 self.older_count
             ));
         }
@@ -191,8 +210,12 @@ fn run_with_io(
     out: &mut dyn io::Write,
     err: &mut dyn io::Write,
 ) -> Result<()> {
-    let all_rows = load_export_file(&args.path)?;
-    let (payload, skipped, clamped_count) = prepare_windowed_payload(&all_rows, today_days);
+    // Bare --json is consumed by existing local scripts. Only that mode
+    // keeps the original wire format and historical estimates.
+    let current = args.v2 || args.push || !args.json;
+    let all_rows = load_export_file(&args.path, current)?;
+    let (payload, skipped, clamped_count) =
+        prepare_windowed_payload(current, &all_rows, today_days);
     let skipped_note = skipped.format_note();
     let clamped_note = format_clamped_note(clamped_count);
 
@@ -208,8 +231,9 @@ fn run_with_io(
         let summary = push_payload(&payload, endpoint, &token)?;
         if args.json {
             let mut msg = format!(
-                "Pushed {} rows in {} batch{} to {endpoint}",
+                "Pushed {} row{} in {} batch{} to {endpoint}",
                 summary.rows_sent,
+                if summary.rows_sent == 1 { "" } else { "s" },
                 summary.batches,
                 if summary.batches == 1 { "" } else { "es" }
             );
@@ -231,8 +255,9 @@ fn run_with_io(
                 writeln!(out, "Nothing to push (0 rows).")?;
             } else {
                 let mut msg = format!(
-                    "Pushed {} rows in {} batch{} to {endpoint}",
+                    "Pushed {} row{} in {} batch{} to {endpoint}",
                     format_number(summary.rows_sent as u64),
+                    if summary.rows_sent == 1 { "" } else { "s" },
                     summary.batches,
                     if summary.batches == 1 { "" } else { "es" }
                 );
@@ -312,9 +337,13 @@ fn is_cjk_codepoint(cp: u32) -> bool {
     )
 }
 
-fn build_payload(rows: Vec<ChatLedgerRow>) -> ChatUsagePayload {
+fn build_payload(current: bool, rows: Vec<ChatLedgerRow>) -> ChatUsagePayload {
     ChatUsagePayload {
-        v: PAYLOAD_VERSION,
+        v: if current {
+            CURRENT_VERSION
+        } else {
+            LEGACY_VERSION
+        },
         source: PAYLOAD_SOURCE.to_string(),
         client: ChatUsageClient {
             name: CLIENT_NAME.to_string(),
@@ -326,6 +355,12 @@ fn build_payload(rows: Vec<ChatLedgerRow>) -> ChatUsagePayload {
 
 fn clamp_row(row: &mut ChatLedgerRow) -> bool {
     let mut clamped = false;
+    if let Some(estimate) = &mut row.estimate
+        && estimate.cache_read > MAX_ROW_CACHE_READ
+    {
+        estimate.cache_read = MAX_ROW_CACHE_READ;
+        clamped = true;
+    }
     if row.input > MAX_ROW_INPUT {
         row.input = MAX_ROW_INPUT;
         clamped = true;
@@ -366,12 +401,13 @@ fn format_clamped_note(clamped_count: usize) -> Option<String> {
 }
 
 fn prepare_windowed_payload(
+    current: bool,
     rows: &[ChatLedgerRow],
     today_days: i64,
 ) -> (ChatUsagePayload, SkippedRows, usize) {
-    let (mut kept, skipped) = filter_rows_for_window(rows, today_days);
+    let (mut kept, skipped) = filter_rows_for_window(current, rows, today_days);
     let clamped_count = clamp_rows(&mut kept);
-    (build_payload(kept), skipped, clamped_count)
+    (build_payload(current, kept), skipped, clamped_count)
 }
 
 #[cfg(test)]
@@ -379,19 +415,28 @@ fn build_windowed_payload(
     rows: &[ChatLedgerRow],
     today_days: i64,
 ) -> (ChatUsagePayload, SkippedRows) {
-    let (payload, skipped, _) = prepare_windowed_payload(rows, today_days);
+    let (payload, skipped, _) = prepare_windowed_payload(false, rows, today_days);
     (payload, skipped)
 }
 
 fn filter_rows_for_window(
+    current: bool,
     rows: &[ChatLedgerRow],
     today_days: i64,
 ) -> (Vec<ChatLedgerRow>, SkippedRows) {
-    let min_day = today_days - MAX_ROW_AGE_DAYS;
+    let min_day = today_days
+        - if current {
+            RETENTION_DAYS
+        } else {
+            MAX_ROW_AGE_DAYS
+        };
     let max_day = today_days + MAX_FUTURE_DAYS;
 
     let mut kept = Vec::with_capacity(rows.len());
-    let mut skipped = SkippedRows::default();
+    let mut skipped = SkippedRows {
+        current,
+        ..Default::default()
+    };
     let mut min_older_day_num: Option<i64> = None;
     let mut max_future_day_num: Option<i64> = None;
 
@@ -420,7 +465,7 @@ fn filter_rows_for_window(
     (kept, skipped)
 }
 
-fn load_export_file(path: &Path) -> Result<Vec<ChatLedgerRow>> {
+fn load_export_file(path: &Path, current: bool) -> Result<Vec<ChatLedgerRow>> {
     if is_zip_extension(path) {
         return Err(cli_error(zip_unsupported_message(path)));
     }
@@ -432,17 +477,21 @@ fn load_export_file(path: &Path) -> Result<Vec<ChatLedgerRow>> {
     }
     let file = fs::File::open(path).context(format!("Failed to read {}", path.display()))?;
     let reader = io::BufReader::with_capacity(64 * 1024, file);
-    load_export_reader(path, reader)
+    load_export_reader(path, reader, current)
 }
 
-fn load_export_reader<R: io::Read>(path: &Path, mut reader: R) -> Result<Vec<ChatLedgerRow>> {
+fn load_export_reader<R: io::Read>(
+    path: &Path,
+    mut reader: R,
+    current: bool,
+) -> Result<Vec<ChatLedgerRow>> {
     let mut magic = [0u8; 4];
     let n = read_prefix(&mut reader, &mut magic)
         .context(format!("Failed to read {}", path.display()))?;
     if looks_like_zip_bytes(&magic[..n]) {
         return Err(cli_error(zip_unsupported_message(path)));
     }
-    parse_export_reader(PrefixReader::new(&magic[..n], reader))
+    parse_export_reader(PrefixReader::new(&magic[..n], reader), current)
 }
 
 fn read_prefix<R: io::Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
@@ -515,34 +564,40 @@ fn zip_unsupported_message(path: &Path) -> String {
 pub(crate) fn parse_export_json(text: &str) -> Result<Vec<ChatLedgerRow>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    parse_export_deserializer(&mut deserializer)
+    parse_export_deserializer(&mut deserializer, false)
 }
 
-fn parse_export_reader<R: io::Read>(mut reader: R) -> Result<Vec<ChatLedgerRow>> {
+fn parse_export_reader<R: io::Read>(mut reader: R, current: bool) -> Result<Vec<ChatLedgerRow>> {
     let mut bom = [0u8; 3];
     let n = read_prefix(&mut reader, &mut bom)
         .map_err(|err| cli_error(format!("Invalid export JSON: {err}")))?;
     if &bom[..n] == b"\xef\xbb\xbf" {
         let mut deserializer = serde_json::Deserializer::from_reader(reader);
-        parse_export_deserializer(&mut deserializer)
+        parse_export_deserializer(&mut deserializer, current)
     } else {
         let mut deserializer =
             serde_json::Deserializer::from_reader(PrefixReader::new(&bom[..n], reader));
-        parse_export_deserializer(&mut deserializer)
+        parse_export_deserializer(&mut deserializer, current)
     }
 }
 
 fn parse_export_deserializer<'de, R>(
     deserializer: &mut serde_json::Deserializer<R>,
+    current: bool,
 ) -> Result<Vec<ChatLedgerRow>>
 where
     R: serde_json::de::Read<'de>,
 {
-    let buckets = map_export_de_result(deserializer.deserialize_any(ExportStreamVisitor))?;
+    let buckets =
+        map_export_de_result(deserializer.deserialize_any(ExportStreamVisitor { current }))?;
     map_export_de_result(deserializer.end())?;
     Ok(buckets
         .into_iter()
         .map(|((day, app, model), acc)| ChatLedgerRow {
+            estimate: current.then_some(Estimate {
+                rule: CURRENT_RULE,
+                cache_read: acc.cache_read,
+            }),
             day,
             app: app.to_string(),
             model,
@@ -557,7 +612,10 @@ where
 fn map_export_de_result<T>(res: std::result::Result<T, serde_json::Error>) -> Result<T> {
     res.map_err(|err| {
         let msg = err.to_string();
-        if msg.contains("Unrecognized export format") || msg.contains("Expected a JSON array") {
+        if msg.contains("Unrecognized export format")
+            || msg.contains("Expected a JSON array")
+            || msg.contains(estimator::INCOMPLETE)
+        {
             cli_error(msg)
         } else {
             cli_error(format!("Invalid export JSON: {msg}"))
@@ -565,7 +623,25 @@ fn map_export_de_result<T>(res: std::result::Result<T, serde_json::Error>) -> Re
     })
 }
 
-struct ExportStreamVisitor;
+struct ExportStreamVisitor {
+    current: bool,
+}
+
+impl ExportStreamVisitor {
+    fn grok(
+        &self,
+        nodes: Vec<GrokNode>,
+        day: Option<String>,
+        index: usize,
+        buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
+    ) -> std::result::Result<(), &'static str> {
+        if self.current {
+            return estimator::grok(nodes, day, index, buckets);
+        }
+        process_grok_conversation(nodes, day, index, buckets);
+        Ok(())
+    }
+}
 
 impl<'de> Visitor<'de> for ExportStreamVisitor {
     type Value = BTreeMap<(String, &'static str, String), RowAcc>;
@@ -586,6 +662,11 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
         // Stream one conversation at a time so peak memory is bounded by a single
         // conversation's lightweight node graph rather than the entire export file.
         while let Some(conv) = seq.next_element::<RawConversation>()? {
+            if self.current {
+                estimator::export(conv, conv_idx, &mut buckets).map_err(de::Error::custom)?;
+                conv_idx += 1;
+                continue;
+            }
             match conv.mapping {
                 Some(RawMapping::ChatGpt(mapping)) => {
                     process_chatgpt_conversation(
@@ -652,12 +733,13 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
                     saw_conversations = true;
                     let conversations = map.next_value::<LossyGrokConversationList>()?.0;
                     for conversation in conversations {
-                        process_grok_conversation(
+                        self.grok(
                             conversation.nodes,
                             conversation.fallback_day,
                             conv_idx,
                             &mut buckets,
-                        );
+                        )
+                        .map_err(de::Error::custom)?;
                         conv_idx += 1;
                     }
                 }
@@ -682,7 +764,8 @@ impl<'de> Visitor<'de> for ExportStreamVisitor {
                     "Unrecognized export format: Grok export has both 'conversations' and top-level 'responses'",
                 ));
             }
-            process_grok_conversation(responses, single_fallback_day, conv_idx, &mut buckets);
+            self.grok(responses, single_fallback_day, conv_idx, &mut buckets)
+                .map_err(de::Error::custom)?;
             return Ok(buckets);
         }
         if !saw_conversations {
@@ -2232,6 +2315,9 @@ impl ChatGptNode {
 
 pub(super) mod estimator;
 
+#[cfg(test)]
+mod export_tests;
+
 struct LossyUnifiedMapping(Option<RawMapping>);
 
 impl<'de> Deserialize<'de> for LossyUnifiedMapping {
@@ -2320,10 +2406,8 @@ struct DeepSeekNode {
     output_tokens: u64,
     /// Text tokens contributed as context for subsequent turns on this branch.
     context_tokens: u64,
-    /// Number of `SEARCH` fragments (`k`, giving `k + 1` inputs).
-    step_count: u64,
-    /// Sum of cumulative in-message context at each `SEARCH` boundary.
-    step_prefix_sum: u64,
+    /// Positions of tool results within this message, in tokens.
+    steps: Vec<u64>,
     image_count: u64,
     day: Option<String>,
     model: Option<String>,
@@ -2400,8 +2484,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
                             kind: DeepSeekNodeKind::Ignored,
                             output_tokens: 0,
                             context_tokens: 0,
-                            step_count: 0,
-                            step_prefix_sum: 0,
+                            steps: Vec::new(),
                             image_count: 0,
                             day: None,
                             model: None,
@@ -2589,9 +2672,8 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
             parent,
             kind: DeepSeekNodeKind::Ignored,
             output_tokens: 0,
-            context_tokens: 0,
-            step_count: 0,
-            step_prefix_sum: 0,
+            context_tokens,
+            steps: Vec::new(),
             image_count: 0,
             day,
             model: msg.direct_model.clone(),
@@ -2603,8 +2685,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
             kind: DeepSeekNodeKind::Assistant,
             output_tokens: frag.think_tokens.saturating_add(frag.response_tokens),
             context_tokens,
-            step_count: frag.search_count,
-            step_prefix_sum: frag.step_prefix_sum,
+            steps: frag.steps.clone(),
             image_count,
             day,
             model: msg.direct_model.clone(),
@@ -2620,8 +2701,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
             kind,
             output_tokens: 0,
             context_tokens,
-            step_count: 0,
-            step_prefix_sum: 0,
+            steps: Vec::new(),
             image_count,
             day,
             model: msg.direct_model.clone(),
@@ -2648,8 +2728,7 @@ struct DeepSeekFragmentStats {
     has_think: bool,
     has_response: bool,
     has_search: bool,
-    search_count: u64,
-    step_prefix_sum: u64,
+    steps: Vec<u64>,
 }
 
 struct LossyDeepSeekFragments {
@@ -2698,8 +2777,7 @@ impl<'de> Deserialize<'de> for LossyDeepSeekFragments {
                             stats.search_tokens =
                                 stats.search_tokens.saturating_add(fragment.tokens);
                             running = running.saturating_add(fragment.tokens);
-                            stats.search_count = stats.search_count.saturating_add(1);
-                            stats.step_prefix_sum = stats.step_prefix_sum.saturating_add(running);
+                            stats.steps.push(running);
                         }
                         DeepSeekFragmentKind::Unknown => {}
                     }
@@ -4043,6 +4121,12 @@ fn chatgpt_chain_total<'a>(
 // DeepSeek export parser
 // ---------------------------------------------------------------------------
 
+fn legacy_step_input(ancestor: u64, steps: &[u64]) -> u64 {
+    steps.iter().fold(ancestor, |total, prefix| {
+        total.saturating_add(ancestor).saturating_add(*prefix)
+    })
+}
+
 fn process_deepseek_conversation(
     nodes: BTreeMap<String, DeepSeekNode>,
     conv_default_model: Option<&str>,
@@ -4061,7 +4145,7 @@ fn process_deepseek_conversation(
         if node.output_tokens == 0
             && node.image_count == 0
             && node.context_tokens == 0
-            && node.step_count == 0
+            && node.steps.is_empty()
         {
             continue;
         }
@@ -4077,11 +4161,7 @@ fn process_deepseek_conversation(
             .unwrap_or(0);
         // Each `SEARCH` fragment ends a step, so `k` searches contribute
         // `k + 1` inputs: `(k + 1) * ancestors + sum of in-message prefixes`.
-        let total_input = node
-            .step_count
-            .saturating_add(1)
-            .saturating_mul(ancestor_input)
-            .saturating_add(node.step_prefix_sum);
+        let total_input = legacy_step_input(ancestor_input, &node.steps);
         let model = normalize_model(
             non_empty_model(node.model.as_deref()).or_else(|| non_empty_model(conv_default_model)),
         );
@@ -4143,21 +4223,25 @@ struct ClaudeMessageSummary {
     uuid: Option<String>,
     parent_uuid: Option<String>,
     is_assistant: bool,
+    prompt: bool,
     counts_as_ancestor: bool,
     /// Tokens written by the model (text, thinking, tool_use; never tool_result).
     output_tokens: u64,
     /// Total text tokens of this message as context for subsequent messages (includes tool_result).
     context_tokens: u64,
-    /// Number of `tool_result` step boundaries within this message (`k`, giving `k + 1` inputs).
-    step_count: u64,
-    /// Sum of cumulative in-message context tokens at each `tool_result` boundary (`sum P_i`).
-    step_prefix_sum_total: u64,
+    /// Positions of tool results within this message, in tokens.
+    steps: Vec<u64>,
     image_count: u64,
     day: Option<String>,
     model: Option<String>,
 }
 
 impl ClaudeMessageSummary {
+    fn is_reply(&self) -> bool {
+        self.is_assistant
+            && (self.output_tokens > 0 || self.image_count > 0 || !self.steps.is_empty())
+    }
+
     fn ancestor_contribution(&self) -> u64 {
         if !self.counts_as_ancestor {
             return 0;
@@ -4312,36 +4396,43 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                 let is_assistant = matches!(sender.as_deref(), Some("assistant"));
                 let counts_as_ancestor = !is_system && sender.is_some();
 
-                let (output_tokens, context_tokens, step_count, step_prefix_sum_total, image_count) =
-                    if is_system {
-                        (0, 0, 0, 0, 0)
+                let prompt = matches!(
+                    sender.as_deref(),
+                    Some("human" | "user" | "tool" | "tool_result")
+                );
+                let (output_tokens, context_tokens, steps, image_count) = if is_system {
+                    let text = if content_blocks.context_tokens > 0 {
+                        content_blocks.context_tokens
                     } else {
-                        // Claude exports often carry both `content[]` and a flattened `text` mirror.
-                        // Fall back to top-level `text` whenever `content[]` produced no text/tool
-                        // tokens (e.g. `content[]` was absent, empty, or held only images).
-                        let has_text_content =
-                            content_blocks.context_tokens > 0 || content_blocks.output_tokens > 0;
-                        let (body_output, body_context) = if !has_text_content {
-                            (top_text_tokens, top_text_tokens)
-                        } else {
-                            (content_blocks.output_tokens, content_blocks.context_tokens)
-                        };
-                        let total_context = body_context
-                            .saturating_add(attachments.text_tokens)
-                            .saturating_add(files.text_tokens);
-                        let total_images = count_message_images(&[
-                            &content_blocks.images,
-                            &attachments.images,
-                            &files.images,
-                        ]);
-                        (
-                            body_output,
-                            total_context,
-                            content_blocks.step_count,
-                            content_blocks.step_prefix_sum_total,
-                            total_images,
-                        )
+                        top_text_tokens
                     };
+                    (0, text, Vec::new(), 0)
+                } else {
+                    // Claude exports often carry both `content[]` and a flattened `text` mirror.
+                    // Fall back to top-level `text` whenever `content[]` produced no text/tool
+                    // tokens (e.g. `content[]` was absent, empty, or held only images).
+                    let has_text_content =
+                        content_blocks.context_tokens > 0 || content_blocks.output_tokens > 0;
+                    let (body_output, body_context) = if !has_text_content {
+                        (top_text_tokens, top_text_tokens)
+                    } else {
+                        (content_blocks.output_tokens, content_blocks.context_tokens)
+                    };
+                    let total_context = body_context
+                        .saturating_add(attachments.text_tokens)
+                        .saturating_add(files.text_tokens);
+                    let total_images = count_message_images(&[
+                        &content_blocks.images,
+                        &attachments.images,
+                        &files.images,
+                    ]);
+                    (
+                        body_output,
+                        total_context,
+                        content_blocks.steps,
+                        total_images,
+                    )
+                };
 
                 Ok(LossyClaudeMessage(Some(ClaudeMessageSummary {
                     uuid,
@@ -4350,8 +4441,8 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                     counts_as_ancestor,
                     output_tokens,
                     context_tokens,
-                    step_count,
-                    step_prefix_sum_total,
+                    prompt,
+                    steps,
                     image_count,
                     day: created_at.or(updated_at),
                     model,
@@ -4394,8 +4485,7 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
 struct LossyClaudeContentBlocks {
     output_tokens: u64,
     context_tokens: u64,
-    step_count: u64,
-    step_prefix_sum_total: u64,
+    steps: Vec<u64>,
     running_step_context: u64,
     images: Vec<ImageRef>,
 }
@@ -4405,11 +4495,12 @@ impl LossyClaudeContentBlocks {
         let prev_running = self.running_step_context;
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.context_tokens = self.context_tokens.saturating_add(other.context_tokens);
-        self.step_count = self.step_count.saturating_add(other.step_count);
-        self.step_prefix_sum_total = self
-            .step_prefix_sum_total
-            .saturating_add(prev_running.saturating_mul(other.step_count))
-            .saturating_add(other.step_prefix_sum_total);
+        self.steps.extend(
+            other
+                .steps
+                .into_iter()
+                .map(|n| prev_running.saturating_add(n)),
+        );
         self.running_step_context = self
             .running_step_context
             .saturating_add(other.running_step_context);
@@ -4452,10 +4543,7 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
                         out.images.push(img);
                     }
                     if block.is_tool_result {
-                        out.step_count = out.step_count.saturating_add(1);
-                        out.step_prefix_sum_total = out
-                            .step_prefix_sum_total
-                            .saturating_add(out.running_step_context);
+                        out.steps.push(out.running_step_context);
                     }
                 }
                 Ok(out)
@@ -5102,13 +5190,7 @@ impl<'de, const SKIP_IMAGE_IF_EXTRACTED: bool> Deserialize<'de>
     }
 }
 
-fn process_claude_conversation(
-    messages: Vec<ClaudeMessageSummary>,
-    conv_model: Option<&str>,
-    conv_fallback_day: Option<String>,
-    conv_idx: usize,
-    buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
-) {
+fn claude_parents(messages: &[ClaudeMessageSummary]) -> Vec<Option<usize>> {
     let mut uuid_to_idx: HashMap<&str, usize> = HashMap::with_capacity(messages.len());
     for (idx, msg) in messages.iter().enumerate() {
         if let Some(id) = msg.uuid.as_deref() {
@@ -5140,11 +5222,20 @@ fn process_claude_conversation(
         (0..messages.len()).map(|idx| idx.checked_sub(1)).collect()
     };
 
+    parents
+}
+
+fn process_claude_conversation(
+    messages: Vec<ClaudeMessageSummary>,
+    conv_model: Option<&str>,
+    conv_fallback_day: Option<String>,
+    conv_idx: usize,
+    buckets: &mut BTreeMap<(String, &'static str, String), RowAcc>,
+) {
+    let parents = claude_parents(&messages);
     let mut memo: Vec<Option<u64>> = vec![None; messages.len()];
     for (idx, msg) in messages.iter().enumerate() {
-        if !msg.is_assistant
-            || (msg.output_tokens == 0 && msg.image_count == 0 && msg.step_count == 0)
-        {
+        if !msg.is_reply() {
             continue;
         }
         let Some(day) = msg.day.as_deref().or(conv_fallback_day.as_deref()) else {
@@ -5155,11 +5246,7 @@ fn process_claude_conversation(
             .unwrap_or(0);
         // Each `tool_result` ends a step; k tool steps contribute k+1 inputs:
         // sum_{i=0..k} (ancestor_input + P_i) = (k + 1) * ancestor_input + sum_{i=1..k} P_i.
-        let total_input = msg
-            .step_count
-            .saturating_add(1)
-            .saturating_mul(ancestor_input)
-            .saturating_add(msg.step_prefix_sum_total);
+        let total_input = legacy_step_input(ancestor_input, &msg.steps);
         let model = normalize_model(
             non_empty_model(msg.model.as_deref()).or_else(|| non_empty_model(conv_model)),
         );
@@ -5227,6 +5314,10 @@ enum GrokNodeKind {
 }
 
 struct GrokNode {
+    prompt: bool,
+    steps: Vec<u64>,
+    // Only the current estimator recognizes camelCase tool results.
+    extra_result_tokens: u64,
     id: String,
     parent: Option<String>,
     kind: GrokNodeKind,
@@ -5258,6 +5349,10 @@ struct GrokConversation {
 
 #[derive(Default)]
 struct GrokResponseBuilder {
+    calls: Vec<u64>,
+    results: Vec<u64>,
+    alternate_results: Vec<u64>,
+    has_tool_results: bool,
     id: Option<String>,
     parent: Option<String>,
     sender: Option<String>,
@@ -5317,14 +5412,25 @@ impl GrokResponseBuilder {
                 id,
                 parent: self.parent,
                 kind: GrokNodeKind::Ignored,
+                prompt: false,
+                steps: Vec::new(),
+                extra_result_tokens: 0,
                 output_tokens: 0,
-                context_tokens: 0,
+                context_tokens: message_tokens,
                 image_count: 0,
                 day: self.day,
                 model: self.model,
                 sort_secs: self.sort_secs,
                 file_index,
             };
+        }
+        // A response may contain both spellings of the same tool results.
+        // Keep the original context size for the legacy offline report.
+        let mut results = self.results;
+        let mut extra_result_tokens = 0;
+        if !self.has_tool_results {
+            extra_result_tokens = self.alternate_results.iter().sum();
+            results.extend(self.alternate_results);
         }
         if is_assistant {
             let output_tokens = message_tokens
@@ -5337,6 +5443,9 @@ impl GrokResponseBuilder {
                 id,
                 parent: self.parent,
                 kind: GrokNodeKind::Assistant,
+                prompt: false,
+                steps: estimator::grok_steps(&self.calls, &results),
+                extra_result_tokens,
                 output_tokens,
                 context_tokens,
                 image_count,
@@ -5359,6 +5468,9 @@ impl GrokResponseBuilder {
                 id,
                 parent: self.parent,
                 kind,
+                prompt: is_tool_sender || is_user_sender,
+                steps: Vec::new(),
+                extra_result_tokens,
                 output_tokens: 0,
                 context_tokens,
                 image_count,
@@ -5557,16 +5669,30 @@ impl<'de> Deserialize<'de> for LossyGrokResponse {
                                 .web_tokens
                                 .saturating_add(map.next_value::<LossyGrokCards>()?.0);
                         }
+                        "toolResults" | "toolResult" => {
+                            let value = map.next_value::<Value>()?;
+                            estimator::append_steps(&mut builder.alternate_results, &value);
+                        }
                         "tool_results" | "tool_result" | "web_results" | "search_results"
                         | "results" | "web_search_results" => {
-                            builder.web_tokens = builder
-                                .web_tokens
-                                .saturating_add(map.next_value::<NestedTextTokens>()?.0);
+                            let value = map.next_value::<Value>()?;
+                            let n = estimate_nested_text_tokens(&value);
+                            builder.web_tokens = builder.web_tokens.saturating_add(n);
+                            builder.has_tool_results |=
+                                matches!(key.as_str(), "tool_results" | "tool_result");
+                            if key == "tool_results" {
+                                estimator::append_steps(&mut builder.results, &value);
+                            } else if n > 0 {
+                                // A search may return many hits in one result set.
+                                builder.results.push(n);
+                            }
                         }
                         "tool_calls" | "toolCalls" | "tool_call" | "function_call" => {
+                            let value = map.next_value::<Value>()?;
                             builder.tool_call_tokens = builder
                                 .tool_call_tokens
-                                .saturating_add(map.next_value::<NestedTextTokens>()?.0);
+                                .saturating_add(estimate_nested_text_tokens(&value));
+                            estimator::append_steps(&mut builder.calls, &value);
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
@@ -6234,6 +6360,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 // ---------------------------------------------------------------------------
 
 struct AppSummary {
+    cache_read: u64,
     input: u64,
     output: u64,
     messages: u64,
@@ -6257,6 +6384,9 @@ fn format_human_summary(
             .entry(row.app.as_str())
             .and_modify(|summary| {
                 summary.input = summary.input.saturating_add(row.input);
+                summary.cache_read = summary
+                    .cache_read
+                    .saturating_add(row.estimate.as_ref().map_or(0, |e| e.cache_read));
                 summary.output = summary.output.saturating_add(row.output);
                 summary.messages = summary.messages.saturating_add(row.messages);
                 summary.rows += 1;
@@ -6268,6 +6398,7 @@ fn format_human_summary(
                 }
             })
             .or_insert_with(|| AppSummary {
+                cache_read: row.estimate.as_ref().map_or(0, |e| e.cache_read),
                 input: row.input,
                 output: row.output,
                 messages: row.messages,
@@ -6284,12 +6415,21 @@ fn format_human_summary(
         } else {
             format!("{} .. {}", summary.first_day, summary.last_day)
         };
+        let cache = if summary.cache_read > 0 {
+            format!(
+                "    cached:   ≈ {} tokens\n",
+                format_number(summary.cache_read)
+            )
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "\n  {app} ({range})\n    input:    ≈ {} tokens\n    output:   ≈ {} tokens\n    messages: {} ({} rows)\n",
+            "\n  {app} ({range})\n    input:    ≈ {} tokens\n{cache}    output:   ≈ {} tokens\n    messages: {} ({} row{})\n",
             format_number(summary.input),
             format_number(summary.output),
             format_number(summary.messages),
             format_number(summary.rows),
+            if summary.rows == 1 { "" } else { "s" },
         ));
     }
     let skipped_note = skipped.format_note();
@@ -6358,7 +6498,8 @@ fn read_receipt(body: &str, size: usize, batch: usize, batches: usize) -> Result
         ))
     };
     let receipt: PushReceipt = serde_json::from_str(body).map_err(|_| invalid())?;
-    if !receipt.ok {
+    let max_stored = if receipt.preview { 0 } else { size as u64 };
+    if !receipt.ok || receipt.stored.is_some_and(|count| count > max_stored) {
         return Err(invalid());
     }
     if !receipt.refused.is_empty() {
@@ -6744,6 +6885,7 @@ mod tests {
             rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-07".to_string(),
                     app: "chatgpt".to_string(),
                     model: "gpt-5".to_string(),
@@ -6753,6 +6895,7 @@ mod tests {
                     conversations: 1,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "chatgpt".to_string(),
                     model: "gpt-5".to_string(),
@@ -6764,7 +6907,7 @@ mod tests {
             ]
         );
 
-        let payload = build_payload(rows.clone());
+        let payload = build_payload(false, rows.clone());
         let payload_json = serde_json::to_string(&payload).unwrap();
         assert!(!payload_json.contains("Secret Chat Title"));
         assert!(!payload_json.contains("hello world"));
@@ -6875,6 +7018,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-09".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -6934,11 +7078,11 @@ mod tests {
             "disguised.json": "PK\x03\x04fakezip",
         });
 
-        let err1 = load_export_file(&fixture.path("export.zip")).unwrap_err();
+        let err1 = load_export_file(&fixture.path("export.zip"), false).unwrap_err();
         assert!(err1.to_string().contains("conversations.json"));
         assert!(err1.to_string().contains(".zip"));
 
-        let err2 = load_export_file(&fixture.path("disguised.json")).unwrap_err();
+        let err2 = load_export_file(&fixture.path("disguised.json"), false).unwrap_err();
         assert!(err2.to_string().contains("conversations.json"));
     }
 
@@ -6969,10 +7113,10 @@ mod tests {
 
     #[test]
     fn push_reports_partial_refusal_and_stops_before_the_next_batch() {
-        let payload = build_payload(vec![
-            make_row("2026-12-08", "chatgpt", 1, 2);
-            MAX_ROWS_PER_PUSH + 1
-        ]);
+        let payload = build_payload(
+            false,
+            vec![make_row("2026-12-08", "chatgpt", 1, 2); MAX_ROWS_PER_PUSH + 1],
+        );
         for status in [200, 202] {
             let error = push_payload_with(
                 &payload, "https://example.test", "private-token",
@@ -6992,7 +7136,7 @@ mod tests {
 
     #[test]
     fn push_requires_an_unambiguous_receipt_but_accepts_unchanged_rows() {
-        let payload = build_payload(vec![make_row("2026-12-08", "chatgpt", 1, 2)]);
+        let payload = build_payload(false, vec![make_row("2026-12-08", "chatgpt", 1, 2)]);
         let send = |body: &str| {
             push_payload_with(
                 &payload,
@@ -7012,6 +7156,8 @@ mod tests {
             "private-token",
             "{}",
             r#"{"ok":false}"#,
+            r#"{"ok":true,"stored":2}"#,
+            r#"{"ok":true,"preview":true,"stored":1}"#,
             r#"{"ok":true,"refused":"private-token"}"#,
             r#"{"ok":true,"refused":[{"index":1,"reason":"private-token"}]}"#,
             r#"{"ok":true,"refused":[{"index":0,"reason":"x"},{"index":0,"reason":"y"}]}"#,
@@ -7029,6 +7175,7 @@ mod tests {
     fn push_chunks_over_2000_rows_with_61s_delay() {
         let rows: Vec<ChatLedgerRow> = (0..2_500)
             .map(|i| ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "chatgpt".to_string(),
                 model: format!("m-{i}"),
@@ -7038,7 +7185,7 @@ mod tests {
                 conversations: 1,
             })
             .collect();
-        let payload = build_payload(rows);
+        let payload = build_payload(false, rows);
 
         let mut posted_sizes: Vec<usize> = Vec::new();
         let mut sleeps: Vec<Duration> = Vec::new();
@@ -7144,15 +7291,19 @@ mod tests {
     fn push_sends_bearer_auth_and_contract_json_over_http() {
         let (endpoint, server) =
             spawn_capture_server(r#"{"ok":true,"stored":1,"total":{"input":10,"output":5}}"#);
-        let payload = build_payload(vec![ChatLedgerRow {
-            day: "2026-12-08".to_string(),
-            app: "claude".to_string(),
-            model: "unknown".to_string(),
-            input: 10,
-            output: 5,
-            messages: 1,
-            conversations: 1,
-        }]);
+        let payload = build_payload(
+            false,
+            vec![ChatLedgerRow {
+                estimate: None,
+                day: "2026-12-08".to_string(),
+                app: "claude".to_string(),
+                model: "unknown".to_string(),
+                input: 10,
+                output: 5,
+                messages: 1,
+                conversations: 1,
+            }],
+        );
         let summary = push_payload(&payload, &endpoint, "super-secret-device-token").unwrap();
         let (req, parsed) = server.join().unwrap();
 
@@ -7171,15 +7322,19 @@ mod tests {
 
     #[test]
     fn push_handles_202_preview_and_never_leaks_token_on_error() {
-        let payload = build_payload(vec![ChatLedgerRow {
-            day: "2026-12-08".to_string(),
-            app: "chatgpt".to_string(),
-            model: "gpt-5".to_string(),
-            input: 10,
-            output: 5,
-            messages: 1,
-            conversations: 1,
-        }]);
+        let payload = build_payload(
+            false,
+            vec![ChatLedgerRow {
+                estimate: None,
+                day: "2026-12-08".to_string(),
+                app: "chatgpt".to_string(),
+                model: "gpt-5".to_string(),
+                input: 10,
+                output: 5,
+                messages: 1,
+                conversations: 1,
+            }],
+        );
 
         let summary = push_payload_with(
             &payload,
@@ -7260,6 +7415,7 @@ mod tests {
 
     fn make_row(day: &str, app: &str, input: u64, output: u64) -> ChatLedgerRow {
         ChatLedgerRow {
+            estimate: None,
             day: day.to_string(),
             app: app.to_string(),
             model: "unknown".to_string(),
@@ -7296,6 +7452,7 @@ mod tests {
         assert_eq!(
             skipped,
             SkippedRows {
+                current: false,
                 older_count: 1,
                 first_older_day: Some("2024-09-29".to_string()),
                 future_count: 1,
@@ -7310,6 +7467,7 @@ mod tests {
 
         // Older-only singular & plural (even when unsorted).
         let (kept_one_old, skipped_one_old) = filter_rows_for_window(
+            false,
             &[
                 make_row("2024-09-29", "claude", 10, 1),
                 make_row("2024-09-30", "claude", 20, 2),
@@ -7324,6 +7482,7 @@ mod tests {
         );
 
         let (kept_two_old, skipped_two_old) = filter_rows_for_window(
+            false,
             &[
                 make_row("2024-09-29", "claude", 10, 1),
                 make_row("2024-09-24", "claude", 15, 2),
@@ -7339,6 +7498,7 @@ mod tests {
 
         // Future-only edge (today + 2 dropped, today + 1 kept).
         let (kept_future, skipped_future) = filter_rows_for_window(
+            false,
             &[
                 make_row("2026-12-09", "chatgpt", 40, 4),
                 make_row("2026-12-10", "chatgpt", 50, 5),
@@ -7354,6 +7514,7 @@ mod tests {
 
         // In-window only -> no skipped note.
         let (kept_all, skipped_none) = filter_rows_for_window(
+            false,
             &[
                 make_row("2024-09-30", "chatgpt", 20, 2),
                 make_row("2026-12-09", "chatgpt", 40, 4),
@@ -7374,7 +7535,7 @@ mod tests {
             make_row("2024-09-30", "claude", 300, 30), // today - 799 -> kept
             make_row("2026-12-09", "claude", 400, 40), // today + 1   -> kept
         ];
-        let (kept, skipped) = filter_rows_for_window(&all_rows, today);
+        let (kept, skipped) = filter_rows_for_window(false, &all_rows, today);
         assert_eq!(kept.len(), 2);
 
         let summary = format_human_summary(&all_rows, &skipped, 0);
@@ -7433,6 +7594,7 @@ mod tests {
         let mut err = Vec::new();
         run_with_io(
             &ChatImportArgs {
+                v2: false,
                 path: path.clone(),
                 json: false,
                 push: false,
@@ -7448,7 +7610,7 @@ mod tests {
         let stderr = String::from_utf8(err).unwrap();
         assert!(stdout.contains("claude (2024-09-28 .. 2026-12-09)"));
         assert!(stdout.contains("4 (4 rows)"));
-        assert!(stdout.contains("skipped 2 rows older than 800 days (first day 2024-09-28)"));
+        assert!(stdout.contains("skipped 3 rows older than 400 days (first day 2024-09-28)"));
         assert!(stderr.is_empty());
 
         // 2) --json mode: filtered payload on stdout, skipped line on stderr.
@@ -7456,6 +7618,7 @@ mod tests {
         let mut err = Vec::new();
         run_with_io(
             &ChatImportArgs {
+                v2: false,
                 path: path.clone(),
                 json: true,
                 push: false,
@@ -7475,12 +7638,43 @@ mod tests {
             "skipped 2 rows older than 800 days (first day 2024-09-28)\n"
         );
 
-        // 3) --push (human mode): filtered payload POSTed, skipped line on stderr, full summary on stdout.
-        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":2}"#);
+        // Current JSON must be identical to the upload, including its retention window.
+        assert_eq!(payload.v, 1);
+        assert!(payload.rows.iter().all(|row| row.estimate.is_none()));
         let mut out = Vec::new();
         let mut err = Vec::new();
         run_with_io(
             &ChatImportArgs {
+                v2: true,
+                path: path.clone(),
+                json: true,
+                push: false,
+                token: None,
+                endpoint: None,
+            },
+            today,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let preview: ChatUsagePayload = serde_json::from_slice(&out).unwrap();
+        assert_eq!(preview.v, 2);
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!(
+            preview.rows[0].estimate,
+            Some(Estimate {
+                rule: 2,
+                cache_read: 0
+            })
+        );
+
+        // 3) --push (human mode): filtered payload POSTed, skipped line on stderr, full summary on stdout.
+        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":1}"#);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_io(
+            &ChatImportArgs {
+                v2: false,
                 path: path.clone(),
                 json: false,
                 push: true,
@@ -7494,25 +7688,26 @@ mod tests {
         .unwrap();
         let (_, pushed) = server.join().unwrap();
         let pushed_days: Vec<&str> = pushed.rows.iter().map(|r| r.day.as_str()).collect();
-        assert_eq!(pushed_days, vec!["2024-09-30", "2026-12-09"]);
+        assert_eq!(pushed_days, vec!["2026-12-09"]);
 
         let stdout = String::from_utf8(out).unwrap();
         let stderr = String::from_utf8(err).unwrap();
         assert_eq!(
             stderr,
-            "skipped 2 rows older than 800 days (first day 2024-09-28)\n"
+            "skipped 3 rows older than 400 days (first day 2024-09-28)\n"
         );
         assert!(stdout.contains("claude (2024-09-28 .. 2026-12-09)"));
         assert!(stdout.contains("4 (4 rows)"));
-        assert!(stdout.contains("skipped 2 rows older than 800 days (first day 2024-09-28)"));
-        assert!(stdout.contains("Pushed 2 rows in 1 batch"));
+        assert!(stdout.contains("skipped 3 rows older than 400 days (first day 2024-09-28)"));
+        assert!(stdout.contains("Pushed 1 row in 1 batch"));
 
         // 4) --push --json: filtered payload POSTed and on stdout; skipped line emitted ONCE on stderr.
-        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":2}"#);
+        let (endpoint, server) = spawn_capture_server(r#"{"ok":true,"stored":1}"#);
         let mut out = Vec::new();
         let mut err = Vec::new();
         run_with_io(
             &ChatImportArgs {
+                v2: false,
                 path,
                 json: true,
                 push: true,
@@ -7527,7 +7722,9 @@ mod tests {
         let (_, pushed) = server.join().unwrap();
         let stdout_payload: ChatUsagePayload = serde_json::from_slice(&out).unwrap();
         assert_eq!(pushed, stdout_payload);
-        assert_eq!(pushed.rows.len(), 2);
+        assert_eq!(pushed.rows.len(), 1);
+        assert_eq!(pushed.v, 2);
+        assert_eq!(pushed, preview);
 
         let stderr = String::from_utf8(err).unwrap();
         let skip_lines: Vec<&str> = stderr
@@ -7536,9 +7733,9 @@ mod tests {
             .collect();
         assert_eq!(
             skip_lines,
-            vec!["skipped 2 rows older than 800 days (first day 2024-09-28)"]
+            vec!["skipped 3 rows older than 400 days (first day 2024-09-28)"]
         );
-        assert!(stderr.contains("Pushed 2 rows in 1 batch"));
+        assert!(stderr.contains("Pushed 1 row in 1 batch"));
     }
 
     #[test]
@@ -8147,6 +8344,7 @@ mod tests {
     fn clamps_rows_to_contract_caps_with_summary_note_and_surfaces_422_429_bodies() {
         let today = parse_iso_day("2026-12-08").unwrap();
         let over_cap = vec![ChatLedgerRow {
+            estimate: None,
             day: "2026-12-08".to_string(),
             app: "chatgpt".to_string(),
             model: "gpt-5".to_string(),
@@ -8156,7 +8354,7 @@ mod tests {
             conversations: MAX_ROW_CONVERSATIONS + 7,
         }];
 
-        let (payload, skipped, clamped_count) = prepare_windowed_payload(&over_cap, today);
+        let (payload, skipped, clamped_count) = prepare_windowed_payload(false, &over_cap, today);
         assert!(skipped.is_empty());
         assert_eq!(clamped_count, 1);
         assert_eq!(payload.rows[0].input, MAX_ROW_INPUT);
@@ -8168,7 +8366,7 @@ mod tests {
         assert!(summary.contains("clamped 1 row to upload contract caps"));
 
         // Direct push_payload_with also defensively clamps unclamped rows before POSTing.
-        let unclamped_payload = build_payload(over_cap);
+        let unclamped_payload = build_payload(false, over_cap);
         let mut sent_body = String::new();
         push_payload_with(
             &unclamped_payload,
@@ -8346,11 +8544,12 @@ mod tests {
         }
 
         let mut stream = ChunkedConversationsReader::new(50);
-        let rows = parse_export_reader(&mut stream).unwrap();
+        let rows = parse_export_reader(&mut stream, false).unwrap();
         assert!(stream.reads > 100);
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -8369,7 +8568,7 @@ mod tests {
         let fixture = fs_fixture!({
             "conversations.json": bom_json,
         });
-        let bom_rows = load_export_file(&fixture.path("conversations.json")).unwrap();
+        let bom_rows = load_export_file(&fixture.path("conversations.json"), false).unwrap();
         assert_eq!(bom_rows.len(), 1);
         assert_eq!(bom_rows[0].input, 3);
         assert_eq!(bom_rows[0].output, 1);
@@ -8700,6 +8899,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "chatgpt".to_string(),
                 model: "gpt-5".to_string(),
@@ -8777,6 +8977,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "chatgpt".to_string(),
                 model: "gpt-5".to_string(),
@@ -8843,6 +9044,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -8895,6 +9097,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -8948,19 +9151,20 @@ mod tests {
         bom_payload.extend_from_slice(
             br#"[{"uuid":"c-split-bom","created_at":"2026-12-08T10:00:00Z","chat_messages":[{"uuid":"h","sender":"human","created_at":"2026-12-08T10:00:00Z","text":"hello world"},{"uuid":"a","sender":"assistant","created_at":"2026-12-08T10:00:01Z","text":"a  \n\t b"}]}]"#,
         );
-        let rows = parse_export_reader(ByteByByteReader::new(&bom_payload)).unwrap();
+        let rows = parse_export_reader(ByteByByteReader::new(&bom_payload), false).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].input, 3);
         assert_eq!(rows[0].output, 1);
 
         // 2) Short 2-byte non-BOM input ("[]") delivered 1 byte at a time hits EOF cleanly.
-        let empty_rows = parse_export_reader(ByteByByteReader::new(b"[]")).unwrap();
+        let empty_rows = parse_export_reader(ByteByByteReader::new(b"[]"), false).unwrap();
         assert!(empty_rows.is_empty());
 
         // 3) Split ZIP magic ("PK\x03\x04...") delivered 1 byte at a time is still detected as ZIP.
         let err = load_export_reader(
             Path::new("disguised.json"),
             ByteByByteReader::new(b"PK\x03\x04fakezip"),
+            false,
         )
         .unwrap_err();
         assert!(err.to_string().contains("conversations.json"));
@@ -9010,6 +9214,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -9244,6 +9449,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "chatgpt".to_string(),
                 model: "gpt-5".to_string(),
@@ -9618,6 +9824,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "claude".to_string(),
                 model: "unknown".to_string(),
@@ -9702,6 +9909,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "chatgpt".to_string(),
                 model: "gpt-5".to_string(),
@@ -9777,6 +9985,7 @@ mod tests {
             chatgpt_rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "chatgpt".to_string(),
                     model: "gpt-5".to_string(),
@@ -9786,6 +9995,7 @@ mod tests {
                     conversations: 1,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "chatgpt".to_string(),
                     model: "unknown".to_string(),
@@ -9839,6 +10049,7 @@ mod tests {
             claude_rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "claude".to_string(),
                     model: "claude-opus-4-5".to_string(),
@@ -9848,6 +10059,7 @@ mod tests {
                     conversations: 1,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "claude".to_string(),
                     model: "unknown".to_string(),
@@ -9957,6 +10169,7 @@ mod tests {
             rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-07".to_string(),
                     app: "deepseek".to_string(),
                     model: "deepseek-reasoner".to_string(),
@@ -9966,6 +10179,7 @@ mod tests {
                     conversations: 1,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "deepseek".to_string(),
                     model: "deepseek-chat".to_string(),
@@ -9976,7 +10190,7 @@ mod tests {
                 },
             ]
         );
-        let payload_json = serde_json::to_string(&build_payload(rows)).unwrap();
+        let payload_json = serde_json::to_string(&build_payload(false, rows)).unwrap();
         assert!(!payload_json.contains("Secret DeepSeek Title"));
         assert!(!payload_json.contains("img-ds-1"));
     }
@@ -10042,6 +10256,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "deepseek".to_string(),
                 model: "unknown".to_string(),
@@ -10159,6 +10374,7 @@ mod tests {
             rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "grok".to_string(),
                     model: "grok-4".to_string(),
@@ -10168,6 +10384,7 @@ mod tests {
                     conversations: 2,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "grok".to_string(),
                     model: "unknown".to_string(),
@@ -10178,7 +10395,7 @@ mod tests {
                 },
             ]
         );
-        let payload_json = serde_json::to_string(&build_payload(rows)).unwrap();
+        let payload_json = serde_json::to_string(&build_payload(false, rows)).unwrap();
         assert!(!payload_json.contains("Secret Grok Title"));
         assert!(!payload_json.contains("img-g1"));
     }
@@ -10229,6 +10446,7 @@ mod tests {
             rows,
             vec![
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-08".to_string(),
                     app: "grok".to_string(),
                     model: "unknown".to_string(),
@@ -10238,6 +10456,7 @@ mod tests {
                     conversations: 1,
                 },
                 ChatLedgerRow {
+                    estimate: None,
                     day: "2026-12-09".to_string(),
                     app: "grok".to_string(),
                     model: "unknown".to_string(),
@@ -10307,6 +10526,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "grok".to_string(),
                 model: "grok-4".to_string(),
@@ -10384,6 +10604,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "deepseek".to_string(),
                 model: "deepseek-chat".to_string(),
@@ -10456,6 +10677,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![ChatLedgerRow {
+                estimate: None,
                 day: "2026-12-08".to_string(),
                 app: "grok".to_string(),
                 model: "grok-4".to_string(),

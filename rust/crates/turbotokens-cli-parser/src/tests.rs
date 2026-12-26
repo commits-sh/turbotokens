@@ -2003,11 +2003,23 @@ fn rejects_last_periods_on_visual_commands() {
 
 #[test]
 fn parses_chat_import_command_and_flags() {
+    let preview = parse(&[
+        "turbotokens",
+        "chat",
+        "import",
+        "export.json",
+        "--v2",
+        "--json",
+    ]);
+    assert!(
+        matches!(preview.command, Some(Command::ChatImport(args)) if args.v2 && args.json && !args.push)
+    );
     let cli = parse(&["turbotokens", "chat", "import", "conversations.json"]);
     let Some(Command::ChatImport(args)) = cli.command else {
         panic!("expected chat import command");
     };
     assert_eq!(args.path, std::path::PathBuf::from("conversations.json"));
+    assert!(!args.v2);
     assert!(!args.json);
     assert!(!args.push);
     assert_eq!(args.token, None);

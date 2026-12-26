@@ -224,6 +224,7 @@ pub struct ImportArgs {
 pub struct ChatImportArgs {
     pub path: PathBuf,
     pub json: bool,
+    pub v2: bool,
     pub push: bool,
     pub token: Option<String>,
     pub endpoint: Option<String>,
@@ -234,6 +235,7 @@ impl fmt::Debug for ChatImportArgs {
         f.debug_struct("ChatImportArgs")
             .field("path", &self.path)
             .field("json", &self.json)
+            .field("v2", &self.v2)
             .field("push", &self.push)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("endpoint", &self.endpoint)

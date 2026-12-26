@@ -191,10 +191,10 @@ Unzip your ChatGPT, Claude or DeepSeek export and pass `conversations.json`. Use
 
 ```sh
 turbotokens chat import conversations.json
-turbotokens chat import prod-grok-backend.json --json
+turbotokens chat import prod-grok-backend.json --v2 --json
 ```
 
-The summary estimates usage for the whole export. `--json` previews daily totals by app and model within the upload window. Only [`--push`](docs/usage.md#import-chat-exports) sends aggregates to commits.sh. The payload excludes message text, titles and conversation IDs.
+The summary estimates usage for the whole export. Use `--v2 --json` to preview the daily totals eligible for upload. Bare `--json` keeps the original estimates and format for existing scripts. Only [`--push`](docs/usage.md#import-chat-exports) sends aggregates to commits.sh. The payload excludes message text, titles and conversation IDs.
 
 ## Across devices
 

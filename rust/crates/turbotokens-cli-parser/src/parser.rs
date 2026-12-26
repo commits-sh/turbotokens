@@ -1128,7 +1128,7 @@ fn redact_secret_arg(arg: &str) -> String {
 fn parse_chat_command(parser: &mut ArgParser, shared: SharedArgs) -> Result<Command, String> {
     let Some(subcommand) = parser.peek() else {
         return Err(
-            "Usage: turbotokens chat import <PATH> [--json] [--push] [--token <token>] [--endpoint <url>]"
+            "Usage: turbotokens chat import <PATH> [--json] [--v2] [--push] [--token <token>] [--endpoint <url>]"
                 .to_string(),
         );
     };
@@ -1151,6 +1151,7 @@ fn parse_chat_import_command(
 ) -> Result<Command, String> {
     let mut path: Option<PathBuf> = None;
     let mut json = shared.json;
+    let mut v2 = false;
     let mut push = false;
     let mut token: Option<String> = None;
     let mut endpoint: Option<String> = None;
@@ -1170,6 +1171,7 @@ fn parse_chat_import_command(
         }
         match parser.next_flag()?.as_str() {
             "-j" | "--json" => json = true,
+            "--v2" => v2 = true,
             "--push" => push = true,
             "--token" => token = Some(parser.value_for("--token")?),
             "--endpoint" => endpoint = Some(parser.value_for("--endpoint")?),
@@ -1179,13 +1181,14 @@ fn parse_chat_import_command(
 
     let Some(path) = path else {
         return Err(
-            "Usage: turbotokens chat import <PATH> [--json] [--push] [--token <token>] [--endpoint <url>]"
+            "Usage: turbotokens chat import <PATH> [--json] [--v2] [--push] [--token <token>] [--endpoint <url>]"
                 .to_string(),
         );
     };
     Ok(Command::ChatImport(ChatImportArgs {
         path,
         json,
+        v2,
         push,
         token,
         endpoint,

@@ -1,19 +1,54 @@
-//! Context estimator v2 for provider reads. Reuse the export reader's
-//! streaming projection, leaving the export format and its totals alone.
-use std::collections::{BTreeMap, HashMap, HashSet};
+//! The provider reader and current exports walk the same projected conversation.
+//! A branch remembers the start of its last call, not the length of its reply.
+use std::collections::{BTreeMap, HashMap};
 
 use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
 
-use super::{ChatGptNodeKind as Kind, RawConversation, RawMapping, normalize_model};
+use super::{
+    ChatGptNode, ChatGptNodeKind as Kind, DeepSeekNodeKind, GrokNode, GrokNodeKind,
+    RawConversation, RawMapping, RowAcc, Value, claude_parents, estimate_nested_text_tokens,
+    normalize_model,
+};
 
-fn window(model: &str) -> u64 {
-    if model.contains("instant") {
-        54_000
-    } else if model.contains("pro") {
-        400_000
-    } else {
-        256_000
+fn window(app: &str, model: &str) -> u64 {
+    match app {
+        "chatgpt" if model.contains("instant") => 54_000,
+        "chatgpt" if model.contains("pro") => 400_000,
+        "chatgpt" | "grok" => 256_000,
+        "gemini" => 1_000_000,
+        "claude" => claude_window(model),
+        _ => 128_000,
     }
+}
+
+fn claude_window(model: &str) -> u64 {
+    // A full release date is not a minor version.
+    let mut parts = model.split(['-', '.', '_', ':']).peekable();
+    while let Some(part) = parts.next() {
+        let family = part.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        if !matches!(family, "fable" | "opus" | "sonnet" | "haiku") {
+            continue;
+        }
+        let number = |s: &str| (s.len() <= 2).then(|| s.parse::<u8>().ok()).flatten();
+        let major = if part == family {
+            parts.next_if(|s| number(s).is_some()).and_then(number)
+        } else {
+            number(&part[family.len()..])
+        };
+        let Some(major) = major else {
+            continue;
+        };
+        let minor = parts.peek().and_then(|s| number(s)).unwrap_or(0);
+        return match (family, major, minor) {
+            ("opus" | "sonnet", 5.., _)
+            | ("fable", 6.., _)
+            | ("fable", 5, 1..)
+            | ("haiku", 5, 5) => 1_000_000,
+            ("opus", 4, 6..=8) | ("sonnet", 4, 6) | ("fable", 5, 0) => 500_000,
+            _ => 200_000,
+        };
+    }
+    200_000
 }
 
 fn call(window: u64, context: u64, previous: u64) -> Counts {
@@ -31,14 +66,152 @@ fn call(window: u64, context: u64, previous: u64) -> Counts {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Speaker {
+    #[default]
+    Context,
+    Prompt,
+    Assistant,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Branch<'a> {
     size: u64,
     previous: u64,
-    awaiting_reply: bool,
+    speaker: Speaker,
     call_context: u64,
     call_output: u64,
     model: Option<&'a str>,
+}
+
+struct Turn<'a> {
+    parent: Option<usize>,
+    speaker: Speaker,
+    day: Option<&'a str>,
+    model: Option<&'a str>,
+    size: u64,
+    output: u64,
+    steps: &'a [u64],
+}
+
+struct Piece<'a> {
+    day: &'a str,
+    model: String,
+    counts: Counts,
+    message: bool,
+    call_context: u64,
+    call_output: u64,
+}
+
+fn walk(
+    app: &str,
+    default: Option<&str>,
+    turns: &[Turn<'_>],
+    mut emit: impl FnMut(Piece<'_>),
+) -> Option<()> {
+    let mut cache = vec![None; turns.len()];
+    let mut visiting = vec![false; turns.len()];
+    let mut path = Vec::new();
+    // Parent links can point forward. Resolve each node once without recursion.
+    for start in 0..turns.len() {
+        let mut cursor = Some(start);
+        let mut branch = Branch::default();
+        while let Some(i) = cursor {
+            if let Some(parent) = cache[i] {
+                branch = parent;
+                break;
+            }
+            if visiting[i] {
+                return None;
+            }
+            visiting[i] = true;
+            path.push(i);
+            cursor = turns[i].parent;
+        }
+        while let Some(i) = path.pop() {
+            let turn = &turns[i];
+            if turn.size > 0 && turn.speaker == Speaker::Prompt {
+                branch.speaker = Speaker::Prompt;
+                branch.model = None;
+            } else if (turn.size > 0 || !turn.steps.is_empty())
+                && turn.speaker == Speaker::Assistant
+            {
+                branch.model = turn.model.or(branch.model);
+                let model = normalize_model(branch.model.or(default));
+                let capacity = window(app, &model);
+                let mut counts = Counts::default();
+                let first = (branch.speaker == Speaker::Prompt).then_some(0);
+                for offset in first.into_iter().chain(turn.steps.iter().copied()) {
+                    let context = branch.size.saturating_add(offset);
+                    let read = call(capacity, context, branch.previous);
+                    branch.previous = context;
+                    branch.call_context = read.input + read.cache_read;
+                    branch.call_output = 0;
+                    counts += read;
+                }
+                counts.output = turn.output;
+                if let Some(day) = turn.day {
+                    emit(Piece {
+                        day,
+                        model,
+                        counts,
+                        message: branch.speaker != Speaker::Assistant || !turn.steps.is_empty(),
+                        call_context: branch.call_context,
+                        call_output: branch.call_output,
+                    });
+                }
+                branch.speaker = Speaker::Assistant;
+                branch.call_output = branch.call_output.saturating_add(turn.output);
+            }
+            branch.size = branch.size.saturating_add(turn.size);
+            cache[i] = Some(branch);
+        }
+    }
+    Some(())
+}
+
+fn chatgpt_pieces(
+    nodes: &BTreeMap<String, ChatGptNode>,
+    default: Option<&str>,
+    fallback: Option<&str>,
+    emit: impl FnMut(Piece<'_>),
+) -> Option<()> {
+    let indices: HashMap<_, _> = nodes
+        .keys()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut turns = Vec::with_capacity(nodes.len());
+    for node in nodes.values() {
+        if node.incomplete_reply {
+            return None;
+        }
+        let parent = match node.parent.as_deref() {
+            Some(key) => Some(*indices.get(key)?),
+            None => None,
+        };
+        let size = if node.kind == Kind::Ignored {
+            node.context_tokens
+        } else {
+            node.ancestor_contribution()
+        };
+        turns.push(Turn {
+            parent,
+            speaker: if node.prompt {
+                Speaker::Prompt
+            } else if matches!(node.kind, Kind::AssistantReply | Kind::AssistantThoughts) {
+                Speaker::Assistant
+            } else {
+                Speaker::Context
+            },
+            day: node.day.as_deref().or(fallback),
+            model: node.model.as_deref(),
+            size,
+            output: node.output_tokens,
+            steps: &[],
+        });
+    }
+    walk("chatgpt", default, &turns, emit)
 }
 
 pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), RequestTotals>> {
@@ -49,64 +222,199 @@ pub(crate) fn chatgpt(bytes: &[u8]) -> Option<BTreeMap<(String, String), Request
     let fallback = chat.create_time.or(chat.update_time);
     let default_model = chat.default_model_slug.or(chat.model);
     let mut rows = BTreeMap::<_, RequestTotals>::new();
-    let mut branches = HashMap::<&str, Branch>::with_capacity(nodes.len());
+    chatgpt_pieces(&nodes, default_model.as_deref(), fallback.as_deref(), |p| {
+        rows.entry((p.day.to_owned(), p.model.clone()))
+            .or_default()
+            .record(&p.model, p.counts, p.call_context, p.call_output);
+    })?;
+    Some(rows)
+}
 
-    // Mapping order is arbitrary. Unwind each unvisited path iteratively so
-    // very long chats need neither recursion nor a walk per ancestor per turn.
-    for id in nodes.keys() {
-        let mut path = Vec::new();
-        let mut visiting = HashSet::new();
-        let mut cursor = Some(id.as_str());
-        let mut branch = Branch::default();
-        while let Some(key) = cursor {
-            if let Some(parent) = branches.get(key) {
-                branch = *parent;
-                break;
-            }
-            let node = nodes.get(key)?;
-            if node.incomplete_reply || !visiting.insert(key) {
-                return None;
-            }
-            path.push((key, node));
-            cursor = node.parent.as_deref();
+type Buckets = BTreeMap<(String, &'static str, String), RowAcc>;
+pub(super) const INCOMPLETE: &str = "incomplete or cyclic conversation in export";
+
+fn aggregate(app: &'static str, index: usize, buckets: &mut Buckets) -> impl FnMut(Piece<'_>) {
+    move |piece| {
+        let row = buckets
+            .entry((piece.day.to_owned(), app, piece.model))
+            .or_default();
+        row.input = row.input.saturating_add(piece.counts.input);
+        row.output = row.output.saturating_add(piece.counts.output);
+        row.cache_read = row.cache_read.saturating_add(piece.counts.cache_read);
+        row.messages = row.messages.saturating_add(u64::from(piece.message));
+        if row.last_conv_idx != Some(index) {
+            row.conversations = row.conversations.saturating_add(1);
+            row.last_conv_idx = Some(index);
         }
-        for (key, node) in path.into_iter().rev() {
-            let tokens = if node.kind == Kind::Ignored {
+    }
+}
+
+pub(super) fn export(
+    conv: RawConversation,
+    index: usize,
+    buckets: &mut Buckets,
+) -> Result<(), &'static str> {
+    let default = conv.default_model_slug.as_deref().or(conv.model.as_deref());
+    match conv.mapping {
+        Some(RawMapping::ChatGpt(nodes)) => {
+            let day = conv.create_time.or(conv.update_time);
+            chatgpt_pieces(
+                &nodes,
+                default,
+                day.as_deref(),
+                aggregate("chatgpt", index, buckets),
+            )
+        }
+        Some(RawMapping::DeepSeek(nodes)) => {
+            let day = conv.inserted_at.or(conv.updated_at).or(conv.create_time);
+            let ids: HashMap<_, _> = nodes.keys().enumerate().map(|(i, key)| (key, i)).collect();
+            let turns: Vec<_> = nodes
+                .values()
+                .map(|node| Turn {
+                    parent: node.parent.as_ref().and_then(|key| ids.get(key).copied()),
+                    speaker: match node.kind {
+                        DeepSeekNodeKind::Assistant => Speaker::Assistant,
+                        DeepSeekNodeKind::Context => Speaker::Prompt,
+                        DeepSeekNodeKind::Ignored => Speaker::Context,
+                    },
+                    day: node.day.as_deref().or(day.as_deref()),
+                    model: node.model.as_deref(),
+                    size: if node.kind == DeepSeekNodeKind::Ignored {
+                        node.context_tokens
+                    } else {
+                        node.ancestor_contribution()
+                    },
+                    output: node.output_tokens,
+                    steps: &node.steps,
+                })
+                .collect();
+            walk(
+                "deepseek",
+                default,
+                &turns,
+                aggregate("deepseek", index, buckets),
+            )
+        }
+        None => {
+            if let Some(messages) = conv.chat_messages {
+                let day = conv.created_at.or(conv.updated_at);
+                let parents = claude_parents(&messages);
+                let turns: Vec<_> = messages
+                    .iter()
+                    .zip(parents)
+                    .map(|(msg, parent)| Turn {
+                        parent,
+                        speaker: if msg.is_reply() {
+                            Speaker::Assistant
+                        } else if msg.prompt {
+                            Speaker::Prompt
+                        } else {
+                            Speaker::Context
+                        },
+                        day: msg.day.as_deref().or(day.as_deref()),
+                        model: msg.model.as_deref(),
+                        size: if msg.counts_as_ancestor {
+                            msg.ancestor_contribution()
+                        } else {
+                            msg.context_tokens
+                        },
+                        output: msg.output_tokens,
+                        steps: &msg.steps,
+                    })
+                    .collect();
+                walk(
+                    "claude",
+                    default,
+                    &turns,
+                    aggregate("claude", index, buckets),
+                )
+            } else if let Some(nodes) = conv.grok_responses {
+                return grok(
+                    nodes,
+                    conv.grok_meta_day.or(conv.create_time).or(conv.created_at),
+                    index,
+                    buckets,
+                );
+            } else {
+                return Err("Unrecognized export format: expected a chat conversation");
+            }
+        }
+    }
+    .ok_or(INCOMPLETE)
+}
+
+pub(super) fn grok(
+    nodes: Vec<GrokNode>,
+    day: Option<String>,
+    index: usize,
+    buckets: &mut Buckets,
+) -> Result<(), &'static str> {
+    let nodes: BTreeMap<_, _> = nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
+    let mut ordered: Vec<_> = nodes.values().collect();
+    let tree = ordered
+        .iter()
+        .any(|node| node.parent.as_ref().is_some_and(|p| nodes.contains_key(p)));
+    if !tree {
+        ordered.sort_by_key(|node| (node.sort_secs, node.file_index));
+    }
+    let ids: HashMap<_, _> = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (&n.id, i))
+        .collect();
+    let turns: Vec<_> = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, node)| Turn {
+            parent: if tree {
+                node.parent.as_ref().and_then(|p| ids.get(p).copied())
+            } else {
+                i.checked_sub(1)
+            },
+            speaker: if node.kind == GrokNodeKind::Assistant {
+                Speaker::Assistant
+            } else if node.prompt {
+                Speaker::Prompt
+            } else {
+                Speaker::Context
+            },
+            day: node.day.as_deref().or(day.as_deref()),
+            model: node.model.as_deref(),
+            size: if node.kind == GrokNodeKind::Ignored {
                 node.context_tokens
             } else {
                 node.ancestor_contribution()
-            };
-            if tokens > 0 && node.prompt {
-                branch.awaiting_reply = true;
-                branch.model = None;
-            } else if tokens > 0
-                && matches!(node.kind, Kind::AssistantReply | Kind::AssistantThoughts)
-            {
-                // Thoughts, code and prose can be fragments of one answer.
-                // Only the first piece after user or tool content reads input.
-                branch.model = node.model.as_deref().or(branch.model);
-                let model = normalize_model(branch.model.or(default_model.as_deref()));
-                let mut counts = Counts::default();
-                if branch.awaiting_reply {
-                    counts = call(window(&model), branch.size, branch.previous);
-                    branch.previous = branch.size;
-                    branch.awaiting_reply = false;
-                    branch.call_context = counts.input + counts.cache_read;
-                    branch.call_output = 0;
-                }
-                counts.output = tokens;
-                if let Some(day) = node.day.as_ref().or(fallback.as_ref()) {
-                    rows.entry((day.clone(), model.clone()))
-                        .or_default()
-                        .record(&model, counts, branch.call_context, branch.call_output);
-                }
-                branch.call_output += tokens;
             }
-            branch.size += tokens;
-            branches.insert(key, branch);
+            .saturating_add(node.extra_result_tokens),
+            output: node.output_tokens,
+            steps: &node.steps,
+        })
+        .collect();
+    walk("grok", None, &turns, aggregate("grok", index, buckets)).ok_or(INCOMPLETE)
+}
+
+pub(super) fn append_steps(out: &mut Vec<u64>, value: &Value) {
+    if let Some(values) = value.as_array() {
+        out.extend(values.iter().map(estimate_nested_text_tokens));
+    } else if !value.is_null() {
+        out.push(estimate_nested_text_tokens(value));
+    }
+}
+
+// In an export without step timestamps, pair ordered results with the
+// preceding tool calls. The final prose does not enter these earlier reads.
+pub(super) fn grok_steps(calls: &[u64], results: &[u64]) -> Vec<u64> {
+    let mut prefix = 0u64;
+    let mut steps = Vec::new();
+    for (i, size) in results.iter().enumerate() {
+        prefix = prefix
+            .saturating_add(calls.get(i).copied().unwrap_or(0))
+            .saturating_add(*size);
+        if *size > 0 {
+            steps.push(prefix);
         }
     }
-    Some(rows)
+    steps
 }
 
 #[cfg(test)]
@@ -135,9 +443,7 @@ fn shared_estimator_vectors() {
         serde_json::from_str(include_str!("../../../tests/fixtures/estimator-v2.json")).unwrap();
     assert!(cases.iter().any(|case| case.nodes.is_some()));
     for case in cases {
-        if case.app == "chatgpt" {
-            assert_eq!(window(&case.model), case.window);
-        }
+        assert_eq!(window(&case.app, &case.model), case.window, "{}", case.name);
         let mut counts = Counts {
             output: case.output,
             ..Counts::default()
