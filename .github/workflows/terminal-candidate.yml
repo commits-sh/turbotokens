@@ -1,0 +1,18 @@
+name: terminal-candidate
+on:
+  push:
+    branches: [mac-app-first-run]
+    paths: [".github/first-run/terminal-full.sh", ".github/first-run/site.mjs", ".github/first-run/candidate/**", ".github/workflows/terminal-candidate.yml"]
+permissions:
+  contents: read
+jobs:
+  machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/first-run/terminal-full.sh

@@ -2,6 +2,7 @@ name: Mac app first run
 on:
   push:
     branches: [mac-app-first-run]
+    paths: [".github/first-run/run.sh", ".github/first-run/ui.swift", ".github/workflows/mac-app-first-run.yml"]
 permissions:
   contents: read
 jobs:
