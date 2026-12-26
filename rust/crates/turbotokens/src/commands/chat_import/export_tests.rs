@@ -212,6 +212,27 @@ fn grok_accepts_response_aliases_and_mirrored_step_results() {
 }
 
 #[test]
+fn partial_or_repeated_grok_results_share_one_prefix_per_call() {
+    let a = json!({"toolCallId":"a","output":"data"});
+    let b = json!({"toolCallId":"b","output":"12345678"});
+    for (top, steps) in [
+        (json!([a]), json!([a, b])),
+        (json!([b]), json!([a])),
+        (json!([]), json!([a, b])),
+        (json!([]), json!([a, a, b])),
+    ] {
+        let data = json!({"model":"grok-4","createTime":AT,"responses":[
+            {"sender":"human","message":"user"},
+            {"sender":"assistant","message":"done",
+                "tool_calls":[{"id":"a","name":"find"},{"id":"b","function":{"name":"open","arguments":"abcdefgh"}}],
+                "tool_responses":top, "steps":[{"toolUsageResults":steps}]},
+            {"sender":"human","message":"followup"},{"sender":"assistant","message":"last"}
+        ]});
+        check(&current(data)[0], 11, 12, 6);
+    }
+}
+
+#[test]
 fn grok_reads_tool_result_aliases_once_and_carries_them_into_later_turns() {
     let mut export = json!({"create_time":AT,"responses":[
         {"response":{"sender":"user","message":"abcd"}},

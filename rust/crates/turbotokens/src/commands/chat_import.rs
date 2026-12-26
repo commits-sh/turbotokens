@@ -5352,8 +5352,9 @@ struct GrokNode {
     attachment_tokens: u64,
     prompt: bool,
     steps: Vec<u64>,
-    // Only the current estimator recognizes camelCase tool results.
-    extra_result_tokens: u64,
+    // Replace the legacy top-level result with the union of account mirrors.
+    legacy_result_tokens: u64,
+    result_tokens: u64,
     id: String,
     parent: Option<String>,
     kind: GrokNodeKind,
@@ -5387,12 +5388,13 @@ struct GrokConversation {
 
 #[derive(Default)]
 struct GrokResponseBuilder {
-    calls: Vec<u64>,
-    results: Vec<u64>,
-    alternate_results: Vec<u64>,
-    response_results: Vec<u64>,
-    step_results: Vec<u64>,
-    has_tool_results: bool,
+    calls: Vec<estimator::ToolPart>,
+    searches: Vec<estimator::ToolPart>,
+    top_results: Vec<estimator::ToolPart>,
+    alternate_results: Vec<estimator::ToolPart>,
+    response_results: Vec<estimator::ToolPart>,
+    step_results: Vec<estimator::ToolPart>,
+    legacy_result_tokens: u64,
     id: Option<String>,
     parent: Option<String>,
     sender: Option<String>,
@@ -5455,7 +5457,8 @@ impl GrokResponseBuilder {
                 kind: GrokNodeKind::Ignored,
                 prompt: false,
                 steps: Vec::new(),
-                extra_result_tokens: 0,
+                legacy_result_tokens: 0,
+                result_tokens: 0,
                 output_tokens: 0,
                 context_tokens: message_tokens,
                 image_count: 0,
@@ -5465,21 +5468,15 @@ impl GrokResponseBuilder {
                 file_index,
             };
         }
-        // The same result list can be mirrored at message and step level.
-        // Use one source and keep the legacy report's context unchanged.
-        let mut results = self.results;
-        let mut extra_result_tokens = 0;
-        if !self.has_tool_results {
-            let extra = if !self.alternate_results.is_empty() {
-                self.alternate_results
-            } else if !self.response_results.is_empty() {
-                self.response_results
-            } else {
-                self.step_results
-            };
-            extra_result_tokens = extra.iter().sum();
-            results.extend(extra);
-        }
+        let tools = estimator::merge_results([
+            self.step_results,
+            self.top_results,
+            self.alternate_results,
+            self.response_results,
+        ]);
+        let result_tokens = tools.iter().map(|part| part.tokens).sum();
+        let mut results = self.searches;
+        results.extend(tools);
         if is_assistant {
             let output_tokens = message_tokens
                 .saturating_add(self.thinking_tokens)
@@ -5494,7 +5491,8 @@ impl GrokResponseBuilder {
                 attachment_tokens: attachment_tokens(self.files_text_tokens, image_count),
                 prompt: false,
                 steps: estimator::grok_steps(&self.calls, &results),
-                extra_result_tokens,
+                legacy_result_tokens: self.legacy_result_tokens,
+                result_tokens,
                 output_tokens,
                 context_tokens,
                 image_count,
@@ -5520,7 +5518,8 @@ impl GrokResponseBuilder {
                 attachment_tokens: 0,
                 prompt: is_tool_sender || is_user_sender,
                 steps: Vec::new(),
-                extra_result_tokens,
+                legacy_result_tokens: self.legacy_result_tokens,
+                result_tokens,
                 output_tokens: 0,
                 context_tokens,
                 image_count,
@@ -5747,13 +5746,12 @@ impl<'de> Deserialize<'de> for LossyGrokResponse {
                             let value = map.next_value::<Value>()?;
                             let n = estimate_nested_text_tokens(&value);
                             builder.web_tokens = builder.web_tokens.saturating_add(n);
-                            builder.has_tool_results |=
-                                matches!(key.as_str(), "tool_results" | "tool_result");
-                            if key == "tool_results" {
-                                estimator::append_steps(&mut builder.results, &value);
+                            if matches!(key.as_str(), "tool_results" | "tool_result") {
+                                builder.legacy_result_tokens += n;
+                                estimator::append_steps(&mut builder.top_results, &value);
                             } else if n > 0 {
                                 // A search may return many hits in one result set.
-                                builder.results.push(n);
+                                builder.searches.push(estimator::ToolPart::anonymous(n));
                             }
                         }
                         "tool_calls" | "toolCalls" | "tool_call" | "function_call" => {

@@ -400,7 +400,8 @@ pub(super) fn grok(
             } else {
                 node.ancestor_contribution()
             }
-            .saturating_add(node.extra_result_tokens),
+            .saturating_sub(node.legacy_result_tokens)
+            .saturating_add(node.result_tokens),
             output: node.output_tokens.saturating_add(node.attachment_tokens),
             steps: &node.steps,
         })
@@ -408,26 +409,85 @@ pub(super) fn grok(
     walk("grok", default, &turns, aggregate("grok", index, buckets)).ok_or(INCOMPLETE)
 }
 
-pub(super) fn append_steps(out: &mut Vec<u64>, value: &Value) {
-    if let Some(values) = value.as_array() {
-        out.extend(values.iter().map(estimate_nested_text_tokens));
-    } else if !value.is_null() {
-        out.push(estimate_nested_text_tokens(value));
+pub(super) struct ToolPart {
+    id: Option<String>,
+    pub(super) tokens: u64,
+}
+
+impl ToolPart {
+    pub(super) fn anonymous(tokens: u64) -> Self {
+        Self { id: None, tokens }
+    }
+
+    fn read(value: &Value) -> Self {
+        let id = ["toolCallId", "tool_call_id", "callId", "call_id", "id"]
+            .iter()
+            .find_map(|key| match value.get(key)? {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+        Self {
+            id,
+            tokens: estimate_nested_text_tokens(value),
+        }
     }
 }
 
-// In an export without step timestamps, pair ordered results with the
-// preceding tool calls. The final prose does not enter these earlier reads.
-pub(super) fn grok_steps(calls: &[u64], results: &[u64]) -> Vec<u64> {
-    let mut prefix = 0u64;
-    let mut steps = Vec::new();
-    for (i, size) in results.iter().enumerate() {
-        prefix = prefix
-            .saturating_add(calls.get(i).copied().unwrap_or(0))
-            .saturating_add(*size);
-        if *size > 0 {
-            steps.push(prefix);
+pub(super) fn append_steps(out: &mut Vec<ToolPart>, value: &Value) {
+    if let Some(values) = value.as_array() {
+        out.extend(values.iter().map(ToolPart::read));
+    } else if !value.is_null() {
+        out.push(ToolPart::read(value));
+    }
+}
+
+// A step can mirror part or all of a top-level list. Keep first-seen
+// step order. Without IDs there is only the position within each list.
+pub(super) fn merge_results(sources: [Vec<ToolPart>; 4]) -> Vec<ToolPart> {
+    let mut positions = HashMap::new();
+    let mut ordered: Vec<ToolPart> = Vec::new();
+    for source in sources {
+        for (index, part) in source.into_iter().enumerate() {
+            let key = (part.id.clone(), if part.id.is_none() { index } else { 0 });
+            let at = *positions.entry(key).or_insert(ordered.len());
+            if at == ordered.len() {
+                ordered.push(part);
+            } else {
+                ordered[at].tokens = ordered[at].tokens.max(part.tokens);
+            }
         }
+    }
+    ordered
+}
+
+// A result can arrive out of call order. Never drop an already written prefix.
+pub(super) fn grok_steps(calls: &[ToolPart], results: &[ToolPart]) -> Vec<u64> {
+    let mut by_id = HashMap::new();
+    let mut prefix = 0u64;
+    let mut ordered = Vec::new();
+    for call in calls {
+        prefix = prefix.saturating_add(call.tokens);
+        ordered.push(prefix);
+        if let Some(id) = call.id.as_deref() {
+            by_id.insert(id, prefix);
+        }
+    }
+    let mut read = 0u64;
+    let mut written = 0u64;
+    let mut steps = Vec::new();
+    for (i, result) in results.iter().enumerate() {
+        if result.tokens == 0 {
+            continue;
+        }
+        let upto = result
+            .id
+            .as_deref()
+            .and_then(|id| by_id.get(id))
+            .or_else(|| ordered.get(i));
+        written = written.max(upto.copied().unwrap_or(0));
+        read = read.saturating_add(result.tokens);
+        steps.push(read.saturating_add(written));
     }
     steps
 }
