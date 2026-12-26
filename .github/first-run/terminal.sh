@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the public one-line terminal setup like a person who does not approve it in the browser.
+# Runs the live one-line terminal setup like a person who does not approve it in the browser.
 cd "$(dirname "$0")"; OUT="$RUNNER_TEMP/terminal"; mkdir -p "$OUT"
 say(){ printf '\n== %s\n' "$*"; }
 run(){ if command -v timeout >/dev/null; then timeout -s INT "$@"; else perl -e 'my $t=shift; my $p=fork; if(!$p){setpgrp(0,0);exec @ARGV} $SIG{ALRM}=sub{kill -2,$p}; alarm $t; waitpid $p,0; exit($?>>8||($?&127)+128*(($?&127)>0))' "$@"; fi; }
