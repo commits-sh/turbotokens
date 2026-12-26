@@ -63,12 +63,21 @@ impl History {
         }
         page.retain(|e| !matches!(e.usage, Usage::Other));
         // A repeated range of old, unnumbered results at one timestamp
-        // looks like a process reset. Only remove boundary overlap.
+        // looks like a process reset. An ID or sequence can also prove
+        // that a stalled cursor replayed an entire interior slice.
         let mut overlap = 0;
         if page
             .iter()
             .any(|e| e.sequence.is_none() && e.event_id.is_none())
         {
+            if self.seen.len() == before
+                && page
+                    .iter()
+                    .any(|e| e.sequence.is_some() || e.event_id.is_some())
+                && self.events.windows(page.len()).any(|slice| slice == page)
+            {
+                return false;
+            }
             overlap = self.events.len().min(page.len());
             while overlap > 0 && !self.events.ends_with(&page[..overlap]) {
                 overlap -= 1;

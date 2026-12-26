@@ -199,6 +199,30 @@ fn missing_or_malformed_event_pages_leave_other_sessions_readable() {
 }
 
 #[test]
+fn mixed_history_ignores_anchored_replays_inside_older_pages() {
+    for anchor in [20, 30, 40] {
+        let mut history = claude::History::default();
+        let page = |values: &[i32]| {
+            values.iter().map(|&n| {
+            let mut event = json!({"created_at":1700000000,"type":"result","modelUsage":{"main":{"inputTokens":n}}});
+            if n == anchor {
+                event["event_id"] = json!("identified");
+            }
+            serde_json::from_value(event).unwrap()
+        }).collect()
+        };
+        assert!(history.append_page(page(&[40, 30, 20])));
+        assert!(history.append_page(page(&[30, 20, 10])));
+        assert!(!history.append_page(page(&[40, 30, 20])));
+        if anchor != 40 {
+            assert!(!history.append_page(page(&[30, 20])));
+        }
+        assert!(history.append_page(page(&[20, 10, 5])));
+        assert_eq!(history.events.len(), 5);
+    }
+}
+
+#[test]
 fn metadata_only_pages_and_tied_legacy_records_prove_progress() {
     let mut history = claude::History::default();
     for n in (1..=12).rev() {
