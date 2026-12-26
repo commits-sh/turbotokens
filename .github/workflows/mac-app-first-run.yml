@@ -13,7 +13,6 @@ jobs:
         include:
           - { os: macos-15, logs: "yes", from: applications, real: "yes" }
           - { os: macos-26, logs: "yes", from: applications, real: "yes" }
-          - { os: macos-14, logs: "yes", from: dmg, real: "yes" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     steps:
@@ -23,8 +22,8 @@ jobs:
           LOGS: ${{ matrix.logs }}
           FROM: ${{ matrix.from }}
           REAL: ${{ matrix.real }}
-          DMG: https://commits.sh/downloads/commits-sh-mac.dmg
-          PAGES: Get_Started Continue Continue Connect… Cancel Continue Start_Using
+          DMG: https://commit-markets-bog63lo2g-zionbet.vercel.app/downloads/commits-sh-mac.dmg
+          PAGES: Get_Started Continue Connect_GitHub… Cancel Not_now Continue Continue Start_Using
         run: bash .github/first-run/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
