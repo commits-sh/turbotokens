@@ -1,0 +1,14 @@
+name: alpine
+on:
+  push:
+    branches: [mac-app-first-run]
+    paths: [".github/workflows/alpine.yml", ".github/first-run/alpine.sh"]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/.github/first-run:/t:ro" node:22-alpine sh /t/alpine.sh
