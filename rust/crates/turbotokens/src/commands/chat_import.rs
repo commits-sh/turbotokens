@@ -1000,12 +1000,18 @@ fn attachment_tokens(text: u64, images: u64) -> u64 {
 ///   (content parts if any, else attachments, else files).
 /// - Never dedupe by file name.
 fn count_message_images(sources: &[&[ImageRef]]) -> u64 {
+    count_image_refs(sources.iter().map(|source| source.iter()))
+}
+
+fn count_image_refs<'a>(
+    sources: impl IntoIterator<Item = impl Iterator<Item = &'a ImageRef>>,
+) -> u64 {
     let mut distinct_ids: HashSet<String> = HashSet::new();
     let mut unidentified_from_one_source: Option<u64> = None;
 
     for source in sources {
         let mut unidentified: u64 = 0;
-        for img in *source {
+        for img in source {
             if let Some(id) = img.canonical_identity() {
                 distinct_ids.insert(id);
             } else {
@@ -2565,10 +2571,11 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         || meta.is_hidden
         || matches!(role, Some("system" | "developer" | "hidden"));
     let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
+    let sources = [&content.part_images, &meta.att_images];
     let images = if hidden || role.is_none() {
         0
     } else {
-        count_message_images(&[&content.part_images, &meta.att_images])
+        count_image_refs(sources.map(|items| items.iter().filter(|i| i.legacy).map(|i| &i.image)))
     };
 
     // Match the extension and Mac before applying the legacy report's filters.
@@ -2577,22 +2584,27 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         None => Some((Speaker::Context, 0)),
         _ if hidden => Some((Speaker::Context, content.account_text_tokens)),
         _ if content_kind == ChatGptContentKind::Ignored => Some((Speaker::Context, 0)),
-        Some("assistant")
-            if content_kind == ChatGptContentKind::Unsupported
-                || (content_kind == ChatGptContentKind::Message && !content.has_message_body) =>
-        {
-            None
-        }
+        Some("assistant") if !content.readable_reply() => None,
         _ => {
             let speaker = match role {
-                Some("user" | "tool") => Speaker::Prompt,
+                Some("user" | "human" | "tool") => Speaker::Prompt,
                 Some("assistant") => Speaker::Assistant,
                 _ => Speaker::Context,
             };
             let text = content
                 .account_text_tokens
-                .saturating_add(meta.att_text_tokens);
-            let size = attachment_tokens(text, images);
+                .saturating_add(meta.account_att_text_tokens);
+            let account_images = if sources
+                .iter()
+                .any(|src| src.iter().any(|i| i.account != i.legacy))
+            {
+                count_image_refs(
+                    sources.map(|items| items.iter().filter(|i| i.account).map(|i| &i.image)),
+                )
+            } else {
+                images
+            };
+            let size = attachment_tokens(text, account_images);
             Some((speaker, size))
         }
     };
@@ -3205,6 +3217,14 @@ impl<'de> Deserialize<'de> for LossyChatGptAuthor {
     }
 }
 
+// A single image reference can be eligible in either reader or both. Keep
+// the source order so anonymous parts still take priority over attachments.
+struct ChatGptImage {
+    image: ImageRef,
+    legacy: bool,
+    account: bool,
+}
+
 #[derive(Default)]
 struct RawChatGptMetadata {
     model_slug: Option<String>,
@@ -3213,7 +3233,8 @@ struct RawChatGptMetadata {
     is_user_system_message: bool,
     is_hidden: bool,
     att_text_tokens: u64,
-    att_images: Vec<ImageRef>,
+    account_att_text_tokens: u64,
+    att_images: Vec<ChatGptImage>,
 }
 
 struct LossyChatGptMetadata(Option<RawChatGptMetadata>);
@@ -3262,6 +3283,9 @@ impl<'de> Deserialize<'de> for LossyChatGptMetadata {
                             let parsed = map.next_value::<LossyChatGptAttachments>()?;
                             meta.att_text_tokens =
                                 meta.att_text_tokens.saturating_add(parsed.text_tokens);
+                            meta.account_att_text_tokens = meta
+                                .account_att_text_tokens
+                                .saturating_add(parsed.account_text_tokens);
                             meta.att_images.extend(parsed.images);
                         }
                         _ => {
@@ -3307,7 +3331,8 @@ impl<'de> Deserialize<'de> for LossyChatGptMetadata {
 #[derive(Default)]
 struct LossyChatGptAttachments {
     text_tokens: u64,
-    images: Vec<ImageRef>,
+    account_text_tokens: u64,
+    images: Vec<ChatGptImage>,
 }
 
 impl<'de> Deserialize<'de> for LossyChatGptAttachments {
@@ -3328,6 +3353,9 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachments {
                 let mut out = LossyChatGptAttachments::default();
                 while let Some(item) = seq.next_element::<LossyChatGptAttachmentItem>()? {
                     out.text_tokens = out.text_tokens.saturating_add(item.text_tokens);
+                    out.account_text_tokens = out
+                        .account_text_tokens
+                        .saturating_add(item.account_text_tokens);
                     if let Some(img) = item.image {
                         out.images.push(img);
                     }
@@ -3370,7 +3398,8 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachments {
 #[derive(Default)]
 struct LossyChatGptAttachmentItem {
     text_tokens: u64,
-    image: Option<ImageRef>,
+    account_text_tokens: u64,
+    image: Option<ChatGptImage>,
 }
 
 impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
@@ -3391,6 +3420,9 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
                 let mut extracted: Option<u64> = None;
                 let mut text: Option<u64> = None;
                 let mut is_image = false;
+                let mut account_image = false;
+                let mut mime = [None; 3];
+                let mut names = [None; 2];
                 let mut img = ImageRef::default();
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -3408,24 +3440,50 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
                             }
                         }
                         "mimeType" | "mime_type" | "file_type" | "content_type" => {
-                            if let Some(mime) = map.next_value::<LossyOptString>()?.0
-                                && is_mime_image(&mime)
-                            {
-                                is_image = true;
+                            if let Some(value) = map.next_value::<LossyOptString>()?.0 {
+                                is_image |= is_mime_image(&value);
+                                let idx = match key.as_str() {
+                                    "mime_type" => 0,
+                                    "mimeType" => 1,
+                                    "file_type" => 2,
+                                    _ => continue,
+                                };
+                                mime[idx] = Some(
+                                    strip_ascii_prefix_ignore_case(&value, "image/").is_some(),
+                                );
                             }
+                        }
+                        "type" => {
+                            account_image |=
+                                map.next_value::<LossyOptString>()?.0.as_deref() == Some("image");
                         }
                         "file_kind" => {
                             if let Some(kind) = map.next_value::<LossyOptString>()?.0
                                 && kind.eq_ignore_ascii_case("image")
                             {
                                 is_image = true;
+                                account_image |= kind == "image";
                             }
                         }
                         "name" | "file_name" => {
-                            if let Some(name) = map.next_value::<LossyOptString>()?.0
-                                && has_image_extension(&name)
-                            {
-                                is_image = true;
+                            if let Some(name) = map.next_value::<LossyOptString>()?.0 {
+                                is_image |= has_image_extension(&name);
+                                names[usize::from(key == "file_name")] =
+                                    Some(name.rsplit_once('.').is_some_and(|(_, ext)| {
+                                        matches!(
+                                            ext.to_ascii_lowercase().as_str(),
+                                            "png"
+                                                | "jpg"
+                                                | "jpeg"
+                                                | "gif"
+                                                | "webp"
+                                                | "bmp"
+                                                | "heic"
+                                                | "heif"
+                                                | "avif"
+                                                | "svg"
+                                        )
+                                    }));
                             }
                         }
                         "file_uuid" => {
@@ -3488,9 +3546,19 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
                     }
                 }
 
+                let account_text_tokens = extracted.filter(|&n| n > 0).or(text).unwrap_or(0);
+                // The first available MIME and filename aliases win, independent of JSON order.
+                account_image |= mime.into_iter().flatten().next().unwrap_or(false)
+                    || names.into_iter().flatten().next().unwrap_or(false);
+                account_image &= account_text_tokens == 0;
                 Ok(LossyChatGptAttachmentItem {
                     text_tokens: extracted.or(text).unwrap_or(0),
-                    image: is_image.then_some(img),
+                    account_text_tokens,
+                    image: (is_image || account_image).then_some(ChatGptImage {
+                        image: img,
+                        legacy: is_image,
+                        account: account_image,
+                    }),
                 })
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
@@ -3536,7 +3604,17 @@ struct RawChatGptContent {
     snippet_tokens: u64,
     raw_content_tokens: u64,
     thoughts_tokens: u64,
-    part_images: Vec<ImageRef>,
+    part_images: Vec<ChatGptImage>,
+}
+
+impl RawChatGptContent {
+    fn readable_reply(&self) -> bool {
+        match self.content_type.as_deref() {
+            Some("text") => self.has_message_body,
+            Some("multimodal_text" | "code" | "execution_output" | "thoughts") => true,
+            _ => false,
+        }
+    }
 }
 
 struct LossyChatGptContent(Option<RawChatGptContent>);
@@ -3680,7 +3758,7 @@ struct LossyChatGptParts {
     has_parts: bool,
     text_tokens: u64,
     account_text_tokens: Option<u64>,
-    images: Vec<ImageRef>,
+    images: Vec<ChatGptImage>,
 }
 
 impl<'de> Deserialize<'de> for LossyChatGptParts {
@@ -3749,7 +3827,7 @@ impl<'de> Deserialize<'de> for LossyChatGptParts {
 struct LossyChatGptPart {
     text_tokens: u64,
     account_text_tokens: Option<u64>,
-    image: Option<ImageRef>,
+    image: Option<ChatGptImage>,
 }
 
 impl<'de> Deserialize<'de> for LossyChatGptPart {
@@ -3779,6 +3857,7 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                 let mut part_type: Option<String> = None;
                 let mut text_tok: Option<u64> = None;
                 let mut inner_content_tok: Option<u64> = None;
+                let mut has_pointer = false;
                 let mut img = ImageRef::default();
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -3791,6 +3870,7 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                         }
                         "asset_pointer" => {
                             if let Some(v) = map.next_value::<LossyOptString>()?.0 {
+                                has_pointer = true;
                                 img.outer.set_asset_pointer(&v);
                             }
                         }
@@ -3861,19 +3941,25 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                     }
                 }
 
-                if is_chatgpt_image_part_fields(content_type.as_deref(), part_type.as_deref()) {
-                    Ok(LossyChatGptPart {
-                        text_tokens: 0,
-                        account_text_tokens: Some(0),
-                        image: Some(img),
-                    })
-                } else {
-                    Ok(LossyChatGptPart {
-                        text_tokens: text_tok.or(inner_content_tok).unwrap_or(0),
-                        account_text_tokens: text_tok,
-                        image: None,
-                    })
-                }
+                let legacy =
+                    is_chatgpt_image_part_fields(content_type.as_deref(), part_type.as_deref());
+                let kind = content_type.as_deref().unwrap_or_default();
+                let account = matches!(kind, "image" | "image_asset_pointer")
+                    || matches!(part_type.as_deref(), Some("image" | "image_url"))
+                    || (has_pointer && (kind.is_empty() || kind.contains("image")));
+                Ok(LossyChatGptPart {
+                    text_tokens: if legacy {
+                        0
+                    } else {
+                        text_tok.or(inner_content_tok).unwrap_or(0)
+                    },
+                    account_text_tokens: if account { Some(0) } else { text_tok },
+                    image: (legacy || account).then_some(ChatGptImage {
+                        image: img,
+                        legacy,
+                        account,
+                    }),
+                })
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
                 Ok(LossyChatGptPart::default())

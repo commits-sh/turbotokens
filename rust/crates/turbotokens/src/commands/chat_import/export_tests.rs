@@ -169,8 +169,59 @@ fn chatgpt_account_counts_use_the_same_message_boundaries_as_the_mac_and_browser
 }
 
 #[test]
+fn chatgpt_account_images_match_across_parts_and_attachments() {
+    let attached = json!({"name":"diagram.png","file_id":"sample"});
+    for (part, file, expected) in [
+        (
+            json!({"content_type":"image","asset_pointer":"sample"}),
+            attached.clone(),
+            1000,
+        ),
+        (json!({"asset_pointer":"sample"}), attached, 1000),
+        (json!("abcd"), json!({"type":"image"}), 1001),
+        (json!("abcd"), json!({"name":"drawing.svg"}), 1001),
+        (json!("abcd"), json!({"name":"drawing.tiff"}), 1),
+        (
+            json!("abcd"),
+            json!({"file_type":"image/jpeg","mime_type":"text/plain"}),
+            1,
+        ),
+        (
+            json!("abcd"),
+            json!({"name":"note.png","text":"abcdefgh"}),
+            3,
+        ),
+        (
+            json!("abcd"),
+            json!({"extracted_content":"","text":"abcdefgh"}),
+            3,
+        ),
+        (
+            json!("abcd"),
+            json!({"type":"image","extracted_content":"abcd","text":"abcdefgh"}),
+            2,
+        ),
+    ] {
+        let rows = current(json!([{"create_time":1700000000,"mapping":{
+            "a":{"message":{"author":{"role":"human"},"content":{"parts":["abcd"]}}},
+            "b":{"parent":"a","message":{"author":{"role":"assistant"},
+               "content":{"content_type":"code","parts":[]}}},
+            "c":{"parent":"b","message":{"author":{"role":"assistant"},
+               "content":{"content_type":"text","parts":[part]},"metadata":{"attachments":[file]}}}
+        }}]));
+        assert_eq!(rows[0].messages, 1);
+        check(&rows[0], 1, 0, expected);
+    }
+}
+
+#[test]
 fn unreadable_chatgpt_parts_cannot_be_masked_by_an_older_reply_or_text_mirror() {
-    for parts in [json!([null]), json!([{}]), json!([{"content":"abcd"}])] {
+    for parts in [
+        json!([null]),
+        json!([{}]),
+        json!([{"content":"abcd"}]),
+        json!([{"type":"input_image"}]),
+    ] {
         let detail = json!({"create_time":1700000000,"mapping":{
           "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
           "b":{"parent":"a","message":{"author":{"role":"assistant"},
