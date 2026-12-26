@@ -171,6 +171,8 @@ The summary includes the entire export. Use `--json` to preview the rows eligibl
 
 To upload, set `COMMITS_SH_DEVICE_TOKEN` in your environment and add `--push`. Turbo Tokens sends aggregates to commits.sh in batches of up to 2,000 rows, waiting 61 seconds between batches. The payload omits messages, titles and conversation IDs. Only use `--endpoint` with a service you trust to receive your device token.
 
+If the server refuses any rows or returns an unreadable receipt, the command stops before the next batch and exits with an error. The server may already have accepted other rows. An unchanged upload can succeed with zero new rows stored.
+
 ## Offline dashboard
 
 Open the [self-contained example](../examples/dashboard.html) in a browser and select **Import JSON**. The native v1.2.1 CLI can already export the required format. Use the same timezone and a unique filename on each device.

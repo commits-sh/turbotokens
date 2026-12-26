@@ -6333,6 +6333,62 @@ fn push_payload(payload: &ChatUsagePayload, endpoint: &str, token: &str) -> Resu
     )
 }
 
+#[derive(Deserialize)]
+struct PushReceipt {
+    ok: bool,
+    stored: Option<u64>,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    refused: Vec<RefusedRow>,
+}
+
+#[derive(Deserialize)]
+struct RefusedRow {
+    index: usize,
+    reason: String,
+}
+
+fn read_receipt(body: &str, size: usize, batch: usize, batches: usize) -> Result<PushReceipt> {
+    // A successful HTTP status can include row refusals. "stored" records
+    // changed rows, so zero is also a valid reply for an unchanged upload.
+    let invalid = || {
+        cli_error(format!(
+            "Invalid upload receipt for batch {batch}/{batches}."
+        ))
+    };
+    let receipt: PushReceipt = serde_json::from_str(body).map_err(|_| invalid())?;
+    if !receipt.ok {
+        return Err(invalid());
+    }
+    if !receipt.refused.is_empty() {
+        let mut indices = HashSet::new();
+        let mut reasons = Vec::new();
+        for row in &receipt.refused {
+            if row.index >= size || !indices.insert(row.index) {
+                return Err(invalid());
+            }
+            // Never echo arbitrary response data from a custom endpoint.
+            let reason = match row.reason.as_str() {
+                "older counting rule" => "older counting rule",
+                "context window exceeded" => "context window exceeded",
+                "outside retention" => "outside retention",
+                "daily token limit exceeded" => "daily token limit exceeded",
+                _ => "other rejection",
+            };
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        return Err(cli_error(format!(
+            "Server refused {} of {size} rows in batch {batch}/{batches} ({}). Upload stopped.",
+            indices.len(),
+            reasons.join(", ")
+        )));
+    }
+    Ok(receipt)
+}
+
 fn push_payload_with<P, S>(
     payload: &ChatUsagePayload,
     endpoint: &str,
@@ -6388,17 +6444,12 @@ where
 
         match response.status {
             200 | 202 => {
-                if response.status == 202 {
-                    preview = true;
-                }
-                if let Ok(reply) = serde_json::from_str::<Value>(&response.body) {
-                    if let Some(stored) = reply.get("stored").and_then(Value::as_u64) {
-                        total_stored = total_stored.saturating_add(stored);
-                        saw_stored = true;
-                    }
-                    if reply.get("preview").and_then(Value::as_bool) == Some(true) {
-                        preview = true;
-                    }
+                let receipt =
+                    read_receipt(&response.body, chunk.len(), batch_idx + 1, total_batches)?;
+                preview |= response.status == 202 || receipt.preview;
+                if let Some(stored) = receipt.stored {
+                    total_stored = total_stored.saturating_add(stored);
+                    saw_stored = true;
                 }
             }
             429 => {
@@ -6914,6 +6965,64 @@ mod tests {
             let err = resolve_token(None).unwrap_err().to_string();
             assert!(err.contains(DEVICE_TOKEN_ENV));
         }
+    }
+
+    #[test]
+    fn push_reports_partial_refusal_and_stops_before_the_next_batch() {
+        let payload = build_payload(vec![
+            make_row("2026-12-08", "chatgpt", 1, 2);
+            MAX_ROWS_PER_PUSH + 1
+        ]);
+        for status in [200, 202] {
+            let error = push_payload_with(
+                &payload, "https://example.test", "private-token",
+                |_, _, _| Ok(HttpPostResponse {
+                    status,
+                    body: r#"{"ok":true,"stored":0,"refused":[{"index":0,"reason":"older counting rule"},{"index":4,"reason":"private-token"}]}"#.to_owned(),
+                    retry_after: None,
+                }),
+                |_| panic!("the next batch must not start"),
+            ).unwrap_err().to_string();
+            assert!(error.contains("2 of 2000"), "{error}");
+            assert!(error.contains("batch 1/2"), "{error}");
+            assert!(error.contains("older counting rule"), "{error}");
+            assert!(!error.contains("private-token"));
+        }
+    }
+
+    #[test]
+    fn push_requires_an_unambiguous_receipt_but_accepts_unchanged_rows() {
+        let payload = build_payload(vec![make_row("2026-12-08", "chatgpt", 1, 2)]);
+        let send = |body: &str| {
+            push_payload_with(
+                &payload,
+                "https://example.test",
+                "private-token",
+                |_, _, _| {
+                    Ok(HttpPostResponse {
+                        status: 200,
+                        body: body.to_owned(),
+                        retry_after: None,
+                    })
+                },
+                |_| panic!(),
+            )
+        };
+        for body in [
+            "private-token",
+            "{}",
+            r#"{"ok":false}"#,
+            r#"{"ok":true,"refused":"private-token"}"#,
+            r#"{"ok":true,"refused":[{"index":1,"reason":"private-token"}]}"#,
+            r#"{"ok":true,"refused":[{"index":0,"reason":"x"},{"index":0,"reason":"y"}]}"#,
+        ] {
+            let error = send(body).unwrap_err().to_string();
+            assert!(error.contains("receipt"), "{error}");
+            assert!(!error.contains("private-token"));
+        }
+        let unchanged = send(r#"{"ok":true,"stored":0,"refused":[]}"#).unwrap();
+        assert_eq!(unchanged.stored, Some(0));
+        assert_eq!(unchanged.rows_sent, 1);
     }
 
     #[test]
