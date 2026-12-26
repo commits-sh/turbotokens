@@ -6437,6 +6437,13 @@ fn format_human_summary(
             });
     }
 
+    let tokens = |n: u64| {
+        format!(
+            "{} token{}",
+            format_number(n),
+            if n == 1 { "" } else { "s" }
+        )
+    };
     let mut out = String::from("Chat export summary (≈ estimated)\n");
     for (app, summary) in per_app {
         let range = if summary.first_day == summary.last_day {
@@ -6445,17 +6452,14 @@ fn format_human_summary(
             format!("{} .. {}", summary.first_day, summary.last_day)
         };
         let cache = if summary.cache_read > 0 {
-            format!(
-                "    cached:   ≈ {} tokens\n",
-                format_number(summary.cache_read)
-            )
+            format!("    cached:   ≈ {}\n", tokens(summary.cache_read))
         } else {
             String::new()
         };
         out.push_str(&format!(
-            "\n  {app} ({range})\n    input:    ≈ {} tokens\n{cache}    output:   ≈ {} tokens\n    messages: {} ({} row{})\n",
-            format_number(summary.input),
-            format_number(summary.output),
+            "\n  {app} ({range})\n    input:    ≈ {}\n{cache}    output:   ≈ {}\n    messages: {} ({} row{})\n",
+            tokens(summary.input),
+            tokens(summary.output),
             format_number(summary.messages),
             format_number(summary.rows),
             if summary.rows == 1 { "" } else { "s" },

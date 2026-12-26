@@ -145,6 +145,9 @@ fn tool_media_adds_context_without_inflating_reply_output() {
     ]}]);
     let rows = current(data);
     check(&rows[0], 1002, 1, 2);
+    let summary = format_human_summary(&rows, &SkippedRows::default(), 0);
+    assert!(summary.contains("cached:   ≈ 1 token\n"));
+    assert!(summary.contains("output:   ≈ 2 tokens\n"));
     let tool_only = json!([{"created_at":AT,"chat_messages":[
         {"sender":"human","text":"abcd"},
         {"sender":"assistant","content":[{"type":"tool_result","content":[image]}]},
