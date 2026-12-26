@@ -196,6 +196,8 @@ turbotokens chat import prod-grok-backend.json --v2 --json
 
 The summary estimates usage for the whole export. Use `--v2 --json` to preview the daily totals eligible for upload. Bare `--json` keeps the original estimates and format for existing scripts. Only [`--push`](docs/usage.md#import-chat-exports) sends aggregates to commits.sh. The payload excludes message text, titles and conversation IDs.
 
+Use a complete export for uploads. When the counting rule changes, a partial export can replace the previous estimate for the same UTC day, app and model. You can preview selected conversations locally without `--push`.
+
 ## Across devices
 
 **With Commits**, pair [the Mac app](https://commits.sh/docs/mac-app) or [a terminal collector](https://commits.sh/docs/agents) on each supported machine. Run one collector per machine.

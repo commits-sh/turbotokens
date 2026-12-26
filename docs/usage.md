@@ -174,6 +174,10 @@ Version 2 includes visible reply images and extracted attachment text in the ass
 
 For compatibility, bare `--json` still produces the original estimates and version 1 format with a 799-day lookback. With `--push --json`, stdout contains the version 2 payload after a successful upload.
 
+**Upload a complete export.** Each row covers one UTC day, app and model. A newer counting rule replaces the entire matching row, even when the new estimate is lower. If you import just one of several conversations in that row, the others can disappear from the total. For a partial file, omit `--push` to keep the estimate local.
+
+If a partial upload lowered a count, submitting a complete export with the current rule can restore missing usage for the same row. Retrying an older rule cannot restore it. If a conversation moves to another day or model, its old row can remain alongside the new one. The upload omits conversation IDs, so the server cannot tell whether the two rows describe the same conversation.
+
 To upload, set `COMMITS_SH_DEVICE_TOKEN` in your environment and add `--push`. Turbo Tokens sends aggregates to commits.sh in batches of up to 2,000 rows, waiting 61 seconds between batches. The payload omits messages, titles and conversation IDs. Only use `--endpoint` with a service you trust to receive your device token.
 
 If the server refuses any rows or returns an unreadable receipt, the command stops before the next batch and exits with an error. The server may already have accepted other rows. An unchanged upload can succeed with zero new rows stored.
