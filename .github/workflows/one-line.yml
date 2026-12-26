@@ -1,0 +1,26 @@
+name: One line install
+on:
+  push:
+    branches: [mac-app-first-run]
+    paths: [".github/first-run/oneline.sh", ".github/workflows/one-line.yml"]
+permissions:
+  contents: read
+jobs:
+  one-line:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          SITE: https://commit-markets-dwxwf8s04-zionbet.vercel.app
+        run: bash .github/first-run/oneline.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-line-${{ matrix.os }}
+          path: ${{ runner.temp }}/first-run
+          retention-days: 3

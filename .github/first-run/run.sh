@@ -38,4 +38,5 @@ APP_PID=$(pgrep -f commits.sh.app/Contents/MacOS | head -1); A0=$(ps -o cputime=
 defaults read $ID 2>/dev/null | sed 's/publisher_id_v1" = .*/publisher_id" = (hidden)/' > "$OUT/settings.txt"; cat "$OUT/settings.txt" | head -60
 log show --last 6m --style compact --predicate 'process == "commits.sh" OR process == "CommitsSH" OR eventMessage CONTAINS "commits.sh"' 2>/dev/null | grep -iE "error|fail|denied|commits.sh |crash|deny" | cut -c1-260 | tail -60 | tee "$OUT/log.txt"
 note "macOS privacy checks for the app:"; log show --last 8m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "sh.commits.menubar"' 2>/dev/null | grep -oE "kTCCService[A-Za-z]+|preflight=[a-z]+|Prompting policy[^,]*" | sort | uniq -c | tee -a "$OUT/notes.txt"
+log show --last 8m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "sh.commits.menubar"' 2>/dev/null | grep -E "AddressBook|Calendar|AppleEvents" | cut -c1-900 > "$OUT/privacy.txt"
 ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i commit; ps -axo pcpu,rss,etime,command | grep -i "commits.sh.app" | grep -v grep | cut -c1-140

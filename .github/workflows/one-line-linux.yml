@@ -1,0 +1,23 @@
+name: One line install on Linux
+on:
+  push:
+    branches: [mac-app-first-run]
+    paths: [".github/first-run/oneline-linux.sh", ".github/workflows/one-line-linux.yml"]
+permissions:
+  contents: read
+jobs:
+  bare:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:12", "fedora:42", "node:22-slim", "node:22-alpine", "alpine:3"]
+        os: [ubuntu-latest]
+        include:
+          - { image: "ubuntu:24.04", os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/.github/first-run:/t:ro" ${{ matrix.image }} sh /t/oneline-linux.sh "$SITE"
+        env:
+          SITE: https://commit-markets-dwxwf8s04-zionbet.vercel.app
