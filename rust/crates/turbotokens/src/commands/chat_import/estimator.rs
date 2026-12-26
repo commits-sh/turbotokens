@@ -126,10 +126,25 @@ fn shared_estimator_vectors() {
     }
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("../../../tests/fixtures/estimator-v2.json")).unwrap();
+    assert!(cases.iter().any(|case| case.nodes.is_some()));
     for case in cases {
         if case.app == "chatgpt" {
             assert_eq!(window(&case.model), case.window);
         }
+        let mut counts = Counts {
+            output: case.output,
+            ..Counts::default()
+        };
+        let mut reads = Vec::new();
+        for (i, &context) in case.calls.iter().enumerate() {
+            let parent = case.parents.as_ref().map_or(i as isize - 1, |p| p[i]);
+            let previous = case.calls.get(parent as usize).copied().unwrap_or(0);
+            let usage = call(case.window, context, previous);
+            reads.push((usage.input, usage.cache_read));
+            counts += usage;
+        }
+        assert_eq!(counts, case.expected, "{}", case.name);
+
         if let Some(nodes) = case.nodes {
             use serde_json::json;
             let mut mapping = serde_json::Map::new();
@@ -143,11 +158,14 @@ fn shared_estimator_vectors() {
                     _ => json!({"content_type":"text","parts":[text]}),
                 };
                 let hidden = n.role == "hidden";
+                // Give every piece its own UTC day so aggregation cannot
+                // hide extra calls or a read on the wrong branch.
                 mapping.insert(
                     i.to_string(),
                     json!({
                         "parent": (n.parent >= 0).then(||n.parent.to_string()),
                         "message": {
+                            "create_time": 1700000000 + i * 86400,
                             "author":{"role": if hidden {"assistant"} else {&n.role}},
                             "metadata":{"is_hidden":hidden}, "content":content
                         }
@@ -156,23 +174,16 @@ fn shared_estimator_vectors() {
             }
             let tree = json!({"default_model_slug":case.model, "create_time":1700000000, "mapping":mapping});
             let rows = chatgpt(tree.to_string().as_bytes()).unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(
-                rows.into_values().next().unwrap(),
-                case.expected,
-                "{}",
-                case.name
-            );
+            let mut actual = Counts::default();
+            let mut actual_reads = Vec::new();
+            for row in rows.into_values() {
+                if row.input > 0 || row.cache_read > 0 {
+                    actual_reads.push((row.input, row.cache_read));
+                }
+                actual += row;
+            }
+            assert_eq!(actual_reads, reads, "{}", case.name);
+            assert_eq!(actual, case.expected, "{}", case.name);
         }
-        let mut counts = Counts {
-            output: case.output,
-            ..Counts::default()
-        };
-        for (i, &context) in case.calls.iter().enumerate() {
-            let parent = case.parents.as_ref().map_or(i as isize - 1, |p| p[i]);
-            let previous = case.calls.get(parent as usize).copied().unwrap_or(0);
-            counts += call(case.window, context, previous);
-        }
-        assert_eq!(counts, case.expected, "{}", case.name);
     }
 }

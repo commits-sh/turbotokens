@@ -150,7 +150,7 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
     let mut settled = HashMap::new();
     let mut pending = HashMap::new();
     let mut last_day = "";
-    let mut pending_day = None;
+    let mut pending_day = "";
     for event in &events {
         let now = match &event.usage {
             Usage::Other => continue,
@@ -167,7 +167,7 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
                 } else {
                     let (_, old) = pending.entry(key).or_insert((&event.day, *counts));
                     *old = maximum(*old, *counts);
-                    pending_day = Some(event.day.as_str());
+                    pending_day = &event.day;
                 }
                 continue;
             }
@@ -181,11 +181,13 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
         }) {
             completed.extend(settled.keys().copied());
             finish_process(&mut rows, last_day, settled.drain(), previous);
+            last_day = "";
             previous = &empty;
         }
-        if let Some(day) = pending_day.take() {
-            last_day = day;
-        }
+        // A fragment of an already settled message may have arrived later
+        // than every new message since the previous result.
+        last_day = last_day.max(pending_day);
+        pending_day = "";
         settled.extend(pending.drain().map(|(key, (_, counts))| (key, counts)));
         record_increases(&mut rows, &event.day, now, previous);
         previous = now;

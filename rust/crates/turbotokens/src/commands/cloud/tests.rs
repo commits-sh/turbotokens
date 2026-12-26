@@ -373,6 +373,44 @@ fn model_slots_merge_before_reset_and_late_fragments_update_settled_messages() {
 }
 
 #[test]
+fn excess_follows_the_last_fragment_in_each_process() {
+    let message = |day, id, output| {
+        json!({"created_at":format!("2025-06-{day:02}T01:00:00Z"),"payload":{
+            "type":"assistant","message":{"id":id,"model":"main","usage":{"output_tokens":output}}
+        }})
+    };
+    let result = |day, output| {
+        json!({"created_at":format!("2025-06-{day:02}T02:00:00Z"),"payload":{
+            "type":"result","modelUsage":{"main":{"outputTokens":output}}
+        }})
+    };
+    let replay = |final_output| {
+        let events = [
+            message(1, "first", 8),
+            result(1, 8),
+            message(2, "second", 7),
+            message(3, "first", 11),
+            result(4, final_output),
+        ];
+        let rows = claude::replay(
+            events
+                .into_iter()
+                .rev()
+                .map(|e| serde_json::from_value(e).unwrap())
+                .collect(),
+        );
+        rows.into_iter()
+            .map(|((day, _), counts)| (day, counts.output))
+            .collect::<Vec<_>>()
+    };
+    let day = |n, tokens| (format!("2025-06-{n:02}"), tokens);
+    // A continuation puts the entire excess on the late fragment's day.
+    assert_eq!(replay(15), [day(1, 8), day(3, 3), day(4, 7)]);
+    // A reset leaves the second message in a process of its own.
+    assert_eq!(replay(5), [day(1, 8), day(2, 2), day(3, 3), day(4, 5)]);
+}
+
+#[test]
 fn a_truncated_event_list_does_not_replace_a_session() {
     let f = Fixture::new();
     let file = f.path("state/cloud.json");
