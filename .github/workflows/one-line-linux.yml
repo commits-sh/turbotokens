@@ -20,4 +20,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker run --rm -v "$PWD/.github/first-run:/t:ro" ${{ matrix.image }} sh /t/oneline-linux.sh "$SITE"
         env:
-          SITE: https://commit-markets-529m0gv7i-zionbet.vercel.app
+          SITE: https://commits.sh

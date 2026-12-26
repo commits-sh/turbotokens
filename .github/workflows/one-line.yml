@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - env:
-          SITE: https://commit-markets-529m0gv7i-zionbet.vercel.app
+          SITE: https://commits.sh
           OLD: https://commit-markets-ke5ed36di-zionbet.vercel.app
         run: bash .github/first-run/oneline.sh
       - if: always()
