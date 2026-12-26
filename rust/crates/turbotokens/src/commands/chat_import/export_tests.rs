@@ -101,14 +101,14 @@ fn exported_conversations_match_shared_tree_cases() {
 }
 
 #[test]
-fn assistant_attachments_and_images_are_context_only() {
+fn account_estimates_include_visible_assistant_files_and_images() {
     let note = json!({"name":"notes.txt","extracted_content":"abcd".repeat(4)});
     let image =
         json!({"content_type":"image_asset_pointer","asset_pointer":"file-service://file-example"});
     for (parts, attachments, input, output, messages) in [
-        (json!(["abcd"]), json!([note]), 7, 2, 2),
-        (json!([image]), json!([]), 1002, 1, 2),
-        (json!([""]), json!([note]), 6, 1, 1),
+        (json!(["abcd"]), json!([note]), 7, 6, 2),
+        (json!([image]), json!([]), 1002, 1001, 2),
+        (json!([""]), json!([note]), 6, 5, 2),
     ] {
         let export = json!([{"create_time":1700000000,"mapping":{
             "a":{"message":{"author":{"role":"user"},"content":{"content_type":"text","parts":["abcd"]}}},
@@ -127,8 +127,51 @@ fn assistant_attachments_and_images_are_context_only() {
         {"sender":"human","text":"abcd"},
         {"sender":"assistant","text":"abcd"}
     ]}]));
-    assert_eq!(claude[0].messages, 1);
-    check(&claude[0], 6, 0, 1);
+    assert_eq!(claude[0].messages, 2);
+    check(&claude[0], 6, 1, 5);
+}
+
+#[test]
+fn tool_media_adds_context_without_inflating_reply_output() {
+    let image =
+        json!({"type":"image","source":{"type":"url","url":"https://example.invalid/a.png"}});
+    let data = json!([{"created_at":AT,"chat_messages":[
+        {"sender":"human","text":"abcd"},
+        {"sender":"assistant","content":[
+            {"type":"text","text":"abcd"},
+            {"type":"tool_result","content":[image]},
+            {"type":"text","text":"abcd"}
+        ]}
+    ]}]);
+    let rows = current(data);
+    check(&rows[0], 1002, 1, 2);
+    let tool_only = json!([{"created_at":AT,"chat_messages":[
+        {"sender":"human","text":"abcd"},
+        {"sender":"assistant","content":[{"type":"tool_result","content":[image]}]},
+        {"sender":"assistant","text":"abcd"}
+    ]}]);
+    let rows = current(tool_only);
+    check(&rows[0], 1001, 0, 1);
+    assert_eq!(rows[0].messages, 1);
+}
+
+#[test]
+fn file_text_is_part_of_visible_deepseek_and_grok_replies() {
+    let file = json!({"name":"notes.txt","extracted_content":"abcd".repeat(4)});
+    let deepseek = json!([{"inserted_at":AT,"mapping":{
+        "a":{"message":{"role":"user","fragments":[{"type":"REQUEST","content":"abcd"}]}},
+        "b":{"parent":"a","message":{"role":"assistant","files":[file],
+          "fragments":[{"type":"RESPONSE","content":"abcd"}]}}
+    }}]);
+    let grok = json!({"create_time":AT,"responses":[
+        {"response":{"sender":"user","message":"abcd"}},
+        {"response":{"sender":"assistant","message":"abcd","attachments":[file]}}]});
+    for data in [deepseek, grok] {
+        let legacy =
+            parse_export_reader(serde_json::to_vec(&data).unwrap().as_slice(), false).unwrap();
+        assert_eq!(legacy[0].output, 1);
+        check(&current(data)[0], 1, 0, 5);
+    }
 }
 
 #[test]

@@ -199,7 +199,10 @@ fn chatgpt_pieces(
             parent,
             speaker: if node.prompt {
                 Speaker::Prompt
-            } else if matches!(node.kind, Kind::AssistantReply | Kind::AssistantThoughts) {
+            } else if matches!(
+                node.kind,
+                Kind::AssistantReply | Kind::AssistantThoughts | Kind::AssistantAttachment
+            ) {
                 Speaker::Assistant
             } else {
                 Speaker::Context
@@ -207,7 +210,8 @@ fn chatgpt_pieces(
             day: node.day.as_deref().or(fallback),
             model: node.model.as_deref(),
             size,
-            output: node.output_tokens,
+            // Account readers count the full visible reply, including its media.
+            output: size,
             steps: &[],
         });
     }
@@ -273,6 +277,11 @@ pub(super) fn export(
                 .map(|node| Turn {
                     parent: node.parent.as_ref().and_then(|key| ids.get(key).copied()),
                     speaker: match node.kind {
+                        DeepSeekNodeKind::Assistant
+                            if node.output_tokens == 0 && node.attachment_tokens == 0 =>
+                        {
+                            Speaker::Prompt
+                        }
                         DeepSeekNodeKind::Assistant => Speaker::Assistant,
                         DeepSeekNodeKind::Context => Speaker::Prompt,
                         DeepSeekNodeKind::Ignored => Speaker::Context,
@@ -284,7 +293,7 @@ pub(super) fn export(
                     } else {
                         node.ancestor_contribution()
                     },
-                    output: node.output_tokens,
+                    output: node.output_tokens.saturating_add(node.attachment_tokens),
                     steps: &node.steps,
                 })
                 .collect();
@@ -304,9 +313,11 @@ pub(super) fn export(
                     .zip(parents)
                     .map(|(msg, parent)| Turn {
                         parent,
-                        speaker: if msg.is_reply() {
+                        speaker: if msg.is_assistant
+                            && (msg.output_tokens > 0 || msg.attachment_tokens > 0)
+                        {
                             Speaker::Assistant
-                        } else if msg.prompt {
+                        } else if msg.prompt || (msg.is_assistant && !msg.steps.is_empty()) {
                             Speaker::Prompt
                         } else {
                             Speaker::Context
@@ -318,7 +329,7 @@ pub(super) fn export(
                         } else {
                             msg.context_tokens
                         },
-                        output: msg.output_tokens,
+                        output: msg.output_tokens.saturating_add(msg.attachment_tokens),
                         steps: &msg.steps,
                     })
                     .collect();
@@ -371,9 +382,11 @@ pub(super) fn grok(
             } else {
                 i.checked_sub(1)
             },
-            speaker: if node.kind == GrokNodeKind::Assistant {
+            speaker: if node.kind == GrokNodeKind::Assistant
+                && (node.output_tokens > 0 || node.attachment_tokens > 0)
+            {
                 Speaker::Assistant
-            } else if node.prompt {
+            } else if node.prompt || node.kind == GrokNodeKind::Assistant {
                 Speaker::Prompt
             } else {
                 Speaker::Context
@@ -386,7 +399,7 @@ pub(super) fn grok(
                 node.ancestor_contribution()
             }
             .saturating_add(node.extra_result_tokens),
-            output: node.output_tokens,
+            output: node.output_tokens.saturating_add(node.attachment_tokens),
             steps: &node.steps,
         })
         .collect();

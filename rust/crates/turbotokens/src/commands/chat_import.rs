@@ -980,6 +980,10 @@ fn hash_image_bytes(data: &str) -> String {
     format!("inline:{}:{h1:016x}{h2:016x}", bytes.len())
 }
 
+fn attachment_tokens(text: u64, images: u64) -> u64 {
+    text.saturating_add(images.saturating_mul(IMAGE_INPUT_TOKENS))
+}
+
 /// Count images within one message per CHAT-USAGE.md:
 /// - Collect every image's normalised identity from every source; count distinct identities.
 /// - Images with no identity count individually from ONE source only
@@ -2284,6 +2288,7 @@ fn classify_chatgpt_content_type(content_type: Option<&str>) -> ChatGptContentKi
 enum ChatGptNodeKind {
     AssistantReply,
     AssistantThoughts,
+    AssistantAttachment,
     Context,
     Ignored,
 }
@@ -2402,6 +2407,7 @@ enum DeepSeekNodeKind {
 struct DeepSeekNode {
     parent: Option<String>,
     kind: DeepSeekNodeKind,
+    attachment_tokens: u64,
     /// Tokens written by the model (`THINK` + `RESPONSE` fragments).
     output_tokens: u64,
     /// Text tokens contributed as context for subsequent turns on this branch.
@@ -2480,6 +2486,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
                             model: None,
                         },
                         deepseek: DeepSeekNode {
+                            attachment_tokens: 0,
                             parent,
                             kind: DeepSeekNodeKind::Ignored,
                             output_tokens: 0,
@@ -2606,14 +2613,14 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         } else {
             let images = count_message_images(&[&content.part_images, &meta.att_images]);
             if matches!(role, Some("assistant")) {
-                // Attachment text on assistant nodes is ancestor context only,
-                // never model output.
+                // The legacy export report counts only written text as output.
+                // Preserve the sender so the account estimator can include files.
                 let output_tokens = content.text_tokens;
                 let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
                 let kind = if output_tokens > 0 || images > 0 {
                     ChatGptNodeKind::AssistantReply
                 } else if context_tokens > 0 {
-                    ChatGptNodeKind::Context
+                    ChatGptNodeKind::AssistantAttachment
                 } else {
                     ChatGptNodeKind::Ignored
                 };
@@ -2669,6 +2676,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
         .or_else(|| msg.chatgpt.update_time.clone());
     if is_system {
         return DeepSeekNode {
+            attachment_tokens: 0,
             parent,
             kind: DeepSeekNodeKind::Ignored,
             output_tokens: 0,
@@ -2683,6 +2691,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
         DeepSeekNode {
             parent,
             kind: DeepSeekNodeKind::Assistant,
+            attachment_tokens: attachment_tokens(msg.files_text_tokens, image_count),
             output_tokens: frag.think_tokens.saturating_add(frag.response_tokens),
             context_tokens,
             steps: frag.steps.clone(),
@@ -2699,6 +2708,7 @@ fn build_deepseek_node(parent: Option<String>, msg: &UnifiedMessage) -> DeepSeek
         DeepSeekNode {
             parent,
             kind,
+            attachment_tokens: 0,
             output_tokens: 0,
             context_tokens,
             steps: Vec::new(),
@@ -4044,7 +4054,9 @@ fn process_chatgpt_conversation(
                             turn_visited.insert(pid);
                             cursor = pnode.parent.as_deref();
                         }
-                        ChatGptNodeKind::Context | ChatGptNodeKind::AssistantReply => {
+                        ChatGptNodeKind::Context
+                        | ChatGptNodeKind::AssistantReply
+                        | ChatGptNodeKind::AssistantAttachment => {
                             break Some(pid);
                         }
                     }
@@ -4065,7 +4077,9 @@ fn process_chatgpt_conversation(
                     .or_default()
                     .record(input, turn_output, conv_idx);
             }
-            ChatGptNodeKind::Context | ChatGptNodeKind::Ignored => continue,
+            ChatGptNodeKind::Context
+            | ChatGptNodeKind::Ignored
+            | ChatGptNodeKind::AssistantAttachment => continue,
         }
     }
 }
@@ -4220,6 +4234,7 @@ fn deepseek_chain_total<'a>(
 // ---------------------------------------------------------------------------
 
 struct ClaudeMessageSummary {
+    attachment_tokens: u64,
     uuid: Option<String>,
     parent_uuid: Option<String>,
     is_assistant: bool,
@@ -4434,7 +4449,12 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
                     )
                 };
 
+                let reply_images = image_count.saturating_sub(content_blocks.tool_images);
                 Ok(LossyClaudeMessage(Some(ClaudeMessageSummary {
+                    attachment_tokens: attachment_tokens(
+                        attachments.text_tokens.saturating_add(files.text_tokens),
+                        reply_images,
+                    ),
                     uuid,
                     parent_uuid,
                     is_assistant,
@@ -4483,6 +4503,7 @@ impl<'de> Deserialize<'de> for LossyClaudeMessage {
 
 #[derive(Default)]
 struct LossyClaudeContentBlocks {
+    tool_images: u64,
     output_tokens: u64,
     context_tokens: u64,
     steps: Vec<u64>,
@@ -4492,6 +4513,7 @@ struct LossyClaudeContentBlocks {
 
 impl LossyClaudeContentBlocks {
     fn extend_from(&mut self, other: Self) {
+        self.tool_images += other.tool_images;
         let prev_running = self.running_step_context;
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.context_tokens = self.context_tokens.saturating_add(other.context_tokens);
@@ -4537,6 +4559,9 @@ impl<'de> Deserialize<'de> for LossyClaudeContentBlocks {
                             None => true,
                         };
                         if is_new_image {
+                            if block.is_tool_result {
+                                out.tool_images += 1;
+                            }
                             out.running_step_context =
                                 out.running_step_context.saturating_add(IMAGE_INPUT_TOKENS);
                         }
@@ -5314,6 +5339,7 @@ enum GrokNodeKind {
 }
 
 struct GrokNode {
+    attachment_tokens: u64,
     prompt: bool,
     steps: Vec<u64>,
     // Only the current estimator recognizes camelCase tool results.
@@ -5409,6 +5435,7 @@ impl GrokResponseBuilder {
             && (is_assistant_sender || (!is_user_sender && self.thinking_tokens > 0));
         if is_system {
             return GrokNode {
+                attachment_tokens: 0,
                 id,
                 parent: self.parent,
                 kind: GrokNodeKind::Ignored,
@@ -5443,6 +5470,7 @@ impl GrokResponseBuilder {
                 id,
                 parent: self.parent,
                 kind: GrokNodeKind::Assistant,
+                attachment_tokens: attachment_tokens(self.files_text_tokens, image_count),
                 prompt: false,
                 steps: estimator::grok_steps(&self.calls, &results),
                 extra_result_tokens,
@@ -5468,6 +5496,7 @@ impl GrokResponseBuilder {
                 id,
                 parent: self.parent,
                 kind,
+                attachment_tokens: 0,
                 prompt: is_tool_sender || is_user_sender,
                 steps: Vec::new(),
                 extra_result_tokens,

@@ -170,6 +170,8 @@ The summary estimates usage for the entire export. Consecutive pieces of one ans
 
 Use `--v2 --json` to preview the same rows that `--push` sends. The upload window runs from 400 days before today through tomorrow, inclusive, in UTC. Each version 2 row includes `rule` and `cache_read`. Add `input`, `cache_read` and `output` to get the total tokens. Warnings about skipped or capped rows go to stderr.
 
+Version 2 includes visible reply images and extracted attachment text in the assistant's output. Tool results contribute context for later calls.
+
 For compatibility, bare `--json` still produces the original estimates and version 1 format with a 799-day lookback. With `--push --json`, stdout contains the version 2 payload after a successful upload.
 
 To upload, set `COMMITS_SH_DEVICE_TOKEN` in your environment and add `--push`. Turbo Tokens sends aggregates to commits.sh in batches of up to 2,000 rows, waiting 61 seconds between batches. The payload omits messages, titles and conversation IDs. Only use `--endpoint` with a service you trust to receive your device token.
