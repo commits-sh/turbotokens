@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
 
 use super::{
-    ChatGptNode, ChatGptNodeKind as Kind, DeepSeekNodeKind, GrokNode, GrokNodeKind,
-    RawConversation, RawMapping, RowAcc, Value, claude_parents, estimate_nested_text_tokens,
-    normalize_model,
+    ChatGptNode, DeepSeekNodeKind, GrokNode, GrokNodeKind, RawConversation, RawMapping, RowAcc,
+    Value, claude_parents, estimate_nested_text_tokens, normalize_model,
 };
 
 fn window(app: &str, model: &str) -> u64 {
@@ -67,7 +66,7 @@ fn call(window: u64, context: u64, previous: u64) -> Counts {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Speaker {
+pub(super) enum Speaker {
     #[default]
     Context,
     Prompt,
@@ -183,30 +182,14 @@ fn chatgpt_pieces(
         .collect();
     let mut turns = Vec::with_capacity(nodes.len());
     for node in nodes.values() {
-        if node.incomplete_reply {
-            return None;
-        }
+        let (speaker, size) = node.account?;
         let parent = match node.parent.as_deref() {
             Some(key) => Some(*indices.get(key)?),
             None => None,
         };
-        let size = if node.kind == Kind::Ignored {
-            node.context_tokens
-        } else {
-            node.ancestor_contribution()
-        };
         turns.push(Turn {
             parent,
-            speaker: if node.prompt {
-                Speaker::Prompt
-            } else if matches!(
-                node.kind,
-                Kind::AssistantReply | Kind::AssistantThoughts | Kind::AssistantAttachment
-            ) {
-                Speaker::Assistant
-            } else {
-                Speaker::Context
-            },
+            speaker,
             day: node.day.as_deref().or(fallback),
             model: node.model.as_deref(),
             size,

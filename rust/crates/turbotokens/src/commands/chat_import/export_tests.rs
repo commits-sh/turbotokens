@@ -101,6 +101,91 @@ fn exported_conversations_match_shared_tree_cases() {
 }
 
 #[test]
+fn chatgpt_account_counts_use_the_same_message_boundaries_as_the_mac_and_browser() {
+    let prompt =
+        json!({"author":{"role":"user"},"content":{"content_type":"text","parts":["abcd"]}});
+    let reply =
+        json!({"author":{"role":"assistant"},"content":{"content_type":"text","parts":["abcd"]}});
+    let mut memory = reply.clone();
+    memory["recipient"] = json!("bio");
+    let mut named = reply.clone();
+    named["author"]["name"] = json!("bio");
+    let mut hidden = memory.clone();
+    hidden["metadata"] = json!({"is_hidden":true,"attachments":[{"extracted_content":"abcd"}]});
+    let mut system = hidden.clone();
+    system["author"]["role"] = json!("system");
+    system["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("is_hidden");
+
+    let tool = |content: Value| json!({"author":{"role":"tool"},"content":content});
+    let ui = tool(json!({"content_type":"sonic_webpage","text":"abcd"}));
+    let quote =
+        tool(json!({"content_type":"tether_quote","text":"abcd","result":"abcd","summary":"abcd"}));
+    let execution = tool(json!({"content_type":"execution_output","text":"abcd","result":"abcd"}));
+    let mut mirror = reply.clone();
+    mirror["content"]["text"] = json!("abcd");
+    mirror["content"]["result"] = json!("abcd");
+    let mut stopped = reply.clone();
+    stopped["content"] = json!({"content_type":"thoughts","thoughts":[],"text":"abcd"});
+
+    // Matching the total alone is insufficient. Each column is merged by maximum.
+    for (middle, input, cache, output, calls) in [
+        (vec![memory], 1, 0, 2, 1),
+        (vec![named], 1, 0, 2, 1),
+        (vec![hidden], 2, 0, 1, 1),
+        (vec![system], 2, 0, 1, 1),
+        (vec![reply.clone(), ui], 1, 0, 2, 1),
+        (vec![reply.clone(), quote], 5, 1, 2, 2),
+        (vec![reply.clone(), execution], 3, 1, 2, 2),
+        (vec![mirror], 1, 0, 2, 1),
+        (vec![stopped], 1, 0, 1, 1),
+    ] {
+        let mut mapping = serde_json::Map::new();
+        let mut parent = None;
+        for (i, message) in std::iter::once(&prompt)
+            .chain(&middle)
+            .chain([&reply])
+            .enumerate()
+        {
+            mapping.insert(i.to_string(), json!({"parent":parent,"message":message}));
+            parent = Some(i.to_string());
+        }
+        let detail =
+            json!({"mapping":mapping,"create_time":1700000000,"default_model_slug":"gpt-5"});
+        let provider = estimator::chatgpt(detail.to_string().as_bytes()).unwrap();
+        assert_eq!(provider.len(), 1);
+        let counts = provider.values().next().unwrap().counts;
+        assert_eq!(
+            (counts.input, counts.cache_read, counts.output),
+            (input, cache, output)
+        );
+        let rows = current(json!([detail]));
+        assert_eq!(rows.len(), 1);
+        check(&rows[0], input, cache, output);
+        assert_eq!(rows[0].messages, calls);
+    }
+}
+
+#[test]
+fn unreadable_chatgpt_parts_cannot_be_masked_by_an_older_reply_or_text_mirror() {
+    for parts in [json!([null]), json!([{}]), json!([{"content":"abcd"}])] {
+        let detail = json!({"create_time":1700000000,"mapping":{
+          "a":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
+          "b":{"parent":"a","message":{"author":{"role":"assistant"},
+            "content":{"content_type":"text","parts":["abcd"]}}},
+          "c":{"parent":"b","message":{"author":{"role":"assistant"},
+            "content":{"content_type":"text","parts":parts,"text":"abcd"}}}
+        }});
+        assert!(estimator::chatgpt(detail.to_string().as_bytes()).is_none());
+        let bytes = serde_json::to_vec(&json!([detail])).unwrap();
+        assert!(parse_export_reader(bytes.as_slice(), true).is_err());
+        assert!(parse_export_reader(bytes.as_slice(), false).is_ok());
+    }
+}
+
+#[test]
 fn account_estimates_include_visible_assistant_files_and_images() {
     let note = json!({"name":"notes.txt","extracted_content":"abcd".repeat(4)});
     let image =

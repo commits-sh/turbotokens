@@ -2304,9 +2304,8 @@ enum ChatGptNodeKind {
 }
 
 struct ChatGptNode {
-    /// Only visible user and tool content opens a new model call.
-    prompt: bool,
-    incomplete_reply: bool,
+    /// Project once for both account readers. None marks an unreadable reply.
+    account: Option<(estimator::Speaker, u64)>,
     parent: Option<String>,
     kind: ChatGptNodeKind,
     /// Tokens written by the model (text/thoughts; never attachment text or tool content).
@@ -2485,8 +2484,7 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
                 let Some(msg) = message else {
                     return Ok(LossyUnifiedNode(Some(UnifiedMappingNode {
                         chatgpt: ChatGptNode {
-                            prompt: false,
-                            incomplete_reply: false,
+                            account: Some((estimator::Speaker::Context, 0)),
                             parent: parent.clone(),
                             kind: ChatGptNodeKind::Ignored,
                             output_tokens: 0,
@@ -2553,6 +2551,8 @@ impl<'de> Deserialize<'de> for LossyUnifiedNode {
 }
 
 fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGptNode {
+    use estimator::Speaker;
+
     let role = msg.author_role.as_deref();
     let author_name = msg.author_name.as_deref();
     let recipient = msg.recipient.as_deref();
@@ -2563,20 +2563,47 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
         || meta.is_visually_hidden_from_conversation
         || meta.is_user_system_message
         || meta.is_hidden
-        || matches!(role, Some("system" | "developer" | "hidden"))
+        || matches!(role, Some("system" | "developer" | "hidden"));
+    let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
+    let images = if hidden || role.is_none() {
+        0
+    } else {
+        count_message_images(&[&content.part_images, &meta.att_images])
+    };
+
+    // Match the extension and Mac before applying the legacy report's filters.
+    // Hidden context excludes files. UI-only tool events cannot split a reply.
+    let account = match role {
+        None => Some((Speaker::Context, 0)),
+        _ if hidden => Some((Speaker::Context, content.account_text_tokens)),
+        _ if content_kind == ChatGptContentKind::Ignored => Some((Speaker::Context, 0)),
+        Some("assistant")
+            if content_kind == ChatGptContentKind::Unsupported
+                || (content_kind == ChatGptContentKind::Message && !content.has_message_body) =>
+        {
+            None
+        }
+        _ => {
+            let speaker = match role {
+                Some("user" | "tool") => Speaker::Prompt,
+                Some("assistant") => Speaker::Assistant,
+                _ => Speaker::Context,
+            };
+            let text = content
+                .account_text_tokens
+                .saturating_add(meta.att_text_tokens);
+            let size = attachment_tokens(text, images);
+            Some((speaker, size))
+        }
+    };
+
+    // The original export skips internal memory messages by name as well.
+    let legacy_hidden = hidden
         || author_name.is_some_and(|n| n.eq_ignore_ascii_case("bio"))
         || recipient.is_some_and(|r| r.eq_ignore_ascii_case("bio"));
 
-    let mut incomplete_reply = false;
-    let (kind, output_tokens, context_tokens, image_count) = if hidden || role.is_none() {
-        // The export reader ignores these nodes entirely. Provider estimates
-        // include their text only as context, never as a call or an image.
-        let text = if hidden {
-            content.text_tokens + content.thoughts_tokens + meta.att_text_tokens
-        } else {
-            0
-        };
-        (ChatGptNodeKind::Ignored, 0, text, 0)
+    let (kind, output_tokens, context_tokens, image_count) = if legacy_hidden || role.is_none() {
+        (ChatGptNodeKind::Ignored, 0, 0, 0)
     } else if matches!(role, Some("tool")) {
         // Non-hidden `role: "tool"` nodes (browsing/search/`tether_quote`/
         // `tether_browsing_display`/`sonic_webpage`/code execution results and any
@@ -2590,18 +2617,9 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
             content.raw_content_tokens
         };
         let context_tokens = content_tokens.saturating_add(meta.att_text_tokens);
-        let images = count_message_images(&[&content.part_images, &meta.att_images]);
         (ChatGptNodeKind::Context, 0, context_tokens, images)
     } else {
-        let content_kind = classify_chatgpt_content_type(content.content_type.as_deref());
-        // Keep local exports tolerant. A provider scan must not replace a
-        // complete tree after interpreting only some of its replies.
-        incomplete_reply = role == Some("assistant")
-            && match content_kind {
-                ChatGptContentKind::Unsupported => true,
-                ChatGptContentKind::Message => !content.has_message_body,
-                ChatGptContentKind::Thoughts | ChatGptContentKind::Ignored => false,
-            };
+        let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
         if matches!(
             content_kind,
             ChatGptContentKind::Ignored | ChatGptContentKind::Unsupported
@@ -2620,31 +2638,23 @@ fn build_chatgpt_node(parent: Option<String>, msg: RawChatGptMessage) -> ChatGpt
             } else {
                 (ChatGptNodeKind::Ignored, 0, 0, 0)
             }
-        } else {
-            let images = count_message_images(&[&content.part_images, &meta.att_images]);
-            if matches!(role, Some("assistant")) {
-                // The legacy export report counts only written text as output.
-                // Preserve the sender so the account estimator can include files.
-                let output_tokens = content.text_tokens;
-                let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
-                let kind = if output_tokens > 0 || images > 0 {
-                    ChatGptNodeKind::AssistantReply
-                } else if context_tokens > 0 {
-                    ChatGptNodeKind::AssistantAttachment
-                } else {
-                    ChatGptNodeKind::Ignored
-                };
-                (kind, output_tokens, context_tokens, images)
+        } else if role == Some("assistant") {
+            // The legacy export counts only written text as output.
+            let kind = if content.text_tokens > 0 || images > 0 {
+                ChatGptNodeKind::AssistantReply
+            } else if context_tokens > 0 {
+                ChatGptNodeKind::AssistantAttachment
             } else {
-                let context_tokens = content.text_tokens.saturating_add(meta.att_text_tokens);
-                (ChatGptNodeKind::Context, 0, context_tokens, images)
-            }
+                ChatGptNodeKind::Ignored
+            };
+            (kind, content.text_tokens, context_tokens, images)
+        } else {
+            (ChatGptNodeKind::Context, 0, context_tokens, images)
         }
     };
 
     ChatGptNode {
-        prompt: !hidden && matches!(role, Some("user" | "tool")),
-        incomplete_reply,
+        account,
         parent,
         kind,
         output_tokens,
@@ -3520,6 +3530,8 @@ impl<'de> Deserialize<'de> for LossyChatGptAttachmentItem {
 struct RawChatGptContent {
     content_type: Option<String>,
     has_message_body: bool,
+    /// Account readers prefer one representation when the same text is mirrored.
+    account_text_tokens: u64,
     text_tokens: u64,
     snippet_tokens: u64,
     raw_content_tokens: u64,
@@ -3545,7 +3557,11 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut content = RawChatGptContent::default();
-                let mut thought_parts = None;
+                let mut parts = None;
+                let mut text = None;
+                let mut result = None;
+                let mut summary = 0;
+                let mut thoughts = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "content_type" => {
@@ -3554,8 +3570,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         "parts" => {
                             let parsed = map.next_value::<LossyChatGptParts>()?;
                             if parsed.has_parts {
-                                content.has_message_body = true;
-                                thought_parts = Some(parsed.text_tokens);
+                                parts = Some((parsed.text_tokens, parsed.account_text_tokens));
                             }
                             content.text_tokens =
                                 content.text_tokens.saturating_add(parsed.text_tokens);
@@ -3563,8 +3578,16 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         }
                         "text" | "result" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
-                            content.has_message_body |= tok.present;
                             content.text_tokens = content.text_tokens.saturating_add(tok.tokens);
+                            let field = if key == "text" {
+                                &mut text
+                            } else {
+                                &mut result
+                            };
+                            *field = tok.present.then_some(tok.tokens);
+                        }
+                        "summary" => {
+                            summary = map.next_value::<TokenizedOptStr>()?.tokens;
                         }
                         "snippet" => {
                             let tok = map.next_value::<TokenizedOptStr>()?;
@@ -3580,18 +3603,37 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
                         }
                         "thoughts" => {
                             let parsed = map.next_value::<LossyChatGptThoughts>()?;
-                            content.thoughts_tokens =
-                                content.thoughts_tokens.saturating_add(parsed.0);
+                            thoughts = parsed.0;
+                            content.thoughts_tokens = content
+                                .thoughts_tokens
+                                .saturating_add(parsed.0.unwrap_or(0));
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
+                // If a nonempty parts list is unreadable, retry the conversation
+                // instead of accepting an empty reply or a stale text mirror.
+                if let Some((_, tokens)) = parts {
+                    content.has_message_body = tokens.is_some();
+                    content.account_text_tokens = tokens.unwrap_or(0);
+                } else {
+                    content.has_message_body = text.is_some() || result.is_some();
+                    content.account_text_tokens = match content.content_type.as_deref() {
+                        Some("thoughts") => thoughts.or(text).or(result).unwrap_or(0),
+                        Some("code" | "execution_output") => text.unwrap_or(0),
+                        Some("tether_quote" | "tether_browsing_display") => text
+                            .unwrap_or(0)
+                            .saturating_add(result.unwrap_or(0))
+                            .saturating_add(summary),
+                        _ => text.or(result).unwrap_or(0),
+                    };
+                }
                 // Parts, structured thoughts and plain text can be three
                 // representations of the same stopped reply.
                 if content.content_type.as_deref() == Some("thoughts") {
-                    if let Some(parts) = thought_parts {
+                    if let Some((parts, _)) = parts {
                         content.text_tokens = parts;
                         content.thoughts_tokens = 0;
                     } else if content.thoughts_tokens > 0 {
@@ -3637,6 +3679,7 @@ impl<'de> Deserialize<'de> for LossyChatGptContent {
 struct LossyChatGptParts {
     has_parts: bool,
     text_tokens: u64,
+    account_text_tokens: Option<u64>,
     images: Vec<ImageRef>,
 }
 
@@ -3659,6 +3702,10 @@ impl<'de> Deserialize<'de> for LossyChatGptParts {
                 while let Some(part) = seq.next_element::<LossyChatGptPart>()? {
                     out.has_parts = true;
                     out.text_tokens = out.text_tokens.saturating_add(part.text_tokens);
+                    if let Some(tokens) = part.account_text_tokens {
+                        let sum = out.account_text_tokens.get_or_insert(0);
+                        *sum = sum.saturating_add(tokens);
+                    }
                     if let Some(img) = part.image {
                         out.images.push(img);
                     }
@@ -3701,6 +3748,7 @@ impl<'de> Deserialize<'de> for LossyChatGptParts {
 #[derive(Default)]
 struct LossyChatGptPart {
     text_tokens: u64,
+    account_text_tokens: Option<u64>,
     image: Option<ImageRef>,
 }
 
@@ -3716,8 +3764,10 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                 f.write_str("ChatGPT part string or object")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                let tokens = estimate_tokens(v);
                 Ok(LossyChatGptPart {
-                    text_tokens: estimate_tokens(v),
+                    text_tokens: tokens,
+                    account_text_tokens: Some(tokens),
                     image: None,
                 })
             }
@@ -3814,11 +3864,13 @@ impl<'de> Deserialize<'de> for LossyChatGptPart {
                 if is_chatgpt_image_part_fields(content_type.as_deref(), part_type.as_deref()) {
                     Ok(LossyChatGptPart {
                         text_tokens: 0,
+                        account_text_tokens: Some(0),
                         image: Some(img),
                     })
                 } else {
                     Ok(LossyChatGptPart {
                         text_tokens: text_tok.or(inner_content_tok).unwrap_or(0),
+                        account_text_tokens: text_tok,
                         image: None,
                     })
                 }
@@ -3870,7 +3922,8 @@ fn is_chatgpt_image_part_fields(content_type: Option<&str>, part_type: Option<&s
     false
 }
 
-struct LossyChatGptThoughts<const STRINGS_ONLY: bool = false>(u64);
+// An empty array still takes precedence over a text fallback.
+struct LossyChatGptThoughts<const STRINGS_ONLY: bool = false>(Option<u64>);
 
 impl<'de, const STRINGS_ONLY: bool> Deserialize<'de> for LossyChatGptThoughts<STRINGS_ONLY> {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -3897,35 +3950,35 @@ impl<'de, const STRINGS_ONLY: bool> Deserialize<'de> for LossyChatGptThoughts<ST
                         tokens = tokens.saturating_add(item.0);
                     }
                 }
-                Ok(LossyChatGptThoughts(tokens))
+                Ok(LossyChatGptThoughts(Some(tokens)))
             }
             fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(LossyChatGptThoughts(0))
+                Ok(LossyChatGptThoughts(None))
             }
         }
         deserializer.deserialize_any(V::<STRINGS_ONLY>)
@@ -3961,7 +4014,7 @@ impl<'de> Deserialize<'de> for LossyChatGptThoughtItem {
                         }
                         "chunks" => {
                             let chunks = map.next_value::<LossyChatGptThoughts<true>>()?;
-                            tokens = tokens.saturating_add(chunks.0);
+                            tokens = tokens.saturating_add(chunks.0.unwrap_or(0));
                         }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
