@@ -22,7 +22,7 @@ jobs:
         env:
           LOGS: ${{ matrix.logs }}
           FROM: ${{ matrix.from }}
-          DMG: https://commits.sh/downloads/commits-sh-mac.dmg
+          DMG: https://commit-markets-hjpatbo5o-zionbet.vercel.app/downloads/commits-sh-mac.dmg
           PAGES: Get_Started Continue Continue Connect… Cancel Continue Start_Using
         run: bash .github/first-run/run.sh
       - if: always()
