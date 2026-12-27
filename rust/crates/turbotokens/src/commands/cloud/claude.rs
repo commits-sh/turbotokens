@@ -26,20 +26,51 @@ pub(super) fn sequence(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
+// An idle turn can finish while the list still shows the previous
+// sequence and timestamp. On a tie prefer a session that can resume.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Phase {
+    Finished,
+    Resumable,
+    Running,
+}
+
+impl Phase {
+    fn from_status(status: &Value) -> Self {
+        match status
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "running" | "active" | "starting" | "in_progress" => Self::Running,
+            "completed" | "terminated" | "ended" | "failed" | "canceled" | "cancelled"
+            | "archived" => Self::Finished,
+            _ => Self::Resumable,
+        }
+    }
+
+    // Keep the stamps for known running and completed sessions compatible.
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Finished => "false",
+            Self::Resumable => "resumable",
+            Self::Running => "true",
+        }
+    }
+}
+
 // A newer edit can appear without a sequence while the previous numbered
 // copy is still listed. Keep one marker of each kind across all pages.
 #[derive(Default)]
 pub(super) struct Listing {
-    numbered: Option<(u64, Option<TimestampMs>, bool)>,
+    numbered: Option<(u64, Option<TimestampMs>, Phase)>,
     unnumbered: Option<(Option<TimestampMs>, Option<String>)>,
 }
 
 impl Listing {
     pub fn record(&mut self, item: &Value) {
-        let running = matches!(
-            item["session_status"].as_str(),
-            Some("running" | "active" | "starting" | "in_progress")
-        );
+        let phase = Phase::from_status(&item["session_status"]);
         let expected = ["last_event_sequence_num", "last_event_sequence"]
             .iter()
             .filter_map(|k| sequence(&item[k]))
@@ -47,7 +78,7 @@ impl Listing {
         let event = timestamp(&item["last_event_at"]);
         let status = timestamp(&item["updated_at"]);
         if let Some(n) = expected {
-            self.numbered = self.numbered.max(Some((n, status.or(event), running)));
+            self.numbered = self.numbered.max(Some((n, status.or(event), phase)));
             return;
         }
         let updated = event.or(status);
@@ -55,7 +86,7 @@ impl Listing {
             .iter()
             .map(|k| &item[k])
             .find(|v| (v.is_number() && **v != 0) || v.as_str().is_some_and(|s| !s.is_empty()))
-            .map(|v| format!("{running}:{v}"));
+            .map(|v| format!("{}:{v}", phase.tag()));
         match &mut self.unnumbered {
             Some((time, old)) if updated == *time => {
                 // At millisecond precision different revisions can tie.
@@ -75,7 +106,7 @@ impl Listing {
     pub fn stamp(&self) -> Option<String> {
         let numbered = self
             .numbered
-            .map(|(n, _, running)| format!("{running}:{n}"));
+            .map(|(n, _, phase)| format!("{}:{n}", phase.tag()));
         let Some((_, other)) = &self.unnumbered else {
             return numbered;
         };

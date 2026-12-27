@@ -1780,3 +1780,38 @@ fn claude_retries_when_an_earlier_message_disappears_before_completion() {
     .unwrap();
     assert_eq!(total(&complete), 35);
 }
+
+#[test]
+fn claude_rechecks_idle_sessions_that_finish_before_the_list_marker_advances() {
+    let history = |sequence, input| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":[{"sequence_num":sequence,"created_at":1700000000,
+            "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}]})
+            .to_string(),
+        )
+    };
+    for numbered in [false, true] {
+        for state in ["idle", "paused", "ACTIVE"] {
+            let fixture = Fixture::new();
+            let file = fixture.path("state/cloud.json");
+            let list = |status| {
+                let mut row = json!({"id":"work","session_status":status,"updated_at":1700000000});
+                if numbered {
+                    row["last_event_sequence_num"] = json!(5);
+                }
+                (LIST, 200, json!({"data":[row]}).to_string())
+            };
+            let run = |script| scan(&file, Source::Claude, script);
+            let first = run(vec![profile(), list(state), history(5, 17)]).unwrap();
+            assert_eq!(total(&first), 17);
+            assert_eq!(total(&run(vec![profile(), list(state)]).unwrap()), 17);
+            // The failed fetch must leave this terminal transition pending.
+            assert!(run(vec![profile(), list("completed")]).is_err());
+            let complete = run(vec![profile(), list("completed"), history(6, 31)]).unwrap();
+            assert_eq!(total(&complete), 31);
+            assert_eq!(total(&run(vec![profile(), list("completed")]).unwrap()), 31);
+        }
+    }
+}
