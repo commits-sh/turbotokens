@@ -150,13 +150,6 @@ struct Page<T> {
     has_more: Option<bool>,
 }
 
-#[derive(Deserialize)]
-struct ConversationPage {
-    items: Vec<Value>,
-    total: Option<u64>,
-    has_more: Option<bool>,
-}
-
 // A missing or malformed page invalidates this history only. Propagate
 // service, authentication and transport failures to stop the whole scan.
 enum PageEnd {
@@ -392,10 +385,20 @@ impl<'a> Client<'a> {
                     Err(400 | 404 | 422) if archived && offset == 0 => break,
                     Err(status) => return Err(self.error(status)),
                 };
-                let page: ConversationPage = serde_json::from_slice(&data)
-                    .map_err(|_| self.invalid("conversation metadata"))?;
+                let page: Value =
+                    serde_json::from_slice(&data).map_err(|_| self.invalid("JSON"))?;
+                let items = page["items"]
+                    .as_array()
+                    .ok_or_else(|| self.invalid("conversation metadata"))?;
+                let has_more = page["has_more"].as_bool();
+                let total = page["total"].as_u64();
+                if (has_more.is_none() && !page["has_more"].is_null())
+                    || (total.is_none() && !page["total"].is_null())
+                {
+                    return Err(self.invalid("pagination data"));
+                }
                 let before = listed.len();
-                for item in &page.items {
+                for item in items {
                     let id =
                         identifier(item).ok_or_else(|| self.invalid("conversation identifier"))?;
                     // Moving a chat to the archive advances that list, but
@@ -432,16 +435,15 @@ impl<'a> Client<'a> {
                     }
                     state.commit(self.source, key, revision, rows)?;
                 }
-                offset += page.items.len() as u64;
+                offset += items.len() as u64;
                 // A short page can explicitly promise another page. Keep
                 // the last reported total if a later page omits it.
-                expected = page.total.or(expected);
-                let more = page.has_more == Some(true) || expected.is_some_and(|n| offset < n);
+                expected = total.or(expected);
+                let more = has_more == Some(true) || expected.is_some_and(|n| offset < n);
                 // Without either marker a full page warrants a probe. Only
                 // that probe can legitimately return an empty next page.
-                let probe =
-                    page.has_more.is_none() && expected.is_none() && page.items.len() >= LIMIT;
-                if before == listed.len() && (promised || more || probe) {
+                let probe = has_more.is_none() && expected.is_none() && items.len() >= LIMIT;
+                if before == listed.len() && (promised || more || !items.is_empty()) {
                     incomplete = true;
                     break;
                 }

@@ -535,6 +535,16 @@ fn chat_lists_distinguish_an_empty_probe_from_a_missing_page() {
     )
     .unwrap();
     assert_eq!(total(&ledger), 2);
+    let replay = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            chat_page(CHATS, full.clone()),
+            chat_page(after_full, json!({"items":[{"id":"a"}],"has_more":false})),
+            archive.clone(),
+        ],
+    );
+    assert!(replay.err().unwrap().to_string().contains("invalid"));
     let mut terminal = full;
     terminal["has_more"] = json!(false);
     scan(
@@ -564,6 +574,7 @@ fn chat_lists_distinguish_an_empty_probe_from_a_missing_page() {
 fn chat_lists_reject_malformed_continuation_signals() {
     let f = Fixture::new();
     for page in [
+        json!([[], null, false]),
         json!({"items":[],"has_more":"true"}),
         json!({"items":[],"total":-1}),
     ] {
