@@ -101,6 +101,7 @@ pub(super) struct History {
     pub events: Vec<Event>,
     seen: HashSet<EventKey>,
     pub latest: Option<u64>,
+    pub latest_usage: Option<u64>,
 }
 
 impl History {
@@ -116,6 +117,9 @@ impl History {
         for event in &page {
             let key = if let Some(number) = event.sequence {
                 self.latest = self.latest.max(Some(number));
+                if !matches!(event.usage, Usage::Other) {
+                    self.latest_usage = self.latest_usage.max(Some(number));
+                }
                 EventKey::Sequence(number)
             } else if let Some(id) = &event.event_id {
                 EventKey::Id(id.clone())

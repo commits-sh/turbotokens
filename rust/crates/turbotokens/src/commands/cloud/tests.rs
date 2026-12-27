@@ -918,7 +918,7 @@ fn report_groups_days_and_marks_only_chat_estimates() {
             })
             .collect();
         state
-            .commit(source, key, revision, None, None, rows)
+            .commit(source, key, revision, state::Progress::default(), rows)
             .unwrap();
     }
     let ledger = &state.ledger;
@@ -946,7 +946,13 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
         .pending(source, "test", "chat", Some("unchanged"))
         .unwrap();
     state
-        .commit(source, key.clone(), revision, None, None, Rows::new())
+        .commit(
+            source,
+            key.clone(),
+            revision,
+            state::Progress::default(),
+            Rows::new(),
+        )
         .unwrap();
     let original = fs::read(&file).unwrap();
     assert!(State::open(file.clone()).is_err());
@@ -960,7 +966,7 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
     fs::write(file.with_extension("tmp"), b"partial").unwrap();
     assert!(
         state
-            .commit(source, key, None, None, None, Rows::new())
+            .commit(source, key, None, state::Progress::default(), Rows::new())
             .is_err()
     );
     drop(state);
@@ -1277,6 +1283,49 @@ fn a_trailing_system_event_cannot_validate_a_regressed_session_listing() {
 }
 
 #[test]
+fn a_system_tail_does_not_hide_a_missing_usage_event() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let list = |time| {
+        (
+            LIST,
+            200,
+            json!({"data":[
+                {"id":"work","last_event_sequence":5,"updated_at":100},
+                {"id":"work","updated_at":time}
+            ]})
+            .to_string(),
+        )
+    };
+    let history = |sequence, input| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":[
+                {"sequence_num":sequence,"created_at":1700000000,
+                 "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}},
+                {"sequence_num":6,"payload":{"type":"system"}}
+            ]})
+            .to_string(),
+        )
+    };
+    let run = |time, sequence, input| {
+        scan(
+            &file,
+            Source::Claude,
+            vec![profile(), list(time), history(sequence, input)],
+        )
+    };
+    assert_eq!(total(&run(300, 5, 31).unwrap()), 31);
+    let saved = fs::read(&file).unwrap();
+    assert!(run(200, 4, 17).is_err());
+    assert!(run(400, 4, 17).is_err());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    // Accept corrections when a complete response reaches the saved usage event.
+    assert_eq!(total(&run(400, 5, 27).unwrap()), 27);
+}
+
+#[test]
 fn overlapping_claude_pages_validate_the_whole_list_before_saving_a_history() {
     let fixture = Fixture::new();
     let file = fixture.path("state/cloud.json");
@@ -1458,7 +1507,7 @@ fn rounded_chat_checkpoints_need_one_successful_decimal_read() {
             .unwrap();
         let rows = estimator::chatgpt(chat_reply("/conversation/a").2.as_bytes()).unwrap();
         state
-            .commit(source, key, revision, None, None, rows)
+            .commit(source, key, revision, state::Progress::default(), rows)
             .unwrap();
         drop(state);
 

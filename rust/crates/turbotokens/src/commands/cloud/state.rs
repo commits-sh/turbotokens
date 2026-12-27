@@ -13,6 +13,13 @@ use turbotokens_adapter_all::cloud::{self, Day, Ledger, Session, Source};
 use super::Rows;
 use crate::{Result, cli_error};
 
+#[derive(Default)]
+pub(super) struct Progress {
+    pub event_sequence: Option<u64>,
+    pub usage_sequence: Option<u64>,
+    pub listed_sequence: Option<u64>,
+}
+
 pub(super) struct State {
     pub ledger: Ledger,
     file: PathBuf,
@@ -144,8 +151,7 @@ impl State {
         source: Source,
         key: String,
         revision: Option<u64>,
-        event_sequence: Option<u64>,
-        listed_sequence: Option<u64>,
+        progress: Progress,
         rows: Rows,
     ) -> Result<()> {
         let rows = rows
@@ -158,8 +164,9 @@ impl State {
                 source,
                 rule: source.rule(),
                 revision,
-                event_sequence,
-                listed_sequence,
+                event_sequence: progress.event_sequence,
+                usage_sequence: progress.usage_sequence,
+                listed_sequence: progress.listed_sequence,
                 rows,
             },
         );

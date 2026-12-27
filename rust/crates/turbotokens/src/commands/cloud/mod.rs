@@ -408,8 +408,12 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert(error);
                 continue;
             }
-            let saved = prior.and_then(|s| s.event_sequence);
-            if history.behind(listing.expected()) || history.latest < saved {
+            // The final system event alone cannot prove that the preceding
+            // message or result survived a partial history response.
+            if history.behind(listing.expected())
+                || history.latest < prior.and_then(|s| s.event_sequence)
+                || history.latest_usage < prior.and_then(|s| s.usage_sequence)
+            {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
@@ -422,11 +426,14 @@ impl<'a> Client<'a> {
                 self.source,
                 key,
                 revision,
-                history.latest,
-                // A timestamp-only page does not revoke a numbered marker.
-                listing
-                    .expected()
-                    .or_else(|| prior.and_then(|s| s.listed_sequence)),
+                state::Progress {
+                    event_sequence: history.latest,
+                    usage_sequence: history.latest_usage,
+                    // A timestamp-only page does not revoke a numbered marker.
+                    listed_sequence: listing
+                        .expected()
+                        .or_else(|| prior.and_then(|s| s.listed_sequence)),
+                },
                 rows,
             )?;
         }
@@ -513,7 +520,7 @@ impl<'a> Client<'a> {
                         incomplete |= state.has_counts(&key);
                         continue;
                     }
-                    state.commit(self.source, key, revision, None, None, rows)?;
+                    state.commit(self.source, key, revision, state::Progress::default(), rows)?;
                 }
                 offset += items.len() as u64;
                 // Follow the latest count for pagination. A smaller count
