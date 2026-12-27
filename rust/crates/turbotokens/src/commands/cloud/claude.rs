@@ -386,6 +386,7 @@ const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
 ];
 
 pub(super) type MessageKeys = BTreeMap<String, Vec<u64>>;
+pub(super) type MessagePositions = BTreeMap<String, Vec<u64>>;
 pub(super) type MessageCounts = BTreeMap<String, Vec<Counts>>;
 pub(super) type ResultSequences = BTreeMap<String, Vec<u64>>;
 
@@ -393,6 +394,7 @@ pub(super) struct Replay {
     pub rows: Rows,
     pub message_keys: MessageKeys,
     pub message_counts: MessageCounts,
+    pub message_positions: MessagePositions,
     pub result_sequences: ResultSequences,
 }
 
@@ -426,6 +428,25 @@ pub(super) fn replay(events: Vec<Event>) -> Rows {
     checked_replay(events, None, |_| 0).unwrap().rows
 }
 
+// Only the process that settled a reply can cover its missing counters.
+// Index the unused portion of each process's final result by its position.
+fn save_capacity<'a>(
+    capacity: &mut BTreeMap<u64, Models>,
+    through: Option<u64>,
+    reported: &Models,
+    settled: impl Iterator<Item = (&'a str, Counts)>,
+) {
+    if let Some(end) = through {
+        let mut unused = reported.clone();
+        for (model, counts) in settled {
+            if let Some(left) = unused.get_mut(model) {
+                *left = excess(*left, counts);
+            }
+        }
+        capacity.insert(end, unused);
+    }
+}
+
 // Only the deduplicated events that contribute to replay can prove a
 // previously counted message is present. A later sequence alone cannot.
 pub(super) fn checked_replay(
@@ -434,13 +455,16 @@ pub(super) fn checked_replay(
     fingerprint: impl Fn(&str) -> u64,
 ) -> Option<Replay> {
     let mut result_sequences = ResultSequences::new();
-    let mut messages = BTreeMap::<String, BTreeMap<u64, Counts>>::new();
+    let mut messages = BTreeMap::<String, BTreeMap<u64, (u64, Counts)>>::new();
+    let mut capacity = BTreeMap::new();
+    let mut last_result = None;
     let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
     // Newest-first is the only tie-breaker for fragments without a
     // sequence number. Sort by absolute time if the sequence is incomplete.
     events.reverse();
-    if events.iter().all(|e| e.sequence.is_some()) {
+    let numbered = events.iter().all(|e| e.sequence.is_some());
+    if numbered {
         events.sort_by_key(|e| e.sequence);
     } else {
         events.sort_by_key(|e| e.timestamp);
@@ -478,8 +502,8 @@ pub(super) fn checked_replay(
                         .entry(model.clone())
                         .or_default()
                         .entry(fingerprint(id))
-                        .or_default();
-                    *entry = maximum(*entry, *counts);
+                        .or_insert((event.sequence.unwrap_or_default(), Counts::default()));
+                    entry.1 = maximum(entry.1, *counts);
                 }
                 if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
@@ -500,6 +524,14 @@ pub(super) fn checked_replay(
             maximum(new, old) != new
         }) {
             completed.extend(settled.keys().copied());
+            save_capacity(
+                &mut capacity,
+                last_result,
+                previous,
+                settled
+                    .iter()
+                    .map(|((_, model), (_, counts))| (*model, *counts)),
+            );
             finish_process(&mut rows, last_day, settled.drain(), &mut process);
             last_day = "";
             previous = &empty;
@@ -531,8 +563,21 @@ pub(super) fn checked_replay(
                 .drain()
                 .map(|(key, (_, index, counts))| (key, (index, counts))),
         );
+        last_result = if numbered && !now.is_empty() && prior.is_some() {
+            event.sequence
+        } else {
+            None
+        };
         previous = now;
     }
+    save_capacity(
+        &mut capacity,
+        last_result,
+        previous,
+        settled
+            .iter()
+            .map(|((_, model), (_, counts))| (*model, *counts)),
+    );
     finish_process(&mut rows, last_day, settled, &mut process);
     // No subsequent result covers this tail (or this entire session).
     for ((_, model), (day, _, counts)) in pending {
@@ -573,18 +618,31 @@ pub(super) fn checked_replay(
             }
             // A growing reply or a new helper can spend the entire increase.
             // Count pending messages on both sides of this comparison.
-            if let Some(current) = messages.get(model) {
+            let empty_messages = BTreeMap::new();
+            let current = messages.get(model).unwrap_or(&empty_messages);
+            if !current.is_empty() || prior.message_counts.contains_key(model) {
                 let previous = prior.message_counts.get(model)?;
                 if previous.len() != keys.len() {
                     return None;
                 }
                 let mut required = Counts::default();
-                for &counts in current.values() {
+                for &(_, counts) in current.values() {
                     required += counts;
                 }
-                for (key, &counts) in keys.iter().zip(previous) {
-                    if !current.contains_key(key) {
-                        required += counts;
+                let positions = prior.message_positions.get(model);
+                for (i, (key, &counts)) in keys.iter().zip(previous).enumerate() {
+                    if current.contains_key(key) {
+                        continue;
+                    }
+                    required += counts;
+                    if let Some(positions) = positions.filter(|_| capacity.len() > 1) {
+                        let position = *positions.get(i)?;
+                        let (_, unused) = capacity.range_mut(position..).next()?;
+                        let spare = unused.get_mut(model)?;
+                        if maximum(*spare, counts) != *spare {
+                            return None;
+                        }
+                        *spare = excess(*spare, counts);
                     }
                 }
                 let mut gross = Counts::default();
@@ -601,8 +659,18 @@ pub(super) fn checked_replay(
     }
     let mut message_keys = MessageKeys::new();
     let mut message_counts = MessageCounts::new();
+    let mut message_positions = MessagePositions::new();
     for (model, values) in messages {
-        let (keys, counts) = values.into_iter().unzip();
+        if numbered {
+            message_positions.insert(
+                model.clone(),
+                values.values().map(|(position, _)| *position).collect(),
+            );
+        }
+        let (keys, counts) = values
+            .into_iter()
+            .map(|(key, (_, counts))| (key, counts))
+            .unzip();
         message_keys.insert(model.clone(), keys);
         message_counts.insert(model, counts);
     }
@@ -610,6 +678,7 @@ pub(super) fn checked_replay(
         rows,
         message_keys,
         message_counts,
+        message_positions,
         result_sequences,
     })
 }

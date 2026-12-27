@@ -19,6 +19,7 @@ pub(super) struct Progress {
     pub usage_sequence: Option<u64>,
     pub message_keys: super::claude::MessageKeys,
     pub message_counts: super::claude::MessageCounts,
+    pub message_positions: super::claude::MessagePositions,
     pub result_sequences: super::claude::ResultSequences,
     pub listed_sequence: Option<u64>,
 }
@@ -176,6 +177,7 @@ impl State {
                 usage_sequence: progress.usage_sequence,
                 message_keys: progress.message_keys,
                 message_counts: progress.message_counts,
+                message_positions: progress.message_positions,
                 result_sequences: progress.result_sequences,
                 listed_sequence: progress.listed_sequence,
                 rows,

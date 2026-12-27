@@ -1720,6 +1720,21 @@ fn claude_reserves_enough_usage_for_a_missing_message_after_growth() {
     .unwrap();
     assert_eq!(total(&seed), 15);
     let prior = fs::read(&file).unwrap();
+    // Six tokens from another process cannot settle this process's gap.
+    let reset = run(vec![
+        profile(),
+        list(8, "completed"),
+        history(json!([
+            first,
+            result(2, 10),
+            message(4, "c", 5),
+            result(5, 15),
+            result(7, 6),
+            system(8)
+        ])),
+    ]);
+    assert!(reset.is_err());
+    assert_eq!(fs::read(&file).unwrap(), prior);
     let complete = |growth, amount| {
         run(vec![
             profile(),
