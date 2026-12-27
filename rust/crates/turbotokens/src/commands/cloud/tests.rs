@@ -1722,6 +1722,9 @@ fn claude_reserves_enough_usage_for_a_missing_message_after_growth() {
         total(&moved_read(1, "idle", json!([message(1, "x", 10)])).unwrap()),
         10
     );
+    let mut placeholder = message(3, "unrelated", 0);
+    placeholder.as_object_mut().unwrap().remove("sequence_num");
+    assert!(moved_read(2, "completed", json!([message(2, "x", 1), placeholder])).is_err());
     assert_eq!(
         total(&moved_read(2, "idle", json!([message(2, "x", 11)])).unwrap()),
         11

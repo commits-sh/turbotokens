@@ -463,6 +463,27 @@ pub(super) fn checked_replay(
     let mut restarted = false;
     let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
+    // An unrelated, unnumbered placeholder must not erase the positions
+    // of counted replies. Keep zero fragments of replies that later grow
+    // and every result, including a zero result that indicates a reset.
+    if events.iter().any(|e| {
+        e.sequence.is_none() && matches!(e.usage, Usage::Message { .. }) && !e.usage.has_tokens()
+    }) {
+        let mut active = HashMap::<String, HashSet<String>>::new();
+        for e in &events {
+            if let Usage::Message { id, model, .. } = &e.usage
+                && e.usage.has_tokens()
+            {
+                active.entry(model.clone()).or_default().insert(id.clone());
+            }
+        }
+        events.retain(|e| match &e.usage {
+            Usage::Message { id, model, .. } if e.sequence.is_none() => {
+                active.get(model).is_some_and(|ids| ids.contains(id))
+            }
+            _ => true,
+        });
+    }
     // Newest-first is the only tie-breaker for fragments without a
     // sequence number. Sort by absolute time if the sequence is incomplete.
     events.reverse();
