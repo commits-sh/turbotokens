@@ -637,22 +637,37 @@ pub(super) fn checked_replay(
                         }
                         continue;
                     }
-                    if first < start && capacity.range(first..start).next().is_some() {
-                        lost.insert(*key, *prior.message_counts.get(model)?.get(i)?);
-                    } else if let Some(extra) = extra {
-                        let retained = |n: &u64| {
-                            *n == start
-                                || fragment_positions
-                                    .get(&start)
-                                    .is_some_and(|v| v.binary_search(n).is_ok())
-                        };
-                        if !retained(&first) || !extra.iter().all(retained) {
-                            let delta = excess(*prior.message_counts.get(model)?.get(i)?, amount);
-                            if delta != Counts::default() {
-                                lost.insert(*key, delta);
-                            }
+                    if first == start && extra.is_none() {
+                        continue;
+                    }
+                    // Even a flat or growing refresh can hide a fragment
+                    // that becomes the maximum after a later correction.
+                    // Keep today's actual start distinct from the old slots.
+                    let positions = fragment_positions.entry(start).or_default();
+                    let old = std::iter::once(&first).chain(extra.into_iter().flatten());
+                    let absent: Vec<_> = old
+                        .copied()
+                        .filter(|&n| n != start && positions.binary_search(&n).is_err())
+                        .collect();
+                    if absent.is_empty() {
+                        if positions.is_empty() {
+                            fragment_positions.remove(&start);
+                        }
+                        continue;
+                    }
+                    let earliest = absent.iter().copied().min().unwrap_or(start);
+                    let previous = *prior.message_counts.get(model)?.get(i)?;
+                    if earliest < start && capacity.range(earliest..start).next().is_some() {
+                        lost.insert(*key, previous);
+                    } else {
+                        let delta = excess(previous, amount);
+                        if delta != Counts::default() {
+                            lost.insert(*key, delta);
                         }
                     }
+                    positions.extend(absent);
+                    positions.sort_unstable();
+                    positions.dedup();
                 }
             }
             if lost.is_empty() && keys.iter().all(|key| current.contains_key(key)) {
@@ -697,7 +712,12 @@ pub(super) fn checked_replay(
                     };
                     required += counts;
                     if let Some(positions) = positions.filter(|_| capacity.len() > 1) {
-                        let position = *positions.get(i)?;
+                        let start = *positions.get(i)?;
+                        let position = prior
+                            .fragment_positions
+                            .get(&start)
+                            .and_then(|v| v.first())
+                            .map_or(start, |&n| n.min(start));
                         let (_, unused) = capacity.range_mut(position..).next()?;
                         let spare = unused.get_mut(model)?;
                         if maximum(*spare, counts) != *spare {
