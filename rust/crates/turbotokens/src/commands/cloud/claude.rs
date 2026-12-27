@@ -112,52 +112,6 @@ impl History {
             .is_some_and(|n| self.seen.is_empty() || self.latest.is_some_and(|latest| latest < n))
     }
 
-    // A later message can survive a missing earlier one. Count only the
-    // messages through the old usage marker when checking the prior snapshot.
-    // A newer cumulative result can replace messages for the same model.
-    pub fn message_counts(&self, prior: Option<&Session>) -> Option<BTreeMap<String, usize>> {
-        let boundary = prior.and_then(|p| p.usage_sequence);
-        let mut messages: HashMap<&str, HashMap<&str, bool>> = HashMap::new();
-        let mut covered = HashSet::new();
-        for e in &self.events {
-            match &e.usage {
-                Usage::Message { id, model, .. } if e.usage.has_tokens() => {
-                    let earlier = boundary.is_none_or(|n| e.sequence.is_none_or(|seq| seq <= n));
-                    *messages.entry(model).or_default().entry(id).or_default() |= earlier;
-                }
-                Usage::Result(models) if e.sequence >= boundary => {
-                    for (model, counts) in models {
-                        if *counts != Counts::default() {
-                            covered.insert(model.as_str());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(prior) = prior {
-            for (model, &count) in &prior.message_counts {
-                if covered.contains(model.as_str()) {
-                    continue;
-                }
-                let present = messages
-                    .get(model.as_str())?
-                    .values()
-                    .filter(|&&old| old)
-                    .count();
-                if present < count {
-                    return None;
-                }
-            }
-        }
-        Some(
-            messages
-                .into_iter()
-                .map(|(model, ids)| (model.to_owned(), ids.len()))
-                .collect(),
-        )
-    }
-
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
         let before = self.seen.len();
         for event in &page {
@@ -400,7 +354,22 @@ const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
     |c| &mut c.cache_read,
 ];
 
-pub(super) fn replay(mut events: Vec<Event>) -> Rows {
+pub(super) type MessageKeys = BTreeMap<String, Vec<u64>>;
+
+#[cfg(test)]
+pub(super) fn replay(events: Vec<Event>) -> Rows {
+    checked_replay(events, None, |_| 0).unwrap().0
+}
+
+// Only the deduplicated events that contribute to replay can prove a
+// previously counted message is present. A later sequence alone cannot.
+pub(super) fn checked_replay(
+    mut events: Vec<Event>,
+    prior: Option<&Session>,
+    fingerprint: impl Fn(&str) -> u64,
+) -> Option<(Rows, MessageKeys)> {
+    let mut messages = MessageKeys::new();
+    let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
     // Newest-first is the only tie-breaker for fragments without a
     // sequence number. Sort by absolute time if the sequence is incomplete.
@@ -438,6 +407,12 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
                 if completed.contains(&key) {
                     continue;
                 }
+                if *counts != Counts::default() {
+                    messages
+                        .entry(model.clone())
+                        .or_default()
+                        .push(fingerprint(id));
+                }
                 if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
                     last_day = &event.day;
@@ -467,6 +442,11 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
         pending_day = "";
         for (model, &counts) in now {
             let increase = excess(counts, previous.get(model).copied().unwrap_or_default());
+            if counts != Counts::default() {
+                let (sequence, sum) = results.entry(model).or_default();
+                *sequence = (*sequence).max(event.sequence);
+                *sum += increase;
+            }
             if increase != Counts::default() {
                 process
                     .entry(model)
@@ -493,7 +473,33 @@ pub(super) fn replay(mut events: Vec<Event>) -> Rows {
             );
         }
     }
-    rows
+    for keys in messages.values_mut() {
+        keys.sort_unstable();
+        keys.dedup();
+    }
+    if let Some(prior) = prior {
+        for (model, keys) in &prior.message_keys {
+            if messages
+                .get(model)
+                .is_some_and(|current| keys.iter().all(|key| current.binary_search(key).is_ok()))
+            {
+                continue;
+            }
+            // A result can replace missing messages only if it covers
+            // every previous field for this model, across process resets.
+            let &(sequence, sum) = results.get(model.as_str())?;
+            let mut old = Counts::default();
+            for day in &prior.rows {
+                if day.model == *model {
+                    old += day.usage.counts;
+                }
+            }
+            if sequence < prior.usage_sequence || maximum(sum, old) != sum {
+                return None;
+            }
+        }
+    }
+    Some((rows, messages))
 }
 
 fn finish_process<'a>(

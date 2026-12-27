@@ -17,7 +17,7 @@ use crate::{Result, cli_error};
 pub(super) struct Progress {
     pub event_sequence: Option<u64>,
     pub usage_sequence: Option<u64>,
-    pub message_counts: std::collections::BTreeMap<String, usize>,
+    pub message_keys: super::claude::MessageKeys,
     pub listed_sequence: Option<u64>,
 }
 
@@ -109,6 +109,11 @@ impl State {
         ctx.finish()
     }
 
+    pub fn message_key(&self, session: &str, id: &str) -> u64 {
+        let hash = self.hash(&[session, "claude-message", id]);
+        u64::from_be_bytes(hash.as_ref()[..8].try_into().unwrap())
+    }
+
     pub fn has_counts(&self, key: &str) -> bool {
         self.ledger
             .sessions
@@ -167,7 +172,7 @@ impl State {
                 revision,
                 event_sequence: progress.event_sequence,
                 usage_sequence: progress.usage_sequence,
-                message_counts: progress.message_counts,
+                message_keys: progress.message_keys,
                 listed_sequence: progress.listed_sequence,
                 rows,
             },

@@ -1731,6 +1731,27 @@ fn claude_retries_when_an_earlier_message_disappears_before_completion() {
     ]);
     assert!(gap.is_err());
     assert_eq!(fs::read(&file).unwrap(), prior);
+    let mut unnumbered = message(7, "unrelated", 9);
+    unnumbered.as_object_mut().unwrap().remove("sequence_num");
+    let result = |input, output| {
+        json!({"sequence_num":7,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input,"outputTokens":output}}}})
+    };
+    for event in [
+        unnumbered,
+        message(5, "a", 17),
+        message(4, "unrelated", 17),
+        result(14, 0),
+        result(0, 70),
+    ] {
+        let incomplete = run(vec![
+            profile(),
+            list(8, "completed"),
+            history(json!([system(8), last, event])),
+        ]);
+        assert!(incomplete.is_err());
+        assert_eq!(fs::read(&file).unwrap(), prior);
+    }
     let retry = run(vec![
         profile(),
         list(8, "completed"),
@@ -1742,13 +1763,20 @@ fn claude_retries_when_an_earlier_message_disappears_before_completion() {
         total(&run(vec![profile(), list(8, "completed")]).unwrap()),
         31
     );
-    let covered = json!({"sequence_num":9,"created_at":1700000000,
-        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":31}}}});
-    let result = run(vec![
+    let revision = run(vec![
         profile(),
         list(9, "completed"),
+        history(json!([system(9), message(7, "a", 21), last])),
+    ])
+    .unwrap();
+    assert_eq!(total(&revision), 35);
+    let covered = json!({"sequence_num":10,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":35}}}});
+    let complete = run(vec![
+        profile(),
+        list(10, "completed"),
         history(json!([covered])),
     ])
     .unwrap();
-    assert_eq!(total(&result), 31);
+    assert_eq!(total(&complete), 35);
 }

@@ -417,11 +417,12 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
-            let Some(message_counts) = history.message_counts(prior) else {
+            let Some((rows, message_keys)) =
+                claude::checked_replay(history.events, prior, |id| state.message_key(&key, id))
+            else {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             };
-            let rows = claude::replay(history.events);
             if rows.is_empty() && state.has_counts(&key) {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
@@ -433,7 +434,7 @@ impl<'a> Client<'a> {
                 state::Progress {
                     event_sequence: history.latest,
                     usage_sequence: history.latest_usage,
-                    message_counts,
+                    message_keys,
                     // A timestamp-only page does not revoke a numbered marker.
                     listed_sequence: listing
                         .expected()

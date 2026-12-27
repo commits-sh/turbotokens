@@ -136,9 +136,9 @@ pub struct Session {
     // A system event can outlive the last result in a partial history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_sequence: Option<u64>,
-    // Distinct positive assistant messages by model. No message IDs.
+    // Salted fingerprints of counted assistant messages. Local checkpoints only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub message_counts: BTreeMap<String, usize>,
+    pub message_keys: BTreeMap<String, Vec<u64>>,
     // Listings sometimes lag the event stream. Compare like with like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_sequence: Option<u64>,
