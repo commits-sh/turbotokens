@@ -1710,6 +1710,53 @@ fn claude_reserves_enough_usage_for_a_missing_message_after_growth() {
         json!({"sequence_num":n,"created_at":1700000000,
         "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
     };
+    let split = fixture.path("state/fragment.json");
+    let first_read = json!([
+        message(1, "a", 10),
+        message(2, "b", 0),
+        result(3, 10),
+        message(4, "b", 5),
+        system(6)
+    ]);
+    assert_eq!(
+        total(
+            &scan(
+                &split,
+                Source::Claude,
+                vec![profile(), list(6, "idle"), history(first_read)]
+            )
+            .unwrap()
+        ),
+        15
+    );
+    let skipped = json!([message(1, "a", 10), result(3, 10), result(7, 6), system(8)]);
+    assert!(
+        scan(
+            &split,
+            Source::Claude,
+            vec![profile(), list(8, "completed"), history(skipped)]
+        )
+        .is_err()
+    );
+    let restored = json!([
+        message(1, "a", 10),
+        message(2, "b", 0),
+        result(3, 10),
+        message(4, "b", 5),
+        result(7, 6),
+        system(8)
+    ]);
+    assert_eq!(
+        total(
+            &scan(
+                &split,
+                Source::Claude,
+                vec![profile(), list(8, "completed"), history(restored)]
+            )
+            .unwrap()
+        ),
+        21
+    );
     let first = message(1, "a", 10);
     let run = |steps| scan(&file, Source::Claude, steps);
     let seed = run(vec![

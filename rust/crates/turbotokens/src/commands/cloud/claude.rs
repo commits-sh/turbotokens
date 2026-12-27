@@ -458,6 +458,7 @@ pub(super) fn checked_replay(
     let mut messages = BTreeMap::<String, BTreeMap<u64, (u64, Counts)>>::new();
     let mut capacity = BTreeMap::new();
     let mut last_result = None;
+    let mut restarted = false;
     let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
     // Newest-first is the only tie-breaker for fragments without a
@@ -497,14 +498,14 @@ pub(super) fn checked_replay(
                 if completed.contains(&key) {
                     continue;
                 }
-                if *counts != Counts::default() {
-                    let entry = messages
-                        .entry(model.clone())
-                        .or_default()
-                        .entry(fingerprint(id))
-                        .or_insert((event.sequence.unwrap_or_default(), Counts::default()));
-                    entry.1 = maximum(entry.1, *counts);
-                }
+                // An empty first fragment can place a later positive
+                // message before a reset. Drop zero-only keys after replay.
+                let entry = messages
+                    .entry(model.clone())
+                    .or_default()
+                    .entry(fingerprint(id))
+                    .or_insert((event.sequence.unwrap_or_default(), Counts::default()));
+                entry.1 = maximum(entry.1, *counts);
                 if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
                     last_day = &event.day;
@@ -523,6 +524,7 @@ pub(super) fn checked_replay(
             let new = now.get(model).copied().unwrap_or_default();
             maximum(new, old) != new
         }) {
+            restarted = true;
             completed.extend(settled.keys().copied());
             save_capacity(
                 &mut capacity,
@@ -589,6 +591,10 @@ pub(super) fn checked_replay(
             );
         }
     }
+    messages.retain(|_, group| {
+        group.retain(|_, (_, counts)| *counts != Counts::default());
+        !group.is_empty()
+    });
     // Mixed legacy events are replayed in timestamp order.
     for numbers in result_sequences.values_mut() {
         numbers.sort_unstable();
@@ -618,6 +624,11 @@ pub(super) fn checked_replay(
             }
             // A growing reply or a new helper can spend the entire increase.
             // Count pending messages on both sides of this comparison.
+            // A mixed or legacy checkpoint cannot establish which
+            // process paid for the missing reply. Retry until it returns.
+            if restarted && (!numbered || !prior.message_positions.contains_key(model)) {
+                return None;
+            }
             let empty_messages = BTreeMap::new();
             let current = messages.get(model).unwrap_or(&empty_messages);
             if !current.is_empty() || prior.message_counts.contains_key(model) {
