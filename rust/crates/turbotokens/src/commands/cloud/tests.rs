@@ -2230,3 +2230,78 @@ fn claude_remembers_a_gap_without_blocking_other_sessions() {
     );
     assert!(!file.with_extension("pending").exists());
 }
+
+#[test]
+fn claude_remembers_a_valid_listing_when_the_next_page_fails() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let list = |n| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"work","last_event_sequence_num":n}]}).to_string(),
+        )
+    };
+    let history = |n, input| {
+        ("/v1/code/sessions/work/events?limit=500",200,json!({"data":[
+        {"sequence_num":n,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}
+    ]}).to_string())
+    };
+    let first = run(vec![profile(), list(6), history(6, 10)]).unwrap();
+    assert_eq!(total(&first), 10);
+    let saved = fs::read(&file).unwrap();
+    let start = (
+        LIST,
+        200,
+        json!({"data":[{"id":"work","last_event_sequence_num":12}],"next_cursor":"more"})
+            .to_string(),
+    );
+    let error = run(vec![
+        profile(),
+        start,
+        (
+            "/v1/code/sessions?limit=100&cursor=more",
+            503,
+            String::new(),
+        ),
+    ])
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("503"));
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    for earlier in [6, 9] {
+        let err = run(vec![profile(), list(earlier)])
+            .err()
+            .expect("older listing passed after a failed second page");
+        assert!(err.to_string().contains("listing"), "{err}");
+    }
+    assert_eq!(
+        total(&run(vec![profile(), list(12), history(12, 14)]).unwrap()),
+        14
+    );
+    assert!(!file.with_extension("pending").exists());
+}
+
+#[test]
+fn claude_retains_valid_advances_on_either_side_of_a_malformed_row() {
+    let valid = json!({"id":"work","last_event_sequence_num":12});
+    for items in [json!([{}, valid]), json!([valid, {}])] {
+        let f = Fixture::new();
+        let file = f.path("state/cloud.json");
+        let run = |items: Value| {
+            scan(
+                &file,
+                Source::Claude,
+                vec![profile(), (LIST, 200, json!({"data":items}).to_string())],
+            )
+        };
+        let error = run(items).err().unwrap();
+        assert!(error.to_string().contains("metadata"), "{error}");
+        let error = run(json!([{"id":"work","last_event_sequence_num":8}]))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("listing"), "{error}");
+        assert!(!file.exists());
+    }
+}

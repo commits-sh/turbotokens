@@ -362,6 +362,7 @@ impl<'a> Client<'a> {
         let mut bridges = HashSet::new();
         let finished = self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
             let before = listings.len() + bridges.len();
+            let mut malformed = false;
             for item in items {
                 if item["environment_kind"] == "bridge" {
                     if let Some(id) = identifier(&item) {
@@ -369,7 +370,12 @@ impl<'a> Client<'a> {
                     }
                     continue;
                 }
-                let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
+                let Some(id) = identifier(&item) else {
+                    // Check the rest of this page for valid advances even
+                    // though the incomplete list cannot authorize downloads.
+                    malformed = true;
+                    continue;
+                };
                 listings
                     .entry(id.to_owned())
                     .or_insert_with(|| {
@@ -378,8 +384,11 @@ impl<'a> Client<'a> {
                     })
                     .record(&item);
             }
+            if malformed {
+                return Err(self.invalid("session metadata"));
+            }
             Ok(listings.len() + bridges.len() > before)
-        })?;
+        });
         let mut downloads = Vec::new();
         for id in order {
             let listing = &listings[&id];
@@ -409,6 +418,9 @@ impl<'a> Client<'a> {
                 .iter()
                 .filter_map(|(_, key, _, n, _)| Some((key.as_str(), (*n)?))),
         )?;
+        // Propagate list errors only after saving the advances. A bad row
+        // or a transport failure on a later page must not reopen older edits.
+        let finished = finished?;
         for (id, key, revision, listed, unread) in downloads {
             let prior = state.ledger.sessions.get(&key);
             changed += 1;
