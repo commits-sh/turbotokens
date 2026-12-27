@@ -17,6 +17,7 @@ use crate::{Result, cli_error};
 pub(super) struct Progress {
     pub event_sequence: Option<u64>,
     pub usage_sequence: Option<u64>,
+    pub message_counts: std::collections::BTreeMap<String, usize>,
     pub listed_sequence: Option<u64>,
 }
 
@@ -166,6 +167,7 @@ impl State {
                 revision,
                 event_sequence: progress.event_sequence,
                 usage_sequence: progress.usage_sequence,
+                message_counts: progress.message_counts,
                 listed_sequence: progress.listed_sequence,
                 rows,
             },

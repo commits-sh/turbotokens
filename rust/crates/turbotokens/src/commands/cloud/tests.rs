@@ -1679,3 +1679,76 @@ fn incomplete_chat_trees_keep_the_previous_revision_and_do_not_block_other_chats
     let unchanged = scan(&file, Source::ChatGPT, vec![both, archive]).unwrap();
     assert_eq!(total(&unchanged), 7);
 }
+
+#[test]
+fn claude_retries_when_an_earlier_message_disappears_before_completion() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let list = |seq, status| {
+        (
+            LIST,
+            200,
+            json!({"data":[
+                {"id":"work","session_status":status,"last_event_sequence_num":seq}
+            ]})
+            .to_string(),
+        )
+    };
+    let message = |sequence, id, input| {
+        json!({"sequence_num":sequence,"created_at":1700000000,
+        "payload":{"type":"assistant","message":{"id":id,"model":"main","usage":{"input_tokens":input}}}})
+    };
+    let system = |n| json!({"sequence_num":n,"payload":{"type":"system"}});
+    let history = |events| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":events}).to_string(),
+        )
+    };
+    let first = message(4, "a", 17);
+    let last = message(5, "b", 14);
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let seed = run(vec![
+        profile(),
+        list(6, "idle"),
+        history(json!([first, last, system(6)])),
+    ])
+    .unwrap();
+    assert_eq!(total(&seed), 31);
+    let prior = fs::read(&file).unwrap();
+    let partial = run(vec![
+        profile(),
+        list(8, "completed"),
+        history(json!([last, system(8)])),
+    ]);
+    assert!(partial.is_err());
+    assert_eq!(fs::read(&file).unwrap(), prior);
+    let gap = run(vec![
+        profile(),
+        list(8, "completed"),
+        history(json!([last, message(7, "c", 9), system(8)])),
+    ]);
+    assert!(gap.is_err());
+    assert_eq!(fs::read(&file).unwrap(), prior);
+    let retry = run(vec![
+        profile(),
+        list(8, "completed"),
+        history(json!([system(8), last, first])),
+    ])
+    .unwrap();
+    assert_eq!(total(&retry), 31);
+    assert_eq!(
+        total(&run(vec![profile(), list(8, "completed")]).unwrap()),
+        31
+    );
+    let covered = json!({"sequence_num":9,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":31}}}});
+    let result = run(vec![
+        profile(),
+        list(9, "completed"),
+        history(json!([covered])),
+    ])
+    .unwrap();
+    assert_eq!(total(&result), 31);
+}

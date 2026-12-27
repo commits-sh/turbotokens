@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
-use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
+use turbotokens_adapter_all::cloud::{Counts, RequestTotals, Session};
 
 use super::{super::chat_import::normalize_model, Rows, timestamp};
 use crate::{TimestampMs, format_date};
@@ -110,6 +110,52 @@ impl History {
     pub fn behind(&self, expected: Option<u64>) -> bool {
         expected
             .is_some_and(|n| self.seen.is_empty() || self.latest.is_some_and(|latest| latest < n))
+    }
+
+    // A later message can survive a missing earlier one. Count only the
+    // messages through the old usage marker when checking the prior snapshot.
+    // A newer cumulative result can replace messages for the same model.
+    pub fn message_counts(&self, prior: Option<&Session>) -> Option<BTreeMap<String, usize>> {
+        let boundary = prior.and_then(|p| p.usage_sequence);
+        let mut messages: HashMap<&str, HashMap<&str, bool>> = HashMap::new();
+        let mut covered = HashSet::new();
+        for e in &self.events {
+            match &e.usage {
+                Usage::Message { id, model, .. } if e.usage.has_tokens() => {
+                    let earlier = boundary.is_none_or(|n| e.sequence.is_none_or(|seq| seq <= n));
+                    *messages.entry(model).or_default().entry(id).or_default() |= earlier;
+                }
+                Usage::Result(models) if e.sequence >= boundary => {
+                    for (model, counts) in models {
+                        if *counts != Counts::default() {
+                            covered.insert(model.as_str());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(prior) = prior {
+            for (model, &count) in &prior.message_counts {
+                if covered.contains(model.as_str()) {
+                    continue;
+                }
+                let present = messages
+                    .get(model.as_str())?
+                    .values()
+                    .filter(|&&old| old)
+                    .count();
+                if present < count {
+                    return None;
+                }
+            }
+        }
+        Some(
+            messages
+                .into_iter()
+                .map(|(model, ids)| (model.to_owned(), ids.len()))
+                .collect(),
+        )
     }
 
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
