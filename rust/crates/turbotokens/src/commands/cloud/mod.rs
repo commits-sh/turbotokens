@@ -370,20 +370,20 @@ impl<'a> Client<'a> {
                     continue;
                 }
                 let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
-                let listing = claude::Listing::from_item(&item);
-                if let Some(prior) = listings.get_mut(id) {
-                    prior.merge(listing);
-                } else {
-                    order.push(id.to_owned());
-                    listings.insert(id.to_owned(), listing);
-                }
+                listings
+                    .entry(id.to_owned())
+                    .or_insert_with(|| {
+                        order.push(id.to_owned());
+                        claude::Listing::default()
+                    })
+                    .record(&item);
             }
             Ok(listings.len() + bridges.len() > before)
         })?;
         for id in order {
             let listing = &listings[&id];
             let Some((key, revision)) =
-                state.pending(self.source, &self.account, &id, listing.stamp.as_deref())
+                state.pending(self.source, &self.account, &id, listing.stamp().as_deref())
             else {
                 continue;
             };
@@ -391,7 +391,7 @@ impl<'a> Client<'a> {
             // the list against its own marker before trusting any history.
             let prior = state.ledger.sessions.get(&key);
             if let (Some(current), Some(previous)) =
-                (listing.expected, prior.and_then(|s| s.listed_sequence))
+                (listing.expected(), prior.and_then(|s| s.listed_sequence))
                 && current < previous
             {
                 incomplete.get_or_insert_with(|| self.invalid("session listing"));
@@ -409,7 +409,7 @@ impl<'a> Client<'a> {
                 continue;
             }
             let saved = prior.and_then(|s| s.event_sequence);
-            if history.behind(listing.expected) || history.latest < saved {
+            if history.behind(listing.expected()) || history.latest < saved {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
@@ -425,7 +425,7 @@ impl<'a> Client<'a> {
                 history.latest,
                 // A timestamp-only page does not revoke a numbered marker.
                 listing
-                    .expected
+                    .expected()
                     .or_else(|| prior.and_then(|s| s.listed_sequence)),
                 rows,
             )?;

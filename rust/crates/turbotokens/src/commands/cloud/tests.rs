@@ -1159,6 +1159,46 @@ fn an_older_claude_copy_cannot_hide_a_new_sequence_or_replace_newer_history() {
 }
 
 #[test]
+fn a_newer_unnumbered_claude_completion_can_replace_a_numbered_cache_hit() {
+    let old = json!({"id":"work","session_status":"completed","last_event_sequence_num":5,"updated_at":1700000100});
+    let new = json!({"id":"work","session_status":"completed","updated_at":1700000300});
+    let list = |data: Value| (LIST, 200, json!({"data":data}).to_string());
+    let history = |sequence, input| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":[{"sequence_num":sequence,"created_at":1700000000,
+            "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}]})
+            .to_string(),
+        )
+    };
+    for rows in [json!([old, new]), json!([new, old])] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let run = |script| total(&scan(&file, Source::Claude, script).unwrap());
+        assert_eq!(run(vec![profile(), list(json!([old])), history(5, 17)]), 17);
+        // A failed download must not stamp the newer completion as read.
+        let retry = vec![profile(), list(rows.clone())];
+        assert!(scan(&file, Source::Claude, retry).is_err());
+        assert_eq!(run(vec![profile(), list(rows.clone()), history(6, 31)]), 31);
+        assert_eq!(run(vec![profile(), list(rows)]), 31);
+        assert!(
+            scan(
+                &file,
+                Source::Claude,
+                vec![
+                    profile(),
+                    list(json!([
+                        {"id":"work","last_event_sequence_num":4}
+                    ]))
+                ]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn submillisecond_claude_edits_on_another_page_invalidate_the_saved_revision() {
     let fixture = Fixture::new();
     let file = fixture.path("state/cloud.json");

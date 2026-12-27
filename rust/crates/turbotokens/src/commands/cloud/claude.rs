@@ -26,16 +26,16 @@ pub(super) fn sequence(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-// Keep only change markers while walking overlapping session pages.
+// A newer edit can appear without a sequence while the previous numbered
+// copy is still listed. Keep one marker of each kind across all pages.
+#[derive(Default)]
 pub(super) struct Listing {
-    pub expected: Option<u64>,
-    updated: Option<TimestampMs>,
-    running: bool,
-    pub stamp: Option<String>,
+    numbered: Option<(u64, Option<TimestampMs>, bool)>,
+    unnumbered: Option<(Option<TimestampMs>, Option<String>)>,
 }
 
 impl Listing {
-    pub fn from_item(item: &Value) -> Self {
+    pub fn record(&mut self, item: &Value) {
         let running = matches!(
             item["session_status"].as_str(),
             Some("running" | "active" | "starting" | "in_progress")
@@ -46,41 +46,46 @@ impl Listing {
             .find(|&n| n > 0);
         let event = timestamp(&item["last_event_at"]);
         let status = timestamp(&item["updated_at"]);
-        let updated = if expected.is_some() {
-            status.or(event)
-        } else {
-            event.or(status)
-        };
-        let stamp = expected.map(|n| format!("{running}:{n}")).or_else(|| {
-            ["last_event_at", "updated_at"]
-                .iter()
-                .map(|k| &item[k])
-                .find(|v| (v.is_number() && **v != 0) || v.as_str().is_some_and(|s| !s.is_empty()))
-                .map(|v| format!("{running}:{v}"))
-        });
-        Self {
-            expected,
-            updated,
-            running,
-            stamp,
+        if let Some(n) = expected {
+            self.numbered = self.numbered.max(Some((n, status.or(event), running)));
+            return;
+        }
+        let updated = event.or(status);
+        let stamp = ["last_event_at", "updated_at"]
+            .iter()
+            .map(|k| &item[k])
+            .find(|v| (v.is_number() && **v != 0) || v.as_str().is_some_and(|s| !s.is_empty()))
+            .map(|v| format!("{running}:{v}"));
+        match &mut self.unnumbered {
+            Some((time, old)) if updated == *time => {
+                // At millisecond precision different revisions can tie.
+                if *old != stamp {
+                    *old = None;
+                }
+            }
+            Some((time, _)) if updated < *time => {}
+            _ => self.unnumbered = Some((updated, stamp)),
         }
     }
 
-    pub fn merge(&mut self, other: Self) {
-        // The time parser keeps milliseconds. If two unnumbered entries
-        // tie at that precision but disagree on the original revision,
-        // neither one is a safe cache key. Read the history once.
-        if self.expected.is_none()
-            && other.expected.is_none()
-            && self.updated == other.updated
-            && self.stamp != other.stamp
-        {
-            self.stamp = None;
-        } else if (other.expected, other.updated, other.running)
-            > (self.expected, self.updated, self.running)
-        {
-            *self = other;
-        }
+    pub fn expected(&self) -> Option<u64> {
+        self.numbered.map(|(n, _, _)| n)
+    }
+
+    pub fn stamp(&self) -> Option<String> {
+        let numbered = self
+            .numbered
+            .map(|(n, _, running)| format!("{running}:{n}"));
+        let Some((_, other)) = &self.unnumbered else {
+            return numbered;
+        };
+        let other = other.as_ref()?;
+        // Either marker can change independently. Only the salted hash of
+        // this revision goes into the snapshot.
+        Some(match numbered {
+            Some(stamp) => format!("{stamp}#{other}"),
+            None => other.clone(),
+        })
     }
 }
 
