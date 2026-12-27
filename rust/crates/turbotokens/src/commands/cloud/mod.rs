@@ -7,7 +7,7 @@ mod tests;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use turbotokens_adapter_all::cloud::{Counts, Ledger, RequestTotals, Source, state_path};
 
 use super::{chat_import::estimator, limits};
@@ -150,6 +150,40 @@ struct Page<T> {
     has_more: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct ChatList<'a> {
+    #[serde(borrow)]
+    items: Vec<&'a RawValue>,
+    has_more: Option<bool>,
+    total: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ChatItem<'a> {
+    id: String,
+    #[serde(borrow)]
+    update_time: Option<&'a RawValue>,
+}
+
+// Deriving Deserialize for a struct also accepts positional arrays.
+// A conversation list and its metadata must both be JSON objects.
+fn chat_object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
+    if !data.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(data).ok()
+}
+
+fn chat_revision(raw: &RawValue) -> Option<&str> {
+    // Validate the date, but hash its original JSON. Distinct decimal
+    // timestamps can round to the same floating-point number.
+    let value: Value = serde_json::from_str(raw.get()).ok()?;
+    let time = timestamp(&value)?;
+    (1..253402300800000)
+        .contains(&time.as_millis())
+        .then_some(raw.get())
+}
+
 // A missing or malformed page invalidates this history only. Propagate
 // service, authentication and transport failures to stop the whole scan.
 enum PageEnd {
@@ -170,12 +204,14 @@ fn timestamp(value: &Value) -> Option<TimestampMs> {
 }
 
 fn identifier(item: &Value) -> Option<&str> {
-    item["id"].as_str().filter(|id| {
-        !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
+    item["id"].as_str().filter(|id| valid_identifier(id))
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn encode(s: &str) -> String {
@@ -381,7 +417,7 @@ impl<'a> Client<'a> {
         const LIMIT: usize = 28;
         let mut incomplete = false;
         eprintln!("Checking ChatGPT conversations…");
-        let mut active = HashSet::new();
+        let mut fetched = HashSet::new();
         let mut changed = 0;
         for archived in [false, true] {
             let suffix = if archived { "&is_archived=true" } else { "" };
@@ -398,42 +434,41 @@ impl<'a> Client<'a> {
                     Err(400 | 404 | 422) if archived && offset == 0 => break,
                     Err(status) => return Err(self.error(status)),
                 };
-                let page: Value =
-                    serde_json::from_slice(&data).map_err(|_| self.invalid("JSON"))?;
-                let items = page["items"]
-                    .as_array()
-                    .ok_or_else(|| self.invalid("conversation metadata"))?;
-                let has_more = page["has_more"].as_bool();
-                let total = page["total"].as_u64();
-                if (has_more.is_none() && !page["has_more"].is_null())
-                    || (total.is_none() && !page["total"].is_null())
-                {
-                    return Err(self.invalid("pagination data"));
-                }
+                let ChatList {
+                    items,
+                    total,
+                    has_more,
+                } = chat_object(&data).ok_or_else(|| self.invalid("conversation metadata"))?;
                 let before = listed.len();
-                for item in items {
-                    let id =
-                        identifier(item).ok_or_else(|| self.invalid("conversation identifier"))?;
-                    // Moving a chat to the archive advances that list, but
-                    // its detail only needs to be fetched once per scan.
-                    if !listed.insert(id.to_owned()) || active.contains(id) {
+                let mut chats = Vec::with_capacity(items.len());
+                for raw in &items {
+                    let item: ChatItem = chat_object(raw.get().as_bytes())
+                        .ok_or_else(|| self.invalid("conversation metadata"))?;
+                    if !valid_identifier(&item.id) {
+                        return Err(self.invalid("conversation identifier"));
+                    }
+                    listed.insert(item.id.clone());
+                    chats.push(item);
+                }
+                // Discard a replayed page before using its metadata.
+                if !items.is_empty() && listed.len() == before {
+                    incomplete = true;
+                    break;
+                }
+                for item in chats {
+                    let id = item.id.as_str();
+                    // A cache hit can be superseded on a later page or in
+                    // the archive. Only a detail request settles the scan.
+                    if fetched.contains(id) {
                         continue;
                     }
-                    // A placeholder must not freeze an answer in the cache.
-                    // Keep the original precision for valid revisions.
-                    let stamp = item
-                        .get("update_time")
-                        .filter(|v| {
-                            timestamp(v).is_some_and(|time| {
-                                (1..253402300800000).contains(&time.as_millis())
-                            })
-                        })
-                        .map(Value::to_string);
+                    let stamp = item.update_time.and_then(chat_revision);
                     let Some((key, revision)) =
-                        state.pending(self.source, &self.account, id, stamp.as_deref())
+                        state.pending(self.source, &self.account, id, stamp)
                     else {
                         continue;
                     };
+                    fetched.insert(id.to_owned());
                     changed += 1;
                     eprintln!("Reading ChatGPT conversation {changed}…");
                     let bytes = match self.get(&format!("/conversation/{id}")) {
@@ -463,7 +498,7 @@ impl<'a> Client<'a> {
                 // Without either marker a full page warrants a probe. Only
                 // that probe can legitimately return an empty next page.
                 let probe = has_more.is_none() && expected.is_none() && items.len() >= LIMIT;
-                if before == listed.len() && (promised || more || !items.is_empty()) {
+                if items.is_empty() && (promised || more) {
                     incomplete = true;
                     break;
                 }
@@ -472,9 +507,6 @@ impl<'a> Client<'a> {
                     break;
                 }
                 promised = more;
-            }
-            if !archived {
-                active = listed;
             }
         }
         if incomplete {

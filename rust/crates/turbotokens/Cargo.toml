@@ -48,7 +48,8 @@ memchr.workspace = true
 # for private session keys instead of persisting provider identifiers.
 ring.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Keep fractional ChatGPT update times intact when checking for edits.
+serde_json = { workspace = true, features = ["raw_value"] }
 ureq.workspace = true
 
 [build-dependencies]

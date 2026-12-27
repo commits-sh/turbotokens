@@ -1171,6 +1171,61 @@ fn stale_or_truncated_claude_history_preserves_the_last_session_until_retry() {
 }
 
 #[test]
+fn cached_active_chats_can_have_an_updated_or_unstamped_archive_copy() {
+    let list = |path, stamp| {
+        let body = format!(r#"{{"items":[{{"id":"a","update_time":{stamp}}}]}}"#);
+        (path, 200, body)
+    };
+    let empty = chat_page(ARCHIVE, json!({"items":[]}));
+    let original = "1700000000.123456701";
+    for stamp in ["1700000000.123456702", "false"] {
+        let f = Fixture::new();
+        let file = f.path("state/cloud.json");
+        let first = scan(
+            &file,
+            Source::ChatGPT,
+            vec![
+                list(CHATS, original),
+                chat_reply("/conversation/a"),
+                empty.clone(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(total(&first), 2);
+        let mut longer = chat_reply("/conversation/a");
+        longer.2 = longer.2.replace("\"ok\"", "\"abcdefghijklmnop\"");
+        let next = scan(
+            &file,
+            Source::ChatGPT,
+            vec![list(CHATS, original), list(ARCHIVE, stamp), longer],
+        )
+        .unwrap();
+        assert_eq!(total(&next), 5);
+        if stamp != "false" {
+            let stable = scan(
+                &file,
+                Source::ChatGPT,
+                vec![list(CHATS, stamp), list(ARCHIVE, stamp)],
+            )
+            .unwrap();
+            assert_eq!(total(&stable), 5);
+        }
+    }
+}
+
+#[test]
+fn chat_metadata_rejects_positional_arrays() {
+    for body in [r#"[[],false,0]"#, r#"{"items":[["a",1700000000]]}"#] {
+        let f = Fixture::new();
+        let file = f.path("state/cloud.json");
+        let error = scan(&file, Source::ChatGPT, vec![(CHATS, 200, body.to_owned())])
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("conversation metadata"));
+    }
+}
+
+#[test]
 fn only_valid_chat_update_times_can_skip_a_second_detail_read() {
     let archive = (ARCHIVE, 200, json!({"items":[]}).to_string());
     let detail = |text: &str| {
