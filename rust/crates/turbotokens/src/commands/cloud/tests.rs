@@ -1171,6 +1171,68 @@ fn stale_or_truncated_claude_history_preserves_the_last_session_until_retry() {
 }
 
 #[test]
+fn only_valid_chat_update_times_can_skip_a_second_detail_read() {
+    let archive = (ARCHIVE, 200, json!({"items":[]}).to_string());
+    let detail = |text: &str| {
+        let body = json!({"create_time":1700000000,"mapping":{
+            "q":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
+            "r":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":[text]}}}
+        }});
+        ("/conversation/a", 200, body.to_string())
+    };
+    for (stamp, reusable) in [
+        (Value::Null, false),
+        (json!(true), false),
+        (json!({}), false),
+        (json!([]), false),
+        (json!(0), false),
+        (json!(-1), false),
+        (json!(1e18), false),
+        (json!("not a date"), false),
+        (json!("2024-02-31T00:00:00Z"), false),
+        (json!(1700000000.125), true),
+        (json!(1700000000123_i64), true),
+        (json!("1700000000.125"), true),
+        (json!("2024-02-29T17:00:00.000123Z"), true),
+    ] {
+        let fixture = Fixture::new();
+        let path = fixture.path("state/cloud.json");
+        let list = |time: &Value| {
+            let page = json!({"items":[{"id":"a","create_time":1600000000,"update_time":time}]});
+            (CHATS, 200, page.to_string())
+        };
+        let first = scan(
+            &path,
+            Source::ChatGPT,
+            vec![list(&stamp), detail("abcd"), archive.clone()],
+        )
+        .unwrap();
+        assert_eq!(total(&first), 2);
+        let entry = first.sessions.values().next().unwrap();
+        assert_eq!(entry.revision.is_some(), reusable, "{stamp}");
+        let mut retry = vec![list(&stamp)];
+        if !reusable {
+            retry.push(detail("abcdefghijklmnop"));
+        }
+        retry.push(archive.clone());
+        let second = scan(&path, Source::ChatGPT, retry).unwrap();
+        assert_eq!(total(&second), if reusable { 2 } else { 5 }, "{stamp}");
+        let newer = json!("2024-02-29T17:00:00.000124Z");
+        let changed = scan(
+            &path,
+            Source::ChatGPT,
+            vec![
+                list(&newer),
+                detail("abcdefghijklmnopqrst"),
+                archive.clone(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(total(&changed), 6);
+    }
+}
+
+#[test]
 fn incomplete_chat_trees_keep_the_previous_revision_and_do_not_block_other_chats() {
     let f = Fixture::new();
     let file = f.path("state/cloud.json");

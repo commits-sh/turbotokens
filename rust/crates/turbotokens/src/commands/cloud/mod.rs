@@ -12,8 +12,8 @@ use turbotokens_adapter_all::cloud::{Counts, Ledger, RequestTotals, Source, stat
 
 use super::{chat_import::estimator, limits};
 use crate::{
-    Align, Result, SimpleTable, cli::SharedArgs, cli_error, format_number, http, print_json_or_jq,
-    terminal_style,
+    Align, Result, SimpleTable, TimestampMs, cli::SharedArgs, cli_error, format_number, http,
+    parse_ts_timestamp, print_json_or_jq, terminal_style,
 };
 use state::State;
 
@@ -155,6 +155,18 @@ struct Page<T> {
 enum PageEnd {
     Complete,
     Incomplete(crate::CliError),
+}
+
+fn timestamp(value: &Value) -> Option<TimestampMs> {
+    if let Some(n) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) {
+        let ms = if n < 1e11 { n * 1000.0 } else { n };
+        if !(1.0..253402300800000.0).contains(&ms) {
+            return None;
+        }
+        Some(TimestampMs::from_millis(ms as i64))
+    } else {
+        parse_ts_timestamp(value.as_str()?)
+    }
 }
 
 fn identifier(item: &Value) -> Option<&str> {
@@ -407,9 +419,15 @@ impl<'a> Client<'a> {
                     if !listed.insert(id.to_owned()) || active.contains(id) {
                         continue;
                     }
+                    // A placeholder must not freeze an answer in the cache.
+                    // Keep the original precision for valid revisions.
                     let stamp = item
                         .get("update_time")
-                        .filter(|v| !v.is_null())
+                        .filter(|v| {
+                            timestamp(v).is_some_and(|time| {
+                                (1..253402300800000).contains(&time.as_millis())
+                            })
+                        })
                         .map(Value::to_string);
                     let Some((key, revision)) =
                         state.pending(self.source, &self.account, id, stamp.as_deref())

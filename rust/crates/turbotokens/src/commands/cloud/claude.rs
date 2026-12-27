@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use turbotokens_adapter_all::cloud::{Counts, RequestTotals};
 
-use super::{super::chat_import::normalize_model, Rows};
-use crate::{TimestampMs, format_date, parse_ts_timestamp};
+use super::{super::chat_import::normalize_model, Rows, timestamp};
+use crate::{TimestampMs, format_date};
 
 type Models = BTreeMap<String, Counts>;
 
@@ -97,18 +97,6 @@ enum Usage {
     },
     Result(Models),
     Other,
-}
-
-fn timestamp(value: &Value) -> Option<TimestampMs> {
-    if let Some(n) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) {
-        let ms = if n < 1e11 { n * 1000.0 } else { n };
-        if !(1.0..253402300800000.0).contains(&ms) {
-            return None;
-        }
-        Some(TimestampMs::from_millis(ms as i64))
-    } else {
-        parse_ts_timestamp(value.as_str()?)
-    }
 }
 
 fn model(raw: &str) -> String {
