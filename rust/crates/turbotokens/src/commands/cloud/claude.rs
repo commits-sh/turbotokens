@@ -143,6 +143,10 @@ impl History {
             .is_some_and(|n| self.seen.is_empty() || self.latest.is_some_and(|latest| latest < n))
     }
 
+    pub fn only_unnumbered_usage(&self) -> bool {
+        self.latest_usage.is_none() && self.events.iter().any(|e| e.usage.has_tokens())
+    }
+
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
         let before = self.seen.len();
         for event in &page {

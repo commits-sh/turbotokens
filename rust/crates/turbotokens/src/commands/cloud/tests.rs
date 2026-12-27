@@ -2150,6 +2150,19 @@ fn claude_unread_listing_needs_numbered_progress_before_caching_a_retry() {
         let err = run(vec![profile(), current.clone(), history(None, 2)]).err();
         assert!(err.is_some_and(|e| e.to_string().contains("session history")));
         assert_eq!(fs::read(&path).ok(), saved);
+        // A numbered system event does not date an unnumbered counter.
+        let mixed = json!({"data":[
+            {"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":2}}}},
+            {"sequence_num":retry,"payload":{"type":"system"}}
+        ]});
+        let err = run(vec![
+            profile(),
+            current.clone(),
+            (EVENTS, 200, mixed.to_string()),
+        ])
+        .err();
+        assert!(err.is_some_and(|e| e.to_string().contains("session history")));
+        assert_eq!(fs::read(&path).ok(), saved);
         assert!(path.with_extension("pending").is_file());
         assert!(run(vec![profile(), list(Some(retry - 1))]).is_err());
 

@@ -438,9 +438,11 @@ impl<'a> Client<'a> {
             // message or result survived a partial history response.
             // A listing repeated after an interrupted scan still describes
             // the target, not the events actually returned. An older stream
-            // with no event numbers cannot clear that pending target.
+            // with no event numbers cannot clear that pending target. A
+            // system event alone cannot date an unnumbered counter either.
             if history.behind(listed)
                 || history.latest < unread
+                || (unread.is_some() && history.only_unnumbered_usage())
                 || history.latest < prior.and_then(|s| s.event_sequence)
                 || history.latest_usage < prior.and_then(|s| s.usage_sequence)
             {
