@@ -149,6 +149,26 @@ impl History {
             .any(|e| e.sequence.is_none() && e.usage.has_tokens())
     }
 
+    // Overlapping pages may drop the sequence on a copy of a numbered edit.
+    // Keep its position during replay. A changed counter or time is not a copy.
+    pub fn remove_unnumbered_copies(&mut self) {
+        let mut numbered = HashMap::new();
+        self.events.retain(|event| {
+            let Some(id) = &event.event_id else {
+                return true;
+            };
+            if event.sequence.is_some() {
+                numbered
+                    .entry(id.clone())
+                    .or_insert_with(|| (event.timestamp, event.usage.clone()));
+                return true;
+            }
+            numbered
+                .get(id)
+                .is_none_or(|(time, usage)| *time != event.timestamp || *usage != event.usage)
+        });
+    }
+
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
         let before = self.seen.len();
         for event in &page {

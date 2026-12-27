@@ -440,6 +440,10 @@ impl<'a> Client<'a> {
             // the target, not the events actually returned. An older stream
             // with no event numbers cannot clear that pending target. A
             // system event alone cannot date an unnumbered counter either.
+            if unread.is_some() && history.latest_usage.is_some() && history.has_unnumbered_tokens()
+            {
+                history.remove_unnumbered_copies();
+            }
             let unnumbered_retry = unread.is_some() && history.has_unnumbered_tokens();
             if history.behind(listed)
                 || history.latest < unread

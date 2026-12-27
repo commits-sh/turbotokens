@@ -2118,6 +2118,42 @@ fn claude_keeps_latest_listing_even_before_the_first_saved_session() {
 }
 
 #[test]
+fn claude_confirms_numbered_edits_with_unnumbered_copies() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    const NEXT: &str = "/v1/code/sessions/work/events?limit=500&cursor=more";
+    let list = |n| {
+        let session = json!({"id":"work","last_event_sequence_num":n,"session_status":"completed"});
+        (LIST, 200, json!({"data":[session]}).to_string())
+    };
+    let result = |input| {
+        json!({"event_id":"same","sequence_num":6,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
+    };
+    let page = |data: Vec<Value>| (EVENTS, 200, json!({"data":data}).to_string());
+    for paged in [false, true] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let run = |steps| scan(&file, Source::Claude, steps);
+        let seed = run(vec![profile(), list(6), page(vec![result(10)])]).unwrap();
+        assert_eq!(total(&seed), 10);
+        assert!(run(vec![profile(), list(12), (EVENTS, 503, String::new())]).is_err());
+        let system = json!({"sequence_num":12,"payload":{"type":"system"}});
+        let mut copy = result(14);
+        copy.as_object_mut().unwrap().remove("sequence_num");
+        let mut steps = vec![profile(), list(12)];
+        if paged {
+            let first = json!({"data":[system,result(14)],"next_cursor":"more"});
+            steps.push((EVENTS, 200, first.to_string()));
+            steps.push((NEXT, 200, json!({"data":[copy]}).to_string()));
+        } else {
+            steps.push(page(vec![system, result(14), copy]));
+        }
+        assert_eq!(total(&run(steps).unwrap()), 14);
+        assert_eq!(total(&run(vec![profile(), list(12)]).unwrap()), 14);
+    }
+}
+
+#[test]
 fn claude_retries_growth_beyond_a_repeated_usage_position() {
     const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
     let list = |n| {
