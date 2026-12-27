@@ -439,6 +439,173 @@ fn interruption_reopens_checkpoint_and_only_replaces_changed_chats() {
     assert_eq!(total(&revised), 16);
 }
 
+const NEXT_CHATS: &str = "/conversations?offset=1&limit=28&order=updated";
+const NEXT_ARCHIVE: &str = "/conversations?offset=1&limit=28&order=updated&is_archived=true";
+
+fn chat_page(path: &'static str, page: Value) -> (&'static str, u16, String) {
+    (path, 200, page.to_string())
+}
+
+fn chat_reply(path: &'static str) -> (&'static str, u16, String) {
+    let tree = json!({"create_time":1700000000,"mapping":{
+        "q":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
+        "r":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["ok"]}}}
+    }});
+    (path, 200, tree.to_string())
+}
+
+#[test]
+fn chat_lists_follow_short_pages_and_count_a_moving_chat_only_once() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let ledger = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            chat_page(CHATS, json!({"items":[{"id":"a"}],"has_more":true})),
+            chat_reply("/conversation/a"),
+            chat_page(NEXT_CHATS, json!({"items":[{"id":"b"}],"has_more":false})),
+            chat_reply("/conversation/b"),
+            // The first archived conversation also appeared on the active list.
+            chat_page(
+                ARCHIVE,
+                json!({"items":[{"id":"b"}],"has_more":true,"total":1}),
+            ),
+            chat_page(NEXT_ARCHIVE, json!({"items":[{"id":"c"}],"total":2})),
+            chat_reply("/conversation/c"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(ledger.sessions.len(), 3);
+    assert_eq!(total(&ledger), 6);
+}
+
+#[test]
+fn chat_lists_reject_empty_or_replayed_tails_and_resume_from_saved_details() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let first = chat_page(
+        CHATS,
+        json!({"items":[{"id":"a","update_time":1}],"total":2}),
+    );
+    let archive = chat_page(ARCHIVE, json!({"items":[]}));
+    for tail in [json!({"items":[]}), json!({"items":[{"id":"a"}],"total":2})] {
+        let mut script = vec![first.clone()];
+        if !file.exists() {
+            script.push(chat_reply("/conversation/a"));
+        }
+        script.extend([chat_page(NEXT_CHATS, tail), archive.clone()]);
+        let error = scan(&file, Source::ChatGPT, script).err().unwrap();
+        assert!(error.to_string().contains("invalid"));
+        let saved = turbotokens_adapter_all::cloud::read(&file)
+            .unwrap()
+            .unwrap();
+        assert_eq!(total(&saved), 2);
+    }
+    let ledger = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            first,
+            chat_page(NEXT_CHATS, json!({"items":[{"id":"b"}]})),
+            chat_reply("/conversation/b"),
+            archive,
+        ],
+    )
+    .unwrap();
+    assert_eq!(total(&ledger), 4);
+}
+
+#[test]
+fn chat_lists_distinguish_an_empty_probe_from_a_missing_page() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let archive = chat_page(ARCHIVE, json!({"items":[]}));
+    let full = json!({"items":vec![json!({"id":"a","update_time":1});28]});
+    let after_full = "/conversations?offset=28&limit=28&order=updated";
+    let ledger = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            chat_page(CHATS, full.clone()),
+            chat_reply("/conversation/a"),
+            chat_page(after_full, json!({"items":[]})),
+            archive.clone(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(total(&ledger), 2);
+    let mut terminal = full;
+    terminal["has_more"] = json!(false);
+    scan(
+        &file,
+        Source::ChatGPT,
+        vec![chat_page(CHATS, terminal), archive.clone()],
+    )
+    .unwrap();
+    let error = scan(
+        &file,
+        Source::ChatGPT,
+        vec![
+            chat_page(
+                CHATS,
+                json!({"items":[{"id":"a","update_time":1}],"has_more":true}),
+            ),
+            chat_page(NEXT_CHATS, json!({"items":[]})),
+            archive,
+        ],
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("invalid"));
+}
+
+#[test]
+fn chat_lists_reject_malformed_continuation_signals() {
+    let f = Fixture::new();
+    for page in [
+        json!({"items":[],"has_more":"true"}),
+        json!({"items":[],"total":-1}),
+    ] {
+        let error = scan(
+            &f.path("state/cloud.json"),
+            Source::ChatGPT,
+            vec![chat_page(CHATS, page)],
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("invalid"));
+    }
+}
+
+#[test]
+fn chat_lists_only_tolerate_unsupported_archives_at_the_start() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let active = chat_page(CHATS, json!({"items":[]}));
+    for status in [400, 404, 422] {
+        scan(
+            &file,
+            Source::ChatGPT,
+            vec![active.clone(), (ARCHIVE, status, String::new())],
+        )
+        .unwrap();
+        let mut script = vec![
+            active.clone(),
+            chat_page(
+                ARCHIVE,
+                json!({"items":[{"id":"a","update_time":1}],"total":2}),
+            ),
+        ];
+        if !file.exists() {
+            script.push(chat_reply("/conversation/a"));
+        }
+        script.push((NEXT_ARCHIVE, status, String::new()));
+        let error = scan(&file, Source::ChatGPT, script).err().unwrap();
+        assert!(error.to_string().contains(&format!("HTTP {status}")));
+    }
+}
+
 #[test]
 fn errors_are_actionable_and_private() {
     for (status, expected) in [(401, "expired"), (403, "refused"), (200, "invalid")] {

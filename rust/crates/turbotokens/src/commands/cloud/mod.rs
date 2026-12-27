@@ -150,6 +150,13 @@ struct Page<T> {
     has_more: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct ConversationPage {
+    items: Vec<Value>,
+    total: Option<u64>,
+    has_more: Option<bool>,
+}
+
 // A missing or malformed page invalidates this history only. Propagate
 // service, authentication and transport failures to stop the whole scan.
 enum PageEnd {
@@ -366,30 +373,34 @@ impl<'a> Client<'a> {
     }
 
     fn chats(&self, state: &mut State) -> Result<()> {
+        const LIMIT: usize = 28;
         let mut incomplete = false;
         eprintln!("Checking ChatGPT conversations…");
-        let mut visited = HashSet::new();
+        let mut active = HashSet::new();
         let mut changed = 0;
         for archived in [false, true] {
             let suffix = if archived { "&is_archived=true" } else { "" };
             let mut offset = 0;
+            let mut expected = None;
+            let mut promised = false;
+            let mut listed = HashSet::new();
             loop {
-                let path = format!("/conversations?offset={offset}&limit=28&order=updated{suffix}");
+                let path =
+                    format!("/conversations?offset={offset}&limit={LIMIT}&order=updated{suffix}");
                 let data = match self.get(&path) {
                     Ok(data) => data,
-                    Err(400 | 404 | 422) if archived => break,
+                    Err(400 | 404 | 422) if archived && offset == 0 => break,
                     Err(status) => return Err(self.error(status)),
                 };
-                let page: Value =
-                    serde_json::from_slice(&data).map_err(|_| self.invalid("JSON"))?;
-                let items = page["items"]
-                    .as_array()
-                    .ok_or_else(|| self.invalid("conversation metadata"))?;
-                let before = visited.len();
-                for item in items {
+                let page: ConversationPage = serde_json::from_slice(&data)
+                    .map_err(|_| self.invalid("conversation metadata"))?;
+                let before = listed.len();
+                for item in &page.items {
                     let id =
                         identifier(item).ok_or_else(|| self.invalid("conversation identifier"))?;
-                    if !visited.insert(id.to_owned()) {
+                    // Moving a chat to the archive advances that list, but
+                    // its detail only needs to be fetched once per scan.
+                    if !listed.insert(id.to_owned()) || active.contains(id) {
                         continue;
                     }
                     let stamp = item
@@ -421,17 +432,27 @@ impl<'a> Client<'a> {
                     }
                     state.commit(self.source, key, revision, rows)?;
                 }
-                offset += items.len() as u64;
-                if items.is_empty()
-                    || page["total"]
-                        .as_u64()
-                        .map_or(items.len() < 28, |n| offset >= n)
-                {
+                offset += page.items.len() as u64;
+                // A short page can explicitly promise another page. Keep
+                // the last reported total if a later page omits it.
+                expected = page.total.or(expected);
+                let more = page.has_more == Some(true) || expected.is_some_and(|n| offset < n);
+                // Without either marker a full page warrants a probe. Only
+                // that probe can legitimately return an empty next page.
+                let probe =
+                    page.has_more.is_none() && expected.is_none() && page.items.len() >= LIMIT;
+                if before == listed.len() && (promised || more || probe) {
+                    incomplete = true;
                     break;
                 }
-                if before == visited.len() {
-                    return Err(self.invalid("pagination data"));
+                if !more && !probe {
+                    incomplete |= expected.is_some_and(|n| (listed.len() as u64) < n);
+                    break;
                 }
+                promised = more;
+            }
+            if !archived {
+                active = listed;
             }
         }
         if incomplete {
