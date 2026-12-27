@@ -143,8 +143,10 @@ impl History {
             .is_some_and(|n| self.seen.is_empty() || self.latest.is_some_and(|latest| latest < n))
     }
 
-    pub fn only_unnumbered_usage(&self) -> bool {
-        self.latest_usage.is_none() && self.events.iter().any(|e| e.usage.has_tokens())
+    pub fn has_unnumbered_tokens(&self) -> bool {
+        self.events
+            .iter()
+            .any(|e| e.sequence.is_none() && e.usage.has_tokens())
     }
 
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {
@@ -289,6 +291,22 @@ impl TryFrom<Value> for Event {
             usage,
         })
     }
+}
+
+// Day changes alone do not increase the counters of a model.
+pub(super) fn usage_increased(prior: &Session, rows: &Rows) -> bool {
+    let mut previous = Models::new();
+    for day in &prior.rows {
+        *previous.entry(day.model.clone()).or_default() += day.usage.counts;
+    }
+    let mut current = Models::new();
+    for ((_, model), usage) in rows {
+        *current.entry(model.clone()).or_default() += usage.counts;
+    }
+    current.into_iter().any(|(model, counts)| {
+        let saved = previous.get(&model).copied().unwrap_or_default();
+        maximum(saved, counts) != saved
+    })
 }
 
 fn maximum(a: Counts, b: Counts) -> Counts {

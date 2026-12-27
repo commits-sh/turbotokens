@@ -2118,6 +2118,35 @@ fn claude_keeps_latest_listing_even_before_the_first_saved_session() {
 }
 
 #[test]
+fn claude_retries_growth_beyond_a_repeated_usage_position() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    let list = |n| {
+        let session = json!({"id":"work","last_event_sequence_num":n,"session_status":"completed"});
+        (LIST, 200, json!({"data":[session]}).to_string())
+    };
+    let result = |n, input| {
+        json!({"sequence_num":n,"created_at":1700000000+input,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
+    };
+    let events = |data: Vec<Value>| (EVENTS, 200, json!({"data":data}).to_string());
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let old = result(Some(6), 10);
+    let system = json!({"sequence_num":12,"payload":{"type":"system"}});
+    let seed = run(vec![profile(), list(6), events(vec![old.clone()])]).unwrap();
+    assert_eq!(total(&seed), 10);
+    let saved = fs::read(&file).unwrap();
+    assert!(run(vec![profile(), list(12), (EVENTS, 503, String::new())]).is_err());
+    let mixed = events(vec![old.clone(), result(None, 16), system.clone()]);
+    assert!(run(vec![profile(), list(12), mixed]).is_err());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    let repair = events(vec![old, result(Some(11), 22), system]);
+    assert_eq!(total(&run(vec![profile(), list(12), repair]).unwrap()), 22);
+    assert_eq!(total(&run(vec![profile(), list(12)]).unwrap()), 22);
+}
+
+#[test]
 fn claude_unread_listing_needs_numbered_progress_before_caching_a_retry() {
     const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
     let list = |n| {

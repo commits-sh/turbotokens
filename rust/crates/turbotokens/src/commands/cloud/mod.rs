@@ -440,9 +440,10 @@ impl<'a> Client<'a> {
             // the target, not the events actually returned. An older stream
             // with no event numbers cannot clear that pending target. A
             // system event alone cannot date an unnumbered counter either.
+            let unnumbered_retry = unread.is_some() && history.has_unnumbered_tokens();
             if history.behind(listed)
                 || history.latest < unread
-                || (unread.is_some() && history.only_unnumbered_usage())
+                || (unnumbered_retry && history.latest_usage.is_none())
                 || history.latest < prior.and_then(|s| s.event_sequence)
                 || history.latest_usage < prior.and_then(|s| s.usage_sequence)
             {
@@ -455,7 +456,14 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             };
-            if replay.rows.is_empty() && state.has_counts(&key) {
+            // A repeated usage position cannot confirm a larger unnumbered
+            // tail. Leave the saved session intact for the next normal scan.
+            let repeated = unnumbered_retry
+                && prior.is_some_and(|saved| {
+                    history.latest_usage == saved.usage_sequence
+                        && claude::usage_increased(saved, &replay.rows)
+                });
+            if repeated || (replay.rows.is_empty() && state.has_counts(&key)) {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
