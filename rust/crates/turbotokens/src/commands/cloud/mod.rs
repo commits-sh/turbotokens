@@ -4,7 +4,10 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
@@ -174,14 +177,21 @@ fn chat_object<'a, T: Deserialize<'a>>(data: &'a [u8]) -> Option<T> {
     serde_json::from_slice(data).ok()
 }
 
-fn chat_revision(raw: &RawValue) -> Option<&str> {
+fn chat_revision(raw: &RawValue) -> Option<Cow<'_, str>> {
     // Validate the date, but hash its original JSON. Distinct decimal
     // timestamps can round to the same floating-point number.
     let value: Value = serde_json::from_str(raw.get()).ok()?;
     let time = timestamp(&value)?;
-    (1..253402300800000)
-        .contains(&time.as_millis())
-        .then_some(raw.get())
+    if !(1..253402300800000).contains(&time.as_millis()) {
+        return None;
+    }
+    // An older snapshot may have rounded a decimal to the exact spelling
+    // of a later edit. Recheck it once, keeping integer and string cache hits.
+    Some(if value.is_f64() {
+        Cow::Owned(format!("decimal:{}", raw.get()))
+    } else {
+        Cow::Borrowed(raw.get())
+    })
 }
 
 // A missing or malformed page invalidates this history only. Propagate
@@ -464,7 +474,7 @@ impl<'a> Client<'a> {
                     }
                     let stamp = item.update_time.and_then(chat_revision);
                     let Some((key, revision)) =
-                        state.pending(self.source, &self.account, id, stamp)
+                        state.pending(self.source, &self.account, id, stamp.as_deref())
                     else {
                         continue;
                     };

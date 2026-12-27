@@ -447,9 +447,13 @@ fn chat_page(path: &'static str, page: Value) -> (&'static str, u16, String) {
 }
 
 fn chat_reply(path: &'static str) -> (&'static str, u16, String) {
+    chat_reply_with_text(path, "ok")
+}
+
+fn chat_reply_with_text(path: &'static str, text: &str) -> (&'static str, u16, String) {
     let tree = json!({"create_time":1700000000,"mapping":{
         "q":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
-        "r":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":["ok"]}}}
+        "r":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":[text]}}}
     }});
     (path, 200, tree.to_string())
 }
@@ -1226,15 +1230,54 @@ fn chat_metadata_rejects_positional_arrays() {
 }
 
 #[test]
+fn rounded_chat_checkpoints_need_one_successful_decimal_read() {
+    for (before, current, recheck) in [
+        ("1699999999.999999999", "1700000000.0", true),
+        ("1700000000.099999999", "1700000000.1", true),
+        ("1700000000.1", "1700000000.1", true),
+        ("1700000000", "1700000000", false),
+        (r#""1700000000.1""#, r#""1700000000.1""#, false),
+    ] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let source = Source::ChatGPT;
+        // Earlier readers serialized a parsed number before saving its revision.
+        let old = serde_json::from_str::<Value>(before).unwrap().to_string();
+        assert_eq!(old, current);
+        let mut state = State::open(file.clone()).unwrap();
+        let (key, revision) = state
+            .pending(source, "fake-account", "a", Some(&old))
+            .unwrap();
+        let rows = estimator::chatgpt(chat_reply("/conversation/a").2.as_bytes()).unwrap();
+        state.commit(source, key, revision, rows).unwrap();
+        drop(state);
+
+        let page = (
+            CHATS,
+            200,
+            format!(r#"{{"items":[{{"id":"a","update_time":{current}}}]}}"#),
+        );
+        let archive = chat_page(ARCHIVE, json!({"items":[]}));
+        let mut requests = vec![page.clone()];
+        if recheck {
+            let saved = fs::read(&file).unwrap();
+            let failed = vec![page.clone(), ("/conversation/a", 500, String::new())];
+            assert!(scan(&file, source, failed).is_err());
+            assert_eq!(fs::read(&file).unwrap(), saved);
+            requests.push(chat_reply_with_text("/conversation/a", "abcdefghijklmnop"));
+        }
+        requests.push(archive.clone());
+        let recovered = scan(&file, source, requests).unwrap();
+        let cached = scan(&file, source, vec![page, archive]).unwrap();
+        assert_eq!(total(&recovered), if recheck { 5 } else { 2 });
+        assert_eq!(total(&cached), total(&recovered));
+    }
+}
+
+#[test]
 fn only_valid_chat_update_times_can_skip_a_second_detail_read() {
     let archive = (ARCHIVE, 200, json!({"items":[]}).to_string());
-    let detail = |text: &str| {
-        let body = json!({"create_time":1700000000,"mapping":{
-            "q":{"message":{"author":{"role":"user"},"content":{"parts":["abcd"]}}},
-            "r":{"parent":"q","message":{"author":{"role":"assistant"},"content":{"content_type":"text","parts":[text]}}}
-        }});
-        ("/conversation/a", 200, body.to_string())
-    };
+    let detail = |text: &str| chat_reply_with_text("/conversation/a", text);
     for (stamp, reusable) in [
         (Value::Null, false),
         (json!(true), false),
