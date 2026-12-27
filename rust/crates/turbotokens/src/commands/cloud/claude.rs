@@ -386,6 +386,7 @@ const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
 ];
 
 pub(super) type MessageKeys = BTreeMap<String, Vec<u64>>;
+pub(super) type MixedPositions = BTreeMap<String, BTreeMap<u64, Vec<u64>>>;
 pub(super) type MessagePositions = BTreeMap<String, Vec<u64>>;
 pub(super) type MessageCounts = BTreeMap<String, Vec<Counts>>;
 pub(super) type ResultSequences = BTreeMap<String, Vec<u64>>;
@@ -396,6 +397,7 @@ pub(super) struct Replay {
     pub message_counts: MessageCounts,
     pub message_positions: MessagePositions,
     pub fragment_positions: BTreeMap<u64, Vec<u64>>,
+    pub mixed_positions: MixedPositions,
     pub result_sequences: ResultSequences,
 }
 
@@ -458,6 +460,7 @@ pub(super) fn checked_replay(
     let mut result_sequences = ResultSequences::new();
     let mut messages = BTreeMap::<String, BTreeMap<u64, (u64, Counts)>>::new();
     let mut fragment_positions = BTreeMap::<u64, Vec<u64>>::new();
+    let mut mixed_positions = MixedPositions::new();
     let mut capacity = BTreeMap::new();
     let mut last_result = None;
     let mut restarted = false;
@@ -523,10 +526,19 @@ pub(super) fn checked_replay(
                 }
                 // An empty first fragment can place a later positive
                 // message before a reset. Drop zero-only keys after replay.
+                let hash = fingerprint(id);
+                if !numbered && let Some(n) = event.sequence {
+                    mixed_positions
+                        .entry(model.clone())
+                        .or_default()
+                        .entry(hash)
+                        .or_default()
+                        .push(n);
+                }
                 let entry = messages
                     .entry(model.clone())
                     .or_default()
-                    .entry(fingerprint(id))
+                    .entry(hash)
                     .or_insert((event.sequence.unwrap_or_default(), Counts::default()));
                 if numbered
                     && let Some(n) = event.sequence
@@ -644,41 +656,53 @@ pub(super) fn checked_replay(
             // A surviving ID can lose its first fragment across a reset,
             // or a later fragment carrying the maximum for just one field.
             let mut lost = BTreeMap::new();
-            if let Some(firsts) = prior.message_positions.get(model) {
-                for (i, key) in keys.iter().enumerate() {
-                    let Some(&(start, amount)) = current.get(key) else {
-                        continue;
-                    };
+            let firsts = prior.message_positions.get(model);
+            for (i, key) in keys.iter().enumerate() {
+                let Some(&(start, amount)) = current.get(key) else {
+                    continue;
+                };
+                // A timestamp-only event changes replay order but doesn't
+                // invalidate sequence evidence on the other replies.
+                let old = if let Some(firsts) = firsts {
                     let first = *firsts.get(i)?;
                     let extra = prior.fragment_positions.get(&first);
-                    if !numbered {
-                        // Don't discard the anchors on an ambiguous refresh.
-                        if extra.is_some() {
-                            return None;
-                        }
+                    if numbered && first == start && extra.is_none() {
                         continue;
                     }
-                    if first == start && extra.is_none() {
-                        continue;
+                    let mut slots = extra.cloned().unwrap_or_default();
+                    slots.push(first);
+                    slots
+                } else if let Some(slots) =
+                    prior.mixed_positions.get(model).and_then(|g| g.get(key))
+                {
+                    slots.clone()
+                } else {
+                    continue;
+                };
+                let positions = if numbered {
+                    fragment_positions.entry(start).or_default()
+                } else {
+                    mixed_positions
+                        .entry(model.clone())
+                        .or_default()
+                        .entry(*key)
+                        .or_default()
+                };
+                positions.sort_unstable();
+                let absent: Vec<_> = old
+                    .into_iter()
+                    .filter(|&n| (!numbered || n != start) && positions.binary_search(&n).is_err())
+                    .collect();
+                if let Some(&earliest) = absent.iter().min() {
+                    // Don't infer process membership from a mixed history.
+                    if restarted && (!numbered || firsts.is_none()) {
+                        return None;
                     }
-                    // Even a flat or growing refresh can hide a fragment
-                    // that becomes the maximum after a later correction.
-                    // Keep today's actual start distinct from the old slots.
-                    let positions = fragment_positions.entry(start).or_default();
-                    let old = std::iter::once(&first).chain(extra.into_iter().flatten());
-                    let absent: Vec<_> = old
-                        .copied()
-                        .filter(|&n| n != start && positions.binary_search(&n).is_err())
-                        .collect();
-                    if absent.is_empty() {
-                        if positions.is_empty() {
-                            fragment_positions.remove(&start);
-                        }
-                        continue;
-                    }
-                    let earliest = absent.iter().copied().min().unwrap_or(start);
                     let previous = *prior.message_counts.get(model)?.get(i)?;
-                    if earliest < start && capacity.range(earliest..start).next().is_some() {
+                    if numbered
+                        && earliest < start
+                        && capacity.range(earliest..start).next().is_some()
+                    {
                         lost.insert(*key, previous);
                     } else {
                         let delta = excess(previous, amount);
@@ -686,6 +710,7 @@ pub(super) fn checked_replay(
                             lost.insert(*key, delta);
                         }
                     }
+                    // A later correction can expose a missing earlier maximum.
                     positions.extend(absent);
                     positions.sort_unstable();
                     positions.dedup();
@@ -759,6 +784,14 @@ pub(super) fn checked_replay(
             }
         }
     }
+    fragment_positions.retain(|_, slots| !slots.is_empty());
+    mixed_positions.retain(|model, group| {
+        group.retain(|key, slots| {
+            slots.sort_unstable();
+            !slots.is_empty() && messages.get(model).is_some_and(|g| g.contains_key(key))
+        });
+        !group.is_empty()
+    });
     let mut message_keys = MessageKeys::new();
     let mut message_counts = MessageCounts::new();
     let mut message_positions = MessagePositions::new();
@@ -782,6 +815,7 @@ pub(super) fn checked_replay(
         message_counts,
         message_positions,
         fragment_positions,
+        mixed_positions,
         result_sequences,
     })
 }

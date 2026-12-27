@@ -148,6 +148,10 @@ pub struct Session {
     // Additional numbered fragments, indexed by the first position.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fragment_positions: BTreeMap<u64, Vec<u64>>,
+    // Known slots by model and salted fingerprint when the whole history
+    // can't be ordered by sequence. Never used to assign process boundaries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mixed_positions: BTreeMap<String, BTreeMap<u64, Vec<u64>>>,
     // Local sequence numbers of positive results grouped by normalized model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub result_sequences: BTreeMap<String, Vec<u64>>,

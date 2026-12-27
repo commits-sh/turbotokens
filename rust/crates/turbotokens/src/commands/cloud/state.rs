@@ -22,6 +22,7 @@ pub(super) struct Progress {
     pub message_counts: super::claude::MessageCounts,
     pub message_positions: super::claude::MessagePositions,
     pub fragment_positions: BTreeMap<u64, Vec<u64>>,
+    pub mixed_positions: super::claude::MixedPositions,
     pub result_sequences: super::claude::ResultSequences,
     pub listed_sequence: Option<u64>,
 }
@@ -181,6 +182,7 @@ impl State {
                 message_counts: progress.message_counts,
                 message_positions: progress.message_positions,
                 fragment_positions: progress.fragment_positions,
+                mixed_positions: progress.mixed_positions,
                 result_sequences: progress.result_sequences,
                 listed_sequence: progress.listed_sequence,
                 rows,
