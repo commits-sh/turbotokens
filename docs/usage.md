@@ -156,7 +156,7 @@ Unified reports include saved counts and apply the usual model prices, even offl
 
 The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains token counts by UTC day, source, model and pricing tier, the counting version, a random salt, and hashed session and change markers. Counts remain available across sign-in changes.
 
-While a newer Claude Code history is pending, a private `cloud.pending` file beside the snapshot stores the salt, hashed session keys and the latest sequence numbers. This prevents a stale listing from replacing the saved count after an interruption. The file disappears when all pending histories catch up. No sign-ins, messages, titles, URLs or raw identifiers are saved. Run `turbotokens cloud --forget` to remove both files locally without contacting either provider.
+While a newer Claude Code history is pending, a private `cloud.pending` file beside the snapshot stores the salt, hashed session keys and the latest sequence numbers. This prevents a stale listing from replacing the saved count after an interruption. If a retry returns events without sequence numbers, the last saved count stays in place until a numbered event reaches the pending sequence. The file disappears when all pending histories catch up. No sign-ins, messages, titles, URLs or raw identifiers are saved. Run `turbotokens cloud --forget` to remove both files locally without contacting either provider.
 
 ## Import chat exports
 

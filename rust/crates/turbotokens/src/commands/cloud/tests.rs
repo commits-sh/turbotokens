@@ -2118,6 +2118,49 @@ fn claude_keeps_latest_listing_even_before_the_first_saved_session() {
 }
 
 #[test]
+fn claude_unread_listing_needs_numbered_progress_before_caching_a_retry() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    let list = |n| {
+        let row = json!({"id":"work","last_event_sequence_num":n,"updated_at":1700000000});
+        (LIST, 200, json!({"data":[row]}).to_string())
+    };
+    let history = |n, input| {
+        let result = json!({"sequence_num":n,"created_at":1700000000,
+            "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}});
+        (EVENTS, 200, json!({"data":[result]}).to_string())
+    };
+    for (seed, retry) in [(false, 12), (true, 15)] {
+        let fixture = Fixture::new();
+        let path = fixture.path("state/cloud.json");
+        let run = |steps| scan(&path, Source::Claude, steps);
+        if seed {
+            let old = run(vec![profile(), list(None), history(None, 14)]).unwrap();
+            assert_eq!(total(&old), 14);
+        }
+        let saved = fs::read(&path).ok();
+        assert!(
+            run(vec![
+                profile(),
+                list(Some(12)),
+                (EVENTS, 503, String::new())
+            ])
+            .is_err()
+        );
+        let current = list(Some(retry));
+        let err = run(vec![profile(), current.clone(), history(None, 2)]).err();
+        assert!(err.is_some_and(|e| e.to_string().contains("session history")));
+        assert_eq!(fs::read(&path).ok(), saved);
+        assert!(path.with_extension("pending").is_file());
+        assert!(run(vec![profile(), list(Some(retry - 1))]).is_err());
+
+        let restored = run(vec![profile(), current.clone(), history(Some(retry), 8)]).unwrap();
+        assert_eq!(total(&restored), 8);
+        assert!(!path.with_extension("pending").exists());
+        assert_eq!(total(&run(vec![profile(), current]).unwrap()), 8);
+    }
+}
+
+#[test]
 fn claude_pending_listings_survive_interruption_but_not_a_completed_retry() {
     let f = Fixture::new();
     let file = f.path("state/cloud.json");

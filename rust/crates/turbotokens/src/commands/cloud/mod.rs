@@ -436,8 +436,11 @@ impl<'a> Client<'a> {
             }
             // The final system event alone cannot prove that the preceding
             // message or result survived a partial history response.
+            // A listing repeated after an interrupted scan still describes
+            // the target, not the events actually returned. An older stream
+            // with no event numbers cannot clear that pending target.
             if history.behind(listed)
-                || (listed.is_none() && history.latest < unread)
+                || history.latest < unread
                 || history.latest < prior.and_then(|s| s.event_sequence)
                 || history.latest_usage < prior.and_then(|s| s.usage_sequence)
             {
