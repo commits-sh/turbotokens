@@ -275,6 +275,7 @@ fn reverse_pages_restarts_helpers_uncovered_runs_and_repeated_fragments() {
         vec![
             profile(),
             list.clone(),
+            page2.clone(),
             (
                 "/v1/code/sessions/private-code/events?limit=500",
                 200,
@@ -285,7 +286,6 @@ fn reverse_pages_restarts_helpers_uncovered_runs_and_repeated_fragments() {
                 200,
                 tail.to_string(),
             ),
-            page2.clone(),
             (
                 "/v1/code/sessions/unfinished/events?limit=500",
                 200,
@@ -917,7 +917,7 @@ fn report_groups_days_and_marks_only_chat_estimates() {
                 )
             })
             .collect();
-        state.commit(source, key, revision, rows).unwrap();
+        state.commit(source, key, revision, None, rows).unwrap();
     }
     let ledger = &state.ledger;
     let monthly = report_json(group(ledger, false), false);
@@ -944,7 +944,7 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
         .pending(source, "test", "chat", Some("unchanged"))
         .unwrap();
     state
-        .commit(source, key.clone(), revision, Rows::new())
+        .commit(source, key.clone(), revision, None, Rows::new())
         .unwrap();
     let original = fs::read(&file).unwrap();
     assert!(State::open(file.clone()).is_err());
@@ -956,7 +956,7 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
             .is_some()
     );
     fs::write(file.with_extension("tmp"), b"partial").unwrap();
-    assert!(state.commit(source, key, None, Rows::new()).is_err());
+    assert!(state.commit(source, key, None, None, Rows::new()).is_err());
     drop(state);
     let _ = State::open(file.clone()).unwrap();
     assert_eq!(original, fs::read(&file).unwrap());
@@ -1106,6 +1106,90 @@ fn claude_marginal_rates_follow_requests_split_between_results_and_message_exces
 }
 
 #[test]
+fn an_older_claude_copy_cannot_hide_a_new_sequence_or_replace_newer_history() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    const NEXT: &str = "/v1/code/sessions?limit=100&cursor=more";
+    let old = json!({"id":"work","last_event_sequence_num":1});
+    let new = json!({"id":"work","last_event_sequence_num":0,"last_event_sequence":"2"});
+    let list = |data: Value| (LIST, 200, json!({"data":data}).to_string());
+    let history = |sequence, input| {
+        (
+            EVENTS,
+            200,
+            json!({"data":[{"sequence_num":sequence,"created_at":1700000000,
+            "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}]})
+            .to_string(),
+        )
+    };
+    for pages in [
+        vec![list(json!([old, new]))],
+        vec![
+            (
+                LIST,
+                200,
+                json!({"data":[old],"next_cursor":"more"}).to_string(),
+            ),
+            (NEXT, 200, list(json!([new])).2),
+        ],
+    ] {
+        let fixture = Fixture::new();
+        let file = fixture.path("state/cloud.json");
+        let run = |script| scan(&file, Source::Claude, script);
+        let first = run(vec![profile(), list(json!([old])), history(1, 17)]).unwrap();
+        assert_eq!(total(&first), 17);
+        let mut overlapping = vec![profile()];
+        overlapping.extend(pages);
+        // Interrupted before events. A cache hit on the older copy cannot
+        // make this a successful scan.
+        assert!(run(overlapping.clone()).is_err());
+        let mut retry = overlapping.clone();
+        retry.push(history(2, 34));
+        assert_eq!(total(&run(retry).unwrap()), 34);
+        assert_eq!(total(&run(overlapping).unwrap()), 34);
+        let saved = fs::read(&file).unwrap();
+        assert!(run(vec![profile(), list(json!([old])), history(1, 17)]).is_err());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+}
+
+#[test]
+fn overlapping_claude_pages_validate_the_whole_list_before_saving_a_history() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let run =
+        |sequence, input| {
+            scan(
+                &file,
+                Source::Claude,
+                vec![
+                profile(),
+                (LIST, 200, json!({"data":[
+                    {"id":"work","last_event_sequence_num":1,"updated_at":200}
+                ],"next_cursor":"p2"}).to_string()),
+                ("/v1/code/sessions?limit=100&cursor=p2", 200, json!({"data":[
+                    {"id":"work","last_event_sequence_num":2,"updated_at":100},
+                    {"id":"work","last_event_sequence_num":"0","last_event_sequence":"2"}
+                ]}).to_string()),
+                ("/v1/code/sessions/work/events?limit=500", 200, json!({"data":[
+                    {"sequence_num":sequence,"created_at":1700000000,
+                     "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}
+                ]}).to_string()),
+            ],
+            )
+        };
+    let error = run(1, 17).err().unwrap();
+    assert!(error.to_string().contains("session history"));
+    assert!(
+        State::open(file.clone())
+            .unwrap()
+            .ledger
+            .sessions
+            .is_empty()
+    );
+    assert_eq!(total(&run(2, 34).unwrap()), 34);
+}
+
+#[test]
 fn stale_or_truncated_claude_history_preserves_the_last_session_until_retry() {
     const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
     let f = Fixture::new();
@@ -1166,7 +1250,7 @@ fn stale_or_truncated_claude_history_preserves_the_last_session_until_retry() {
     let complete = scan(
         &file,
         Source::Claude,
-        vec![profile(), newest, first_page, next_page, older],
+        vec![profile(), newest, older, first_page, next_page],
     )
     .unwrap();
     assert_eq!(total(&complete), 140);
@@ -1249,7 +1333,7 @@ fn rounded_chat_checkpoints_need_one_successful_decimal_read() {
             .pending(source, "fake-account", "a", Some(&old))
             .unwrap();
         let rows = estimator::chatgpt(chat_reply("/conversation/a").2.as_bytes()).unwrap();
-        state.commit(source, key, revision, rows).unwrap();
+        state.commit(source, key, revision, None, rows).unwrap();
         drop(state);
 
         let page = (

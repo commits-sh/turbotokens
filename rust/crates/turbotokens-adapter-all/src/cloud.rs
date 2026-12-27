@@ -129,6 +129,10 @@ pub struct Session {
     pub rule: u8,
     // Fingerprint of the provider's change marker, never the timestamp itself.
     pub revision: Option<u64>,
+    // Highest numbered event actually read. Missing in older snapshots and
+    // in legacy histories with no numbered events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_sequence: Option<u64>,
     pub rows: Vec<Day>,
 }
 

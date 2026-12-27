@@ -26,6 +26,45 @@ pub(super) fn sequence(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
+// Keep only change markers while walking overlapping session pages.
+pub(super) struct Listing {
+    pub expected: Option<u64>,
+    updated: Option<TimestampMs>,
+    running: bool,
+    pub stamp: Option<String>,
+}
+
+impl Listing {
+    pub fn from_item(item: &Value) -> Self {
+        let running = matches!(
+            item["session_status"].as_str(),
+            Some("running" | "active" | "starting" | "in_progress")
+        );
+        let expected = ["last_event_sequence_num", "last_event_sequence"]
+            .iter()
+            .filter_map(|k| sequence(&item[k]))
+            .find(|&n| n > 0);
+        let updated = timestamp(&item["updated_at"]).or_else(|| timestamp(&item["last_event_at"]));
+        let stamp = expected.map(|n| format!("{running}:{n}")).or_else(|| {
+            ["last_event_at", "updated_at"]
+                .iter()
+                .map(|k| &item[k])
+                .find(|v| (v.is_number() && **v != 0) || v.as_str().is_some_and(|s| !s.is_empty()))
+                .map(|v| format!("{running}:{v}"))
+        });
+        Self {
+            expected,
+            updated,
+            running,
+            stamp,
+        }
+    }
+
+    pub fn supersedes(&self, prior: &Self) -> bool {
+        (self.expected, self.updated, self.running) > (prior.expected, prior.updated, prior.running)
+    }
+}
+
 #[derive(PartialEq, Eq, Hash)]
 enum EventKey {
     Sequence(u64),
@@ -37,7 +76,7 @@ enum EventKey {
 pub(super) struct History {
     pub events: Vec<Event>,
     seen: HashSet<EventKey>,
-    latest: Option<u64>,
+    pub latest: Option<u64>,
 }
 
 impl History {

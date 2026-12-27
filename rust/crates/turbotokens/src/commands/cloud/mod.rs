@@ -6,7 +6,7 @@ mod tests;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 
 use serde::{Deserialize, de::DeserializeOwned};
@@ -355,10 +355,13 @@ impl<'a> Client<'a> {
             .into();
         let mut changed = 0;
         let mut incomplete = None;
-        let mut visited = HashSet::new();
+        // A later page can supersede a cache hit or an apparently complete
+        // history. Resolve duplicates before starting any event downloads.
+        let mut order = Vec::new();
+        let mut listings: HashMap<String, claude::Listing> = HashMap::new();
         let mut bridges = HashSet::new();
         let finished = self.pages("/v1/code/sessions?limit=100", |items: Vec<Value>| {
-            let before = visited.len() + bridges.len();
+            let before = listings.len() + bridges.len();
             for item in items {
                 if item["environment_kind"] == "bridge" {
                     if let Some(id) = identifier(&item) {
@@ -367,53 +370,54 @@ impl<'a> Client<'a> {
                     continue;
                 }
                 let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
-                if !visited.insert(id.to_owned()) {
-                    continue;
+                let listing = claude::Listing::from_item(&item);
+                if let Some(prior) = listings.get_mut(id) {
+                    if listing.supersedes(prior) {
+                        *prior = listing;
+                    }
+                } else {
+                    order.push(id.to_owned());
+                    listings.insert(id.to_owned(), listing);
                 }
-                let running = matches!(
-                    item["session_status"].as_str(),
-                    Some("running" | "active" | "starting" | "in_progress")
-                );
-                let expected = ["last_event_sequence_num", "last_event_sequence"]
-                    .iter()
-                    .filter_map(|k| claude::sequence(&item[k]))
-                    .find(|&n| n > 0);
-                let stamp = expected.map(|n| format!("{running}:{n}")).or_else(|| {
-                    ["last_event_at", "updated_at"]
-                        .iter()
-                        .map(|k| &item[k])
-                        .find(|v| !v.is_null() && **v != 0 && **v != "")
-                        .map(|v| format!("{running}:{v}"))
-                });
-                let Some((key, revision)) =
-                    state.pending(self.source, &self.account, id, stamp.as_deref())
-                else {
-                    continue;
-                };
-                changed += 1;
-                eprintln!("Reading Claude Code cloud session {changed}…");
-                let mut history = claude::History::default();
-                let end = self.pages(
-                    &format!("/v1/code/sessions/{id}/events?limit=500"),
-                    |page| Ok(history.append_page(page)),
-                )?;
-                if let PageEnd::Incomplete(error) = end {
-                    incomplete.get_or_insert(error);
-                    continue;
-                }
-                if history.behind(expected) {
-                    incomplete.get_or_insert_with(|| self.invalid("session history"));
-                    continue;
-                }
-                let rows = claude::replay(history.events);
-                if rows.is_empty() && state.has_counts(&key) {
-                    incomplete.get_or_insert_with(|| self.invalid("session history"));
-                    continue;
-                }
-                state.commit(self.source, key, revision, rows)?;
             }
-            Ok(visited.len() + bridges.len() > before)
+            Ok(listings.len() + bridges.len() > before)
         })?;
+        for id in order {
+            let listing = &listings[&id];
+            let Some((key, revision)) =
+                state.pending(self.source, &self.account, &id, listing.stamp.as_deref())
+            else {
+                continue;
+            };
+            changed += 1;
+            eprintln!("Reading Claude Code cloud session {changed}…");
+            let mut history = claude::History::default();
+            let end = self.pages(
+                &format!("/v1/code/sessions/{id}/events?limit=500"),
+                |page| Ok(history.append_page(page)),
+            )?;
+            if let PageEnd::Incomplete(error) = end {
+                incomplete.get_or_insert(error);
+                continue;
+            }
+            // The list itself can regress between scans. Even if a shorter
+            // history meets its marker, keep the last complete snapshot.
+            let saved = state
+                .ledger
+                .sessions
+                .get(&key)
+                .and_then(|s| s.event_sequence);
+            if history.behind(listing.expected) || history.latest < saved {
+                incomplete.get_or_insert_with(|| self.invalid("session history"));
+                continue;
+            }
+            let rows = claude::replay(history.events);
+            if rows.is_empty() && state.has_counts(&key) {
+                incomplete.get_or_insert_with(|| self.invalid("session history"));
+                continue;
+            }
+            state.commit(self.source, key, revision, history.latest, rows)?;
+        }
         if let PageEnd::Incomplete(error) = finished {
             return Err(error);
         }
@@ -497,7 +501,7 @@ impl<'a> Client<'a> {
                         incomplete |= state.has_counts(&key);
                         continue;
                     }
-                    state.commit(self.source, key, revision, rows)?;
+                    state.commit(self.source, key, revision, None, rows)?;
                 }
                 offset += items.len() as u64;
                 // Follow the latest count for pagination. A smaller count
