@@ -423,7 +423,10 @@ impl<'a> Client<'a> {
                 key,
                 revision,
                 history.latest,
-                listing.expected,
+                // A timestamp-only page does not revoke a numbered marker.
+                listing
+                    .expected
+                    .or_else(|| prior.and_then(|s| s.listed_sequence)),
                 rows,
             )?;
         }

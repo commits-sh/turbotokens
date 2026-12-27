@@ -1203,7 +1203,12 @@ fn a_trailing_system_event_cannot_validate_a_regressed_session_listing() {
         {"sequence_num":10,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":99}}}},
         {"sequence_num":15,"payload":{"type":"system"}}
     ]}).to_string());
-    let original = scan(&file, Source::Claude, vec![profile(), list(15), history]).unwrap();
+    let original = scan(
+        &file,
+        Source::Claude,
+        vec![profile(), list(15), history.clone()],
+    )
+    .unwrap();
     assert_eq!(total(&original), 99);
     let err = scan(&file, Source::Claude, vec![profile(), list(12)])
         .err()
@@ -1211,6 +1216,24 @@ fn a_trailing_system_event_cannot_validate_a_regressed_session_listing() {
     assert!(err.to_string().contains("listing"));
     let current = scan(&file, Source::Claude, vec![profile(), list(15)]).unwrap();
     assert_eq!(total(&current), 99);
+    let timestamp_only = (
+        LIST,
+        200,
+        json!({"data":[{"id":"work","updated_at":1700000000}]}).to_string(),
+    );
+    let unnumbered = scan(
+        &file,
+        Source::Claude,
+        vec![profile(), timestamp_only, history],
+    )
+    .unwrap();
+    assert_eq!(total(&unnumbered), 99);
+    let saved = fs::read(&file).unwrap();
+    let err = scan(&file, Source::Claude, vec![profile(), list(12)])
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("listing"));
+    assert_eq!(fs::read(&file).unwrap(), saved);
 }
 
 #[test]
