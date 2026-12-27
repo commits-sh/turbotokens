@@ -434,16 +434,15 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert(error);
                 continue;
             }
+            // Normalize before deciding how to order tied results, even
+            // when this read did not follow an interruption.
+            history.remove_unnumbered_copies();
             // The final system event alone cannot prove that the preceding
             // message or result survived a partial history response.
             // A listing repeated after an interrupted scan still describes
             // the target, not the events actually returned. An older stream
             // with no event numbers cannot clear that pending target. A
             // system event alone cannot date an unnumbered counter either.
-            if unread.is_some() && history.latest_usage.is_some() && history.has_unnumbered_tokens()
-            {
-                history.remove_unnumbered_copies();
-            }
             let unnumbered_retry = unread.is_some() && history.has_unnumbered_tokens();
             if history.behind(listed)
                 || history.latest < unread

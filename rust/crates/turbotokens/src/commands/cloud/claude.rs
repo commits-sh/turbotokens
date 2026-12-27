@@ -149,24 +149,42 @@ impl History {
             .any(|e| e.sequence.is_none() && e.usage.has_tokens())
     }
 
-    // Overlapping pages may drop the sequence on a copy of a numbered edit.
-    // Keep its position during replay. A changed counter or time is not a copy.
+    // Overlapping pages may return the same event with and without its
+    // position, in either order. Remove only exact unnumbered copies.
     pub fn remove_unnumbered_copies(&mut self) {
+        // A zero can order a reset even though it cannot advance latest_usage.
+        if !self
+            .events
+            .iter()
+            .any(|e| e.sequence.is_none() && e.event_id.is_some())
+        {
+            return;
+        }
         let mut numbered = HashMap::new();
-        self.events.retain(|event| {
-            let Some(id) = &event.event_id else {
-                return true;
-            };
-            if event.sequence.is_some() {
-                numbered
-                    .entry(id.clone())
-                    .or_insert_with(|| (event.timestamp, event.usage.clone()));
-                return true;
+        for event in &self.events {
+            if event.sequence.is_some()
+                && let Some(id) = &event.event_id
+            {
+                numbered.entry(id).or_insert(event);
             }
-            numbered
-                .get(id)
-                .is_none_or(|(time, usage)| *time != event.timestamp || *usage != event.usage)
-        });
+        }
+        // Borrow the projected counters instead of cloning whole model maps.
+        let copies: Vec<_> = self
+            .events
+            .iter()
+            .map(|event| {
+                event.sequence.is_none()
+                    && event
+                        .event_id
+                        .as_ref()
+                        .and_then(|id| numbered.get(id))
+                        .is_some_and(|other| {
+                            other.timestamp == event.timestamp && other.usage == event.usage
+                        })
+            })
+            .collect();
+        let mut copies = copies.into_iter();
+        self.events.retain(|_| copies.next() != Some(true));
     }
 
     pub fn append_page(&mut self, mut page: Vec<Event>) -> bool {

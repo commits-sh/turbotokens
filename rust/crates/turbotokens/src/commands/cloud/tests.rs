@@ -2130,26 +2130,54 @@ fn claude_confirms_numbered_edits_with_unnumbered_copies() {
         "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
     };
     let page = |data: Vec<Value>| (EVENTS, 200, json!({"data":data}).to_string());
-    for paged in [false, true] {
+    for (paged, copy_first) in [(false, false), (false, true), (true, false), (true, true)] {
         let fixture = Fixture::new();
         let file = fixture.path("state/cloud.json");
         let run = |steps| scan(&file, Source::Claude, steps);
         let seed = run(vec![profile(), list(6), page(vec![result(10)])]).unwrap();
         assert_eq!(total(&seed), 10);
         assert!(run(vec![profile(), list(12), (EVENTS, 503, String::new())]).is_err());
-        let system = json!({"sequence_num":12,"payload":{"type":"system"}});
-        let mut copy = result(14);
-        copy.as_object_mut().unwrap().remove("sequence_num");
-        let mut steps = vec![profile(), list(12)];
-        if paged {
-            let first = json!({"data":[system,result(14)],"next_cursor":"more"});
-            steps.push((EVENTS, 200, first.to_string()));
-            steps.push((NEXT, 200, json!({"data":[copy]}).to_string()));
-        } else {
-            steps.push(page(vec![system, result(14), copy]));
+        // 14 then 16 at the same time is cumulative. A zero between
+        // them proves a restart, so the total must instead be 14 + 16.
+        for (position, expected) in [(12, 14), (13, 16), (14, 30)] {
+            let reset = position == 14;
+            let mut numbered = result(if reset { 0 } else { 14 });
+            if reset {
+                numbered["event_id"] = json!("reset");
+                numbered["sequence_num"] = json!(9);
+            }
+            let mut copy = numbered.clone();
+            copy.as_object_mut().unwrap().remove("sequence_num");
+            let (one, two) = if copy_first {
+                (copy, numbered)
+            } else {
+                (numbered, copy)
+            };
+            let mut tail = vec![two];
+            if position >= 13 {
+                let mut later = result(16);
+                later["event_id"] = json!("later");
+                later["sequence_num"] = json!(11);
+                tail.push(later);
+            }
+            if reset {
+                tail.push(result(14));
+            }
+            let mut steps = vec![profile(), list(position)];
+            let system = json!({"sequence_num":position,"payload":{"type":"system"}});
+            let mut data = vec![system, one];
+            if paged {
+                let first = json!({"data":data,"next_cursor":"more"});
+                steps.push((EVENTS, 200, first.to_string()));
+                steps.push((NEXT, 200, json!({"data":tail}).to_string()));
+            } else {
+                data.extend(tail);
+                steps.push(page(data));
+            }
+            assert_eq!(total(&run(steps).unwrap()), expected);
+            let cached = run(vec![profile(), list(position)]).unwrap();
+            assert_eq!(total(&cached), expected);
         }
-        assert_eq!(total(&run(steps).unwrap()), 14);
-        assert_eq!(total(&run(vec![profile(), list(12)]).unwrap()), 14);
     }
 }
 
