@@ -1304,7 +1304,9 @@ fn a_system_tail_does_not_hide_a_missing_usage_event() {
             json!({"data":[
                 {"sequence_num":sequence,"created_at":1700000000,
                  "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}},
-                {"sequence_num":6,"payload":{"type":"system"}}
+                {"sequence_num":6,"created_at":1700000001,"payload":{"type":"result","modelUsage":{}}},
+            {"sequence_num":7,"created_at":1700000002,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":0}}}},
+            {"sequence_num":8,"payload":{"type":"system"}}
             ]})
             .to_string(),
         )

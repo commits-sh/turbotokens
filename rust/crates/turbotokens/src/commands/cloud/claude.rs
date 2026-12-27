@@ -117,7 +117,7 @@ impl History {
         for event in &page {
             let key = if let Some(number) = event.sequence {
                 self.latest = self.latest.max(Some(number));
-                if !matches!(event.usage, Usage::Other) {
+                if event.usage.has_tokens() {
                     self.latest_usage = self.latest_usage.max(Some(number));
                 }
                 EventKey::Sequence(number)
@@ -164,6 +164,18 @@ enum Usage {
     },
     Result(Models),
     Other,
+}
+
+impl Usage {
+    // A zero result still participates in process replay, but cannot prove
+    // the last message or result with token usage was returned.
+    fn has_tokens(&self) -> bool {
+        match self {
+            Self::Message { counts, .. } => *counts != Counts::default(),
+            Self::Result(models) => models.values().any(|counts| *counts != Counts::default()),
+            Self::Other => false,
+        }
+    }
 }
 
 fn model(raw: &str) -> String {
