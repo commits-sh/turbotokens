@@ -517,6 +517,51 @@ fn chat_lists_reject_empty_or_replayed_tails_and_resume_from_saved_details() {
 }
 
 #[test]
+fn chat_lists_keep_earlier_coverage_when_a_later_total_shrinks() {
+    for deleted in [false, true] {
+        let f = Fixture::new();
+        let file = f.path("state/cloud.json");
+        let active = chat_page(CHATS, json!({"items":[]}));
+        let head = |total| {
+            chat_page(
+                ARCHIVE,
+                json!({"items":[{"id":"a","update_time":1}],"total":total}),
+            )
+        };
+        let tail = chat_page(
+            NEXT_ARCHIVE,
+            json!({"items":[{"id":"c","update_time":1}],"total":2}),
+        );
+        let result = scan(
+            &file,
+            Source::ChatGPT,
+            vec![
+                active.clone(),
+                head(3),
+                chat_reply("/conversation/a"),
+                tail.clone(),
+                chat_reply("/conversation/c"),
+            ],
+        );
+        assert!(result.is_err());
+        // A fresh list can confirm a real deletion. Otherwise fetch only
+        // the missing conversation and keep both completed details.
+        let mut retry = vec![active, head(if deleted { 2 } else { 3 })];
+        if deleted {
+            retry.push(tail);
+        } else {
+            retry.push(chat_page(
+                NEXT_ARCHIVE,
+                json!({"items":[{"id":"b"},{"id":"c","update_time":1}]}),
+            ));
+            retry.push(chat_reply("/conversation/b"));
+        }
+        let ledger = scan(&file, Source::ChatGPT, retry).unwrap();
+        assert_eq!(ledger.sessions.len(), if deleted { 2 } else { 3 });
+    }
+}
+
+#[test]
 fn chat_lists_distinguish_an_empty_probe_from_a_missing_page() {
     let f = Fixture::new();
     let file = f.path("state/cloud.json");

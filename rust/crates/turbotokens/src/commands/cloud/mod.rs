@@ -375,6 +375,7 @@ impl<'a> Client<'a> {
             let suffix = if archived { "&is_archived=true" } else { "" };
             let mut offset = 0;
             let mut expected = None;
+            let mut largest_total = 0;
             let mut promised = false;
             let mut listed = HashSet::new();
             loop {
@@ -436,9 +437,10 @@ impl<'a> Client<'a> {
                     state.commit(self.source, key, revision, rows)?;
                 }
                 offset += items.len() as u64;
-                // A short page can explicitly promise another page. Keep
-                // the last reported total if a later page omits it.
+                // Follow the latest count for pagination. A smaller count
+                // cannot prove that a missing chat was deleted mid-scan.
                 expected = total.or(expected);
+                largest_total = largest_total.max(total.unwrap_or(0));
                 let more = has_more == Some(true) || expected.is_some_and(|n| offset < n);
                 // Without either marker a full page warrants a probe. Only
                 // that probe can legitimately return an empty next page.
@@ -448,7 +450,7 @@ impl<'a> Client<'a> {
                     break;
                 }
                 if !more && !probe {
-                    incomplete |= expected.is_some_and(|n| (listed.len() as u64) < n);
+                    incomplete |= (listed.len() as u64) < largest_total;
                     break;
                 }
                 promised = more;
