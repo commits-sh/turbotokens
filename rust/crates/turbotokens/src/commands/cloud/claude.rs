@@ -398,14 +398,20 @@ pub(super) struct Replay {
 // process reset. Compare positions, not counter values: a complete
 // history can legitimately correct any of the counters downwards.
 fn missing_result(previous: &ResultSequences, current: &ResultSequences) -> bool {
+    if previous.is_empty() {
+        return false;
+    }
+    // A relabelled result still fixes its position in the history.
+    let positions: HashSet<_> = current.values().flatten().copied().collect();
     let mut missing = u64::MAX;
     let mut retained = 0;
     for (model, old) in previous {
         let numbers = current.get(model);
         for &n in old {
-            if numbers.is_some_and(|seq| seq.binary_search(&n).is_ok()) {
+            if positions.contains(&n) {
                 retained = retained.max(n);
-            } else {
+            }
+            if numbers.is_none_or(|seq| seq.binary_search(&n).is_err()) {
                 missing = missing.min(n);
             }
         }

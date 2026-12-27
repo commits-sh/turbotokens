@@ -1844,7 +1844,13 @@ fn claude_retries_a_missing_result_before_a_retained_process_reset() {
     let first = history(json!([last, result(4, 17)]));
     assert_eq!(total(&run(vec![profile(), list(5), first]).unwrap()), 31);
     let saved = fs::read(&path).unwrap();
-    for data in [json!([tail, last]), json!([tail, last, result(4, 0)])] {
+    let mut relabelled = last.clone();
+    relabelled["payload"]["modelUsage"] = json!({"other":{"inputTokens":14}});
+    for data in [
+        json!([tail, last]),
+        json!([tail, relabelled]),
+        json!([tail, last, result(4, 0)]),
+    ] {
         assert!(run(vec![profile(), list(8), history(data)]).is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
     }
