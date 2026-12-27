@@ -417,13 +417,13 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
-            let Some((rows, message_keys)) =
+            let Some(replay) =
                 claude::checked_replay(history.events, prior, |id| state.message_key(&key, id))
             else {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             };
-            if rows.is_empty() && state.has_counts(&key) {
+            if replay.rows.is_empty() && state.has_counts(&key) {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
@@ -434,13 +434,14 @@ impl<'a> Client<'a> {
                 state::Progress {
                     event_sequence: history.latest,
                     usage_sequence: history.latest_usage,
-                    message_keys,
+                    message_keys: replay.message_keys,
+                    result_sequences: replay.result_sequences,
                     // A timestamp-only page does not revoke a numbered marker.
                     listed_sequence: listing
                         .expected()
                         .or_else(|| prior.and_then(|s| s.listed_sequence)),
                 },
-                rows,
+                replay.rows,
             )?;
         }
         if let PageEnd::Incomplete(error) = finished {

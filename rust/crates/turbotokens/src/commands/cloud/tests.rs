@@ -1815,3 +1815,44 @@ fn claude_rechecks_idle_sessions_that_finish_before_the_list_marker_advances() {
         }
     }
 }
+
+#[test]
+fn claude_retries_a_missing_result_before_a_retained_process_reset() {
+    let fixture = Fixture::new();
+    let path = fixture.path("state/cloud.json");
+    let run = |steps| scan(&path, Source::Claude, steps);
+    let list = |sequence| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"work","last_event_sequence_num":sequence}]}).to_string(),
+        )
+    };
+    let result = |sequence, input| {
+        json!({"sequence_num":sequence,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
+    };
+    let history = |data| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":data}).to_string(),
+        )
+    };
+    let tail = json!({"sequence_num":8,"payload":{"type":"system"}});
+    let last = result(5, 14);
+    let first = history(json!([last, result(4, 17)]));
+    assert_eq!(total(&run(vec![profile(), list(5), first]).unwrap()), 31);
+    let saved = fs::read(&path).unwrap();
+    for data in [json!([tail, last]), json!([tail, last, result(4, 0)])] {
+        assert!(run(vec![profile(), list(8), history(data)]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    // A correction from 17 to 11 removes the reset. Both results remain.
+    let corrected = history(json!([tail, last, result(4, 11)]));
+    assert_eq!(
+        total(&run(vec![profile(), list(8), corrected]).unwrap()),
+        14
+    );
+    assert_eq!(total(&run(vec![profile(), list(8)]).unwrap()), 14);
+}

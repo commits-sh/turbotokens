@@ -386,10 +386,36 @@ const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
 ];
 
 pub(super) type MessageKeys = BTreeMap<String, Vec<u64>>;
+pub(super) type ResultSequences = BTreeMap<String, Vec<u64>>;
+
+pub(super) struct Replay {
+    pub rows: Rows,
+    pub message_keys: MessageKeys,
+    pub result_sequences: ResultSequences,
+}
+
+// When a later result survives, a missing earlier result can erase a
+// process reset. Compare positions, not counter values: a complete
+// history can legitimately correct any of the counters downwards.
+fn missing_result(previous: &ResultSequences, current: &ResultSequences) -> bool {
+    let mut missing = u64::MAX;
+    let mut retained = 0;
+    for (model, old) in previous {
+        let numbers = current.get(model);
+        for &n in old {
+            if numbers.is_some_and(|seq| seq.binary_search(&n).is_ok()) {
+                retained = retained.max(n);
+            } else {
+                missing = missing.min(n);
+            }
+        }
+    }
+    missing < retained
+}
 
 #[cfg(test)]
 pub(super) fn replay(events: Vec<Event>) -> Rows {
-    checked_replay(events, None, |_| 0).unwrap().0
+    checked_replay(events, None, |_| 0).unwrap().rows
 }
 
 // Only the deduplicated events that contribute to replay can prove a
@@ -398,7 +424,8 @@ pub(super) fn checked_replay(
     mut events: Vec<Event>,
     prior: Option<&Session>,
     fingerprint: impl Fn(&str) -> u64,
-) -> Option<(Rows, MessageKeys)> {
+) -> Option<Replay> {
+    let mut result_sequences = ResultSequences::new();
     let mut messages = MessageKeys::new();
     let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
@@ -474,6 +501,9 @@ pub(super) fn checked_replay(
         for (model, &counts) in now {
             let increase = excess(counts, previous.get(model).copied().unwrap_or_default());
             if counts != Counts::default() {
+                if let Some(n) = event.sequence {
+                    result_sequences.entry(model.clone()).or_default().push(n);
+                }
                 let (sequence, sum) = results.entry(model).or_default();
                 *sequence = (*sequence).max(event.sequence);
                 *sum += increase;
@@ -508,7 +538,14 @@ pub(super) fn checked_replay(
         keys.sort_unstable();
         keys.dedup();
     }
+    // Mixed legacy events are replayed in timestamp order.
+    for numbers in result_sequences.values_mut() {
+        numbers.sort_unstable();
+    }
     if let Some(prior) = prior {
+        if missing_result(&prior.result_sequences, &result_sequences) {
+            return None;
+        }
         for (model, keys) in &prior.message_keys {
             if messages
                 .get(model)
@@ -530,7 +567,11 @@ pub(super) fn checked_replay(
             }
         }
     }
-    Some((rows, messages))
+    Some(Replay {
+        rows,
+        message_keys: messages,
+        result_sequences,
+    })
 }
 
 fn finish_process<'a>(
