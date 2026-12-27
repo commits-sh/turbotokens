@@ -386,11 +386,13 @@ const FIELDS: [fn(&mut Counts) -> &mut u64; 4] = [
 ];
 
 pub(super) type MessageKeys = BTreeMap<String, Vec<u64>>;
+pub(super) type MessageCounts = BTreeMap<String, Vec<Counts>>;
 pub(super) type ResultSequences = BTreeMap<String, Vec<u64>>;
 
 pub(super) struct Replay {
     pub rows: Rows,
     pub message_keys: MessageKeys,
+    pub message_counts: MessageCounts,
     pub result_sequences: ResultSequences,
 }
 
@@ -432,7 +434,7 @@ pub(super) fn checked_replay(
     fingerprint: impl Fn(&str) -> u64,
 ) -> Option<Replay> {
     let mut result_sequences = ResultSequences::new();
-    let mut messages = MessageKeys::new();
+    let mut messages = BTreeMap::<String, BTreeMap<u64, Counts>>::new();
     let mut results: HashMap<&str, (Option<u64>, Counts)> = HashMap::new();
     events.retain(|e| !matches!(e.usage, Usage::Other));
     // Newest-first is the only tie-breaker for fragments without a
@@ -472,10 +474,12 @@ pub(super) fn checked_replay(
                     continue;
                 }
                 if *counts != Counts::default() {
-                    messages
+                    let entry = messages
                         .entry(model.clone())
                         .or_default()
-                        .push(fingerprint(id));
+                        .entry(fingerprint(id))
+                        .or_default();
+                    *entry = maximum(*entry, *counts);
                 }
                 if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
@@ -540,10 +544,6 @@ pub(super) fn checked_replay(
             );
         }
     }
-    for keys in messages.values_mut() {
-        keys.sort_unstable();
-        keys.dedup();
-    }
     // Mixed legacy events are replayed in timestamp order.
     for numbers in result_sequences.values_mut() {
         numbers.sort_unstable();
@@ -555,7 +555,7 @@ pub(super) fn checked_replay(
         for (model, keys) in &prior.message_keys {
             if messages
                 .get(model)
-                .is_some_and(|current| keys.iter().all(|key| current.binary_search(key).is_ok()))
+                .is_some_and(|current| keys.iter().all(|key| current.contains_key(key)))
             {
                 continue;
             }
@@ -571,11 +571,45 @@ pub(super) fn checked_replay(
             if sequence < prior.usage_sequence || maximum(sum, old) != sum {
                 return None;
             }
+            // A growing reply or a new helper can spend the entire increase.
+            // Count pending messages on both sides of this comparison.
+            if let Some(current) = messages.get(model) {
+                let previous = prior.message_counts.get(model)?;
+                if previous.len() != keys.len() {
+                    return None;
+                }
+                let mut required = Counts::default();
+                for &counts in current.values() {
+                    required += counts;
+                }
+                for (key, &counts) in keys.iter().zip(previous) {
+                    if !current.contains_key(key) {
+                        required += counts;
+                    }
+                }
+                let mut gross = Counts::default();
+                for ((_, name), row) in &rows {
+                    if name == model {
+                        gross += row.counts;
+                    }
+                }
+                if maximum(gross, required) != gross {
+                    return None;
+                }
+            }
         }
+    }
+    let mut message_keys = MessageKeys::new();
+    let mut message_counts = MessageCounts::new();
+    for (model, values) in messages {
+        let (keys, counts) = values.into_iter().unzip();
+        message_keys.insert(model.clone(), keys);
+        message_counts.insert(model, counts);
     }
     Some(Replay {
         rows,
-        message_keys: messages,
+        message_keys,
+        message_counts,
         result_sequences,
     })
 }

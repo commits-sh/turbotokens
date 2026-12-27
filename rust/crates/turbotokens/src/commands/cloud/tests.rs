@@ -1681,6 +1681,72 @@ fn incomplete_chat_trees_keep_the_previous_revision_and_do_not_block_other_chats
 }
 
 #[test]
+fn claude_reserves_enough_usage_for_a_missing_message_after_growth() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let list = |seq, status| {
+        (
+            LIST,
+            200,
+            json!({"data":[
+                {"id":"work","session_status":status,"last_event_sequence_num":seq}
+            ]})
+            .to_string(),
+        )
+    };
+    let message = |sequence, id, input| {
+        json!({"sequence_num":sequence,"created_at":1700000000,
+        "payload":{"type":"assistant","message":{"id":id,"model":"main","usage":{"input_tokens":input}}}})
+    };
+    let system = |n| json!({"sequence_num":n,"payload":{"type":"system"}});
+    let history = |events| {
+        (
+            "/v1/code/sessions/work/events?limit=500",
+            200,
+            json!({"data":events}).to_string(),
+        )
+    };
+    let result = |n, input| {
+        json!({"sequence_num":n,"created_at":1700000000,
+        "payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}})
+    };
+    let first = message(1, "a", 10);
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let seed = run(vec![
+        profile(),
+        list(6, "idle"),
+        history(json!([first, result(2, 10), message(3, "b", 5), system(6)])),
+    ])
+    .unwrap();
+    assert_eq!(total(&seed), 15);
+    let prior = fs::read(&file).unwrap();
+    let complete = |growth, amount| {
+        run(vec![
+            profile(),
+            list(8, "completed"),
+            history(json!([
+                first,
+                result(2, 10),
+                growth,
+                result(5, amount),
+                system(8)
+            ])),
+        ])
+    };
+    for growth in [message(4, "a", 15), message(4, "c", 5)] {
+        for amount in [15, 19] {
+            assert!(complete(growth.clone(), amount).is_err());
+            assert_eq!(fs::read(&file).unwrap(), prior);
+        }
+    }
+    assert_eq!(total(&complete(message(4, "a", 15), 20).unwrap()), 20);
+    assert_eq!(
+        total(&run(vec![profile(), list(8, "completed")]).unwrap()),
+        20
+    );
+}
+
+#[test]
 fn claude_retries_when_an_earlier_message_disappears_before_completion() {
     let fixture = Fixture::new();
     let file = fixture.path("state/cloud.json");

@@ -139,6 +139,9 @@ pub struct Session {
     // Salted fingerprints of counted assistant messages. Local checkpoints only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub message_keys: BTreeMap<String, Vec<u64>>,
+    // Four numeric counters per local fingerprint in message_keys order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub message_counts: BTreeMap<String, Vec<Counts>>,
     // Local sequence numbers of positive results grouped by normalized model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub result_sequences: BTreeMap<String, Vec<u64>>,
