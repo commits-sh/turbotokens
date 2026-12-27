@@ -453,20 +453,17 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
+            let mixed = unnumbered_retry.then(|| history.mixed_usage());
             let Some(replay) =
                 claude::checked_replay(history.events, prior, |id| state.message_key(&key, id))
             else {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             };
-            // A repeated usage position cannot confirm a larger unnumbered
-            // tail. Leave the saved session intact for the next normal scan.
-            let repeated = unnumbered_retry
-                && prior.is_some_and(|saved| {
-                    history.latest_usage == saved.usage_sequence
-                        && claude::usage_increased(saved, &replay.rows)
-                });
-            if repeated || (replay.rows.is_empty() && state.has_counts(&key)) {
+            if mixed.as_ref().is_some_and(|positions| {
+                claude::incomplete_retry(prior, &replay.rows, history.latest_usage, positions)
+            }) || (replay.rows.is_empty() && state.has_counts(&key))
+            {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }

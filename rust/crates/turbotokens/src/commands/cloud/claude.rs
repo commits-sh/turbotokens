@@ -149,6 +149,39 @@ impl History {
             .any(|e| e.sequence.is_none() && e.usage.has_tokens())
     }
 
+    // On a mixed retry, track positive positions for each model that
+    // also has unnumbered usage. A helper cannot vouch for another model.
+    pub fn mixed_usage<'a>(&'a self) -> BTreeMap<String, Option<u64>> {
+        let mut unnumbered = HashSet::new();
+        let mut latest = HashMap::<&str, u64>::new();
+        for event in &self.events {
+            let mut record = |model: &'a str, counts: Counts| {
+                if counts == Counts::default() {
+                    return;
+                }
+                if let Some(n) = event.sequence {
+                    let last = latest.entry(model).or_default();
+                    *last = (*last).max(n);
+                } else {
+                    unnumbered.insert(model);
+                }
+            };
+            match &event.usage {
+                Usage::Message { model, counts, .. } => record(model, *counts),
+                Usage::Result(models) => {
+                    for (model, counts) in models {
+                        record(model, *counts);
+                    }
+                }
+                Usage::Other => {}
+            }
+        }
+        unnumbered
+            .into_iter()
+            .map(|model| (model.to_owned(), latest.get(model).copied()))
+            .collect()
+    }
+
     // Overlapping pages may return the same event with and without its
     // position, in either order. Remove only exact unnumbered copies.
     pub fn remove_unnumbered_copies(&mut self) {
@@ -331,11 +364,29 @@ impl TryFrom<Value> for Event {
     }
 }
 
-// Day changes alone do not increase the counters of a model.
-pub(super) fn usage_increased(prior: &Session, rows: &Rows) -> bool {
+// Compare across days. Moving counters to another day is not growth.
+pub(super) fn incomplete_retry(
+    prior: Option<&Session>,
+    rows: &Rows,
+    latest: Option<u64>,
+    mixed: &BTreeMap<String, Option<u64>>,
+) -> bool {
+    let saved_position = prior.and_then(|s| s.usage_sequence);
     let mut previous = Models::new();
-    for day in &prior.rows {
-        *previous.entry(day.model.clone()).or_default() += day.usage.counts;
+    if let Some(saved) = prior {
+        for day in &saved.rows {
+            *previous.entry(day.model.clone()).or_default() += day.usage.counts;
+        }
+        // A helper may be the only numbered event left. Do not let it
+        // replace a previously positioned model with a partial decrease.
+        if mixed.iter().any(|(model, position)| {
+            position.is_none()
+                && (saved.result_sequences.contains_key(model)
+                    || saved.message_positions.contains_key(model)
+                    || saved.mixed_positions.contains_key(model))
+        }) {
+            return true;
+        }
     }
     let mut current = Models::new();
     for ((_, model), usage) in rows {
@@ -343,7 +394,13 @@ pub(super) fn usage_increased(prior: &Session, rows: &Rows) -> bool {
     }
     current.into_iter().any(|(model, counts)| {
         let saved = previous.get(&model).copied().unwrap_or_default();
-        maximum(saved, counts) != saved
+        // A first numbered helper cannot establish a legacy correction.
+        if saved_position.is_none() && mixed.get(&model) == Some(&None) && counts != saved {
+            return true;
+        }
+        let unconfirmed =
+            latest == saved_position || mixed.get(&model).is_some_and(|n| *n <= saved_position);
+        unconfirmed && maximum(saved, counts) != saved
     })
 }
 

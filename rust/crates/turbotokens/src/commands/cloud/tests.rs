@@ -2205,6 +2205,11 @@ fn claude_retries_growth_beyond_a_repeated_usage_position() {
     let mixed = events(vec![old.clone(), result(None, 16), system.clone()]);
     assert!(run(vec![profile(), list(12), mixed]).is_err());
     assert_eq!(fs::read(&file).unwrap(), saved);
+    let helper = json!({"sequence_num":10,"created_at":1700000020,
+        "payload":{"type":"assistant","message":{"id":"aux","model":"helper","usage":{"input_tokens":3}}}});
+    let partial = events(vec![helper, old.clone(), result(None, 16), system.clone()]);
+    assert!(run(vec![profile(), list(12), partial]).is_err());
+    assert_eq!(fs::read(&file).unwrap(), saved);
     let repair = events(vec![old, result(Some(11), 22), system]);
     assert_eq!(total(&run(vec![profile(), list(12), repair]).unwrap()), 22);
     assert_eq!(total(&run(vec![profile(), list(12)]).unwrap()), 22);
@@ -2255,6 +2260,14 @@ fn claude_unread_listing_needs_numbered_progress_before_caching_a_retry() {
         ])
         .err();
         assert!(err.is_some_and(|e| e.to_string().contains("session history")));
+        assert_eq!(fs::read(&path).ok(), saved);
+        let mut partial = mixed;
+        partial["data"].as_array_mut().unwrap().push(json!({
+            "sequence_num":retry-1,"created_at":1700000001,"payload":{"type":"assistant",
+            "message":{"id":"aux","model":"helper","usage":{"input_tokens":1}}}
+        }));
+        let helper = (EVENTS, 200, partial.to_string());
+        assert!(run(vec![profile(), current.clone(), helper]).is_err());
         assert_eq!(fs::read(&path).ok(), saved);
         assert!(path.with_extension("pending").is_file());
         assert!(run(vec![profile(), list(Some(retry - 1))]).is_err());
