@@ -380,6 +380,7 @@ impl<'a> Client<'a> {
             }
             Ok(listings.len() + bridges.len() > before)
         })?;
+        let mut downloads = Vec::new();
         for id in order {
             let listing = &listings[&id];
             let Some((key, revision)) =
@@ -387,16 +388,29 @@ impl<'a> Client<'a> {
             else {
                 continue;
             };
-            // Even a stale stream may include a recent system event. Compare
-            // the list against its own marker before trusting any history.
-            let prior = state.ledger.sessions.get(&key);
-            if let (Some(current), Some(previous)) =
-                (listing.expected(), prior.and_then(|s| s.listed_sequence))
-                && current < previous
+            let previous = state
+                .ledger
+                .sessions
+                .get(&key)
+                .and_then(|s| s.listed_sequence);
+            let unread = state.unread_sequence(&key);
+            if let Some(current) = listing.expected()
+                && Some(current) < unread.max(previous)
             {
                 incomplete.get_or_insert_with(|| self.invalid("session listing"));
                 continue;
             }
+            downloads.push((id, key, revision, listing.expected(), unread));
+        }
+        // Save all observed advances before the first fetch. A failed session
+        // or interrupted process must not reopen older edits on a later run.
+        state.remember_listings(
+            downloads
+                .iter()
+                .filter_map(|(_, key, _, n, _)| Some((key.as_str(), (*n)?))),
+        )?;
+        for (id, key, revision, listed, unread) in downloads {
+            let prior = state.ledger.sessions.get(&key);
             changed += 1;
             eprintln!("Reading Claude Code cloud session {changed}…");
             let mut history = claude::History::default();
@@ -410,7 +424,8 @@ impl<'a> Client<'a> {
             }
             // The final system event alone cannot prove that the preceding
             // message or result survived a partial history response.
-            if history.behind(listing.expected())
+            if history.behind(listed)
+                || (listed.is_none() && history.latest < unread)
                 || history.latest < prior.and_then(|s| s.event_sequence)
                 || history.latest_usage < prior.and_then(|s| s.usage_sequence)
             {
@@ -441,13 +456,14 @@ impl<'a> Client<'a> {
                     mixed_positions: replay.mixed_positions,
                     result_sequences: replay.result_sequences,
                     // A timestamp-only page does not revoke a numbered marker.
-                    listed_sequence: listing
-                        .expected()
+                    listed_sequence: listed
+                        .or(unread)
                         .or_else(|| prior.and_then(|s| s.listed_sequence)),
                 },
                 replay.rows,
             )?;
         }
+        state.clear_completed_listings()?;
         if let PageEnd::Incomplete(error) = finished {
             return Err(error);
         }

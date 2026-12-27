@@ -154,7 +154,9 @@ Run the command again to check the lists and continue from the last complete ses
 
 Unified reports include saved counts and apply the usual model prices, even offline. Each call determines its own long-context tier. If a Claude Code result has no message breakdown, the estimate uses the increase since the previous result for that model. Since the file stores only UTC days, `--timezone` leaves those days unchanged. Use `--no-cloud` or set `TURBOTOKENS_NO_CLOUD=1` to exclude both sources. When adding reports from several computers, include shared account usage on only one computer.
 
-The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains token counts by UTC day, source, model and pricing tier, the counting version, a random salt, and hashed session and change markers. No sign-ins, messages, titles, URLs or raw identifiers are saved. Counts remain available across sign-in changes. Run `turbotokens cloud --forget` to remove them locally without contacting either provider.
+The file is `$XDG_STATE_HOME/turbotokens/cloud.json` or `~/.local/state/turbotokens/cloud.json` (mode 0600 on Unix). It contains token counts by UTC day, source, model and pricing tier, the counting version, a random salt, and hashed session and change markers. Counts remain available across sign-in changes.
+
+While a newer Claude Code history is pending, a private `cloud.pending` file beside the snapshot stores the salt, hashed session keys and the latest sequence numbers. This prevents a stale listing from replacing the saved count after an interruption. The file disappears when all pending histories catch up. No sign-ins, messages, titles, URLs or raw identifiers are saved. Run `turbotokens cloud --forget` to remove both files locally without contacting either provider.
 
 ## Import chat exports
 

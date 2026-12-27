@@ -27,7 +27,16 @@ pub(super) struct Progress {
     pub listed_sequence: Option<u64>,
 }
 
+// The list can lead the event endpoint. Preserve its high-water marks
+// separately so a failed download never rewrites the reporting snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingListings {
+    salt: [u8; 16],
+    sequences: BTreeMap<String, u64>,
+}
+
 pub(super) struct State {
+    pending: PendingListings,
     pub ledger: Ledger,
     file: PathBuf,
     _lock: File,
@@ -70,8 +79,21 @@ pub(super) fn forget(file: &Path) -> Result<()> {
         && parent.try_exists()?
     {
         let _guard = lock(file)?;
+        remove(&file.with_extension("pending"))?;
         remove(file)?;
     }
+    Ok(())
+}
+
+// Both files live under the same exclusive lock. A crash leaves either
+// the previous complete file or a temporary file cleaned up by lock().
+fn replace(path: &Path, data: &impl serde::Serialize) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut next = private_file().create_new(true).open(&tmp)?;
+    next.write_all(&serde_json::to_vec(data)?)?;
+    next.sync_all()?;
+    drop(next);
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
@@ -86,23 +108,94 @@ impl State {
         }
         builder.create(file.parent().unwrap())?;
         let guard = lock(&file)?;
+        let pending: Option<PendingListings> = match fs::read(file.with_extension("pending")) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|_| {
+                cli_error(
+                    "Invalid cloud listing state. Run turbotokens cloud --forget to remove it.",
+                )
+            })?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let ledger = if let Some(saved) = cloud::read(&file)? {
             saved
         } else {
+            // A first scan can stop before it saves even one session.
             let mut salt = [0; 16];
-            SystemRandom::new()
-                .fill(&mut salt)
-                .map_err(|_| cli_error("Cannot create cloud state salt."))?;
+            if let Some(markers) = &pending {
+                salt = markers.salt;
+            } else {
+                SystemRandom::new()
+                    .fill(&mut salt)
+                    .map_err(|_| cli_error("Cannot create cloud state salt."))?;
+            }
             Ledger {
                 salt,
                 sessions: Default::default(),
             }
         };
-        Ok(Self {
+        let pending = pending
+            .filter(|p| p.salt == ledger.salt)
+            .unwrap_or_else(|| PendingListings {
+                salt: ledger.salt,
+                sequences: BTreeMap::new(),
+            });
+        let mut state = Self {
             ledger,
+            pending,
             file,
             _lock: guard,
-        })
+        };
+        // A previous process may have exited between committing a session
+        // and clearing the completed marker.
+        state.clear_completed_listings()?;
+        Ok(state)
+    }
+
+    pub fn unread_sequence(&self, key: &str) -> Option<u64> {
+        self.pending.sequences.get(key).copied()
+    }
+
+    pub fn remember_listings<'a>(
+        &mut self,
+        listings: impl Iterator<Item = (&'a str, u64)>,
+    ) -> Result<()> {
+        let mut changed = false;
+        for (key, sequence) in listings {
+            let prior = self
+                .ledger
+                .sessions
+                .get(key)
+                .and_then(|s| s.listed_sequence);
+            if Some(sequence) > self.unread_sequence(key).max(prior) {
+                self.pending.sequences.insert(key.to_owned(), sequence);
+                changed = true;
+            }
+        }
+        if changed {
+            replace(&self.file.with_extension("pending"), &self.pending)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_completed_listings(&mut self) -> Result<()> {
+        let before = self.pending.sequences.len();
+        self.pending.sequences.retain(|key, n| {
+            self.ledger
+                .sessions
+                .get(key)
+                .and_then(|s| s.listed_sequence)
+                < Some(*n)
+        });
+        if self.pending.sequences.len() == before {
+            return Ok(());
+        }
+        let path = self.file.with_extension("pending");
+        if self.pending.sequences.is_empty() {
+            remove(&path)?;
+            return Ok(());
+        }
+        replace(&path, &self.pending)
     }
 
     fn hash(&self, values: &[&str]) -> digest::Digest {
@@ -151,7 +244,10 @@ impl State {
         });
         if self.ledger.sessions.get(&key).is_some_and(|old| {
             old.rule > source.rule()
-                || (old.rule == source.rule() && revision.is_some() && old.revision == revision)
+                || (old.rule == source.rule()
+                    && revision.is_some()
+                    && old.revision == revision
+                    && self.unread_sequence(&key).is_none())
         }) {
             return None;
         }
@@ -188,12 +284,6 @@ impl State {
                 rows,
             },
         );
-        let tmp = self.file.with_extension("tmp");
-        let mut next = private_file().create_new(true).open(&tmp)?;
-        next.write_all(&serde_json::to_vec(&self.ledger)?)?;
-        next.sync_all()?;
-        drop(next);
-        fs::rename(tmp, &self.file)?;
-        Ok(())
+        replace(&self.file, &self.ledger)
     }
 }

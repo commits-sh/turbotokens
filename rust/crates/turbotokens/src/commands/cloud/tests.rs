@@ -2039,3 +2039,194 @@ fn claude_retries_a_missing_result_before_a_retained_process_reset() {
     );
     assert_eq!(total(&run(vec![profile(), list(8)]).unwrap()), 14);
 }
+
+#[test]
+fn claude_keeps_latest_listing_across_a_failed_refresh() {
+    const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let list = |seq| {
+        (LIST, 200, json!({"data":[{"id":"work","session_status":"completed","last_event_sequence_num":seq}]}).to_string())
+    };
+    let history = |seq, input| {
+        (EVENTS, 200, json!({"data":[
+        {"sequence_num":1,"created_at":1700000000,"payload":{"type":"assistant","message":{"model":"main","id":"private-message","usage":{"input_tokens":input}}}},
+        {"sequence_num":seq,"payload":{"type":"system"}}
+    ]}).to_string())
+    };
+    let first = run(vec![profile(), list(6), history(6, 10)]).unwrap();
+    assert_eq!(total(&first), 10);
+    let saved = fs::read(&file).unwrap();
+    assert!(run(vec![profile(), list(9), history(8, 1)]).is_err());
+
+    // Neither an intermediate edit nor an exact hit on the last successful
+    // listing can supersede the later revision we have already seen.
+    for seq in [7, 6] {
+        let err = run(vec![profile(), list(seq)]).err().unwrap();
+        assert!(err.to_string().contains("listing"), "{err}");
+    }
+    let legacy = (
+        LIST,
+        200,
+        json!({"data":[{"id":"work","updated_at":1700000020}]}).to_string(),
+    );
+    assert!(run(vec![profile(), legacy, history(7, 1)]).is_err());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    let repaired = run(vec![profile(), list(9), history(9, 2)]).unwrap();
+    assert_eq!(total(&repaired), 2);
+    assert_eq!(total(&run(vec![profile(), list(9)]).unwrap()), 2);
+    assert!(!file.with_extension("pending").exists());
+}
+
+#[test]
+fn claude_keeps_latest_listing_even_before_the_first_saved_session() {
+    const EVENTS: &str = "/v1/code/sessions/private-work/events?limit=500";
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let run = |steps| scan(&file, Source::Claude, steps);
+    let list = |seq| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"private-work","last_event_sequence":seq}]}).to_string(),
+        )
+    };
+    assert!(run(vec![profile(), list(9), (EVENTS, 503, String::new())]).is_err());
+    assert!(!file.exists());
+    let err = run(vec![profile(), list(7)]).err().unwrap();
+    assert!(err.to_string().contains("listing"), "{err}");
+    let pending = file.with_extension("pending");
+    let data = fs::read_to_string(&pending).unwrap();
+    for marker in ["private-work", "fake-", "https"] {
+        assert!(!data.contains(marker));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&pending).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    state::forget(&file).unwrap();
+    assert!(!pending.exists());
+    let history = (EVENTS,200,json!({"data":[
+        {"sequence_num":7,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":3}}}}
+    ]}).to_string());
+    assert_eq!(total(&run(vec![profile(), list(7), history]).unwrap()), 3);
+}
+
+#[test]
+fn claude_pending_listings_survive_interruption_but_not_a_completed_retry() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let pending = file.with_extension("pending");
+    let mut state = State::open(file.clone()).unwrap();
+    let key = |state: &State, id| {
+        state
+            .pending(Source::Claude, "fake-org", id, None)
+            .unwrap()
+            .0
+    };
+    let first = key(&state, "one");
+    let second = key(&state, "two");
+    state
+        .remember_listings([(first.as_str(), 5), (second.as_str(), 9)].into_iter())
+        .unwrap();
+    assert!(state::forget(&file).is_err());
+    // Simulate an interruption between the first commit and marker cleanup.
+    state
+        .commit(
+            Source::Claude,
+            first.clone(),
+            None,
+            state::Progress {
+                listed_sequence: Some(5),
+                ..Default::default()
+            },
+            Rows::new(),
+        )
+        .unwrap();
+    drop(state);
+    fs::write(file.with_extension("tmp"), b"unfinished").unwrap();
+    let mut reopened = State::open(file.clone()).unwrap();
+    assert_eq!(reopened.unread_sequence(&first), None);
+    assert_eq!(reopened.unread_sequence(&second), Some(9));
+    assert!(!file.with_extension("tmp").exists());
+    reopened
+        .remember_listings([(second.as_str(), 7)].into_iter())
+        .unwrap();
+    drop(reopened);
+    assert_eq!(
+        State::open(file.clone()).unwrap().unread_sequence(&second),
+        Some(9)
+    );
+    let list = (
+        LIST,
+        200,
+        json!({"data":[{"id":"two","last_event_sequence_num":9}]}).to_string(),
+    );
+    let history = ("/v1/code/sessions/two/events?limit=500",200,json!({"data":[
+        {"sequence_num":9,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":7}}}}
+    ]}).to_string());
+    let repaired = scan(&file, Source::Claude, vec![profile(), list, history]).unwrap();
+    assert_eq!(total(&repaired), 7);
+    assert!(!pending.exists());
+}
+
+#[test]
+fn claude_remembers_a_gap_without_blocking_other_sessions() {
+    let f = Fixture::new();
+    let file = f.path("state/cloud.json");
+    let list = (
+        LIST,
+        200,
+        json!({"data":[
+            {"id":"gap","last_event_sequence_num":9},
+            {"id":"intact","last_event_sequence_num":3}
+        ]})
+        .to_string(),
+    );
+    let history = |n, input| {
+        json!({"data":[{"sequence_num":n,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":input}}}}]}).to_string()
+    };
+    assert!(
+        scan(
+            &file,
+            Source::Claude,
+            vec![
+                profile(),
+                list.clone(),
+                ("/v1/code/sessions/gap/events?limit=500", 200, history(8, 1)),
+                (
+                    "/v1/code/sessions/intact/events?limit=500",
+                    200,
+                    history(3, 12)
+                ),
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(total(&State::open(file.clone()).unwrap().ledger), 12);
+    let repaired = scan(
+        &file,
+        Source::Claude,
+        vec![
+            profile(),
+            list.clone(),
+            (
+                "/v1/code/sessions/gap/events?limit=500",
+                200,
+                history(9, 10),
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(total(&repaired), 22);
+    assert_eq!(
+        total(&scan(&file, Source::Claude, vec![profile(), list]).unwrap()),
+        22
+    );
+    assert!(!file.with_extension("pending").exists());
+}
