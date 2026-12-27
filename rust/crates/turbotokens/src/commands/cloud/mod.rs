@@ -455,7 +455,9 @@ impl<'a> Client<'a> {
             }
             let mixed = unnumbered_retry.then(|| history.mixed_usage());
             let Some(replay) =
-                claude::checked_replay(history.events, prior, |id| state.message_key(&key, id))
+                claude::checked_replay(history.events, prior, unread.is_some(), |id| {
+                    state.message_key(&key, id)
+                })
             else {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;

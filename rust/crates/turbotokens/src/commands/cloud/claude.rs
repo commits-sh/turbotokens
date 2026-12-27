@@ -324,13 +324,38 @@ impl TryFrom<Value> for Event {
                 }
             }
             Some("result") if !payload["modelUsage"].is_null() => {
-                let slots: Models = serde_json::from_value(payload["modelUsage"].take())
-                    .map_err(|_| "invalid model usage")?;
+                let slots = payload["modelUsage"]
+                    .as_object_mut()
+                    .ok_or("invalid model usage")?;
                 // Compare normalized counters. Moving between context window
                 // sizes, including two simultaneous slots, is not a restart.
                 let mut models = Models::new();
-                for (slot, counts) in slots {
-                    *models.entry(model(&slot)).or_default() += counts;
+                for (slot, usage) in slots {
+                    // Counts defaults omitted fields to zero. An empty or unknown
+                    // record must not look like an explicit correction to zero.
+                    let fields = usage.as_object().ok_or("invalid model usage")?;
+                    if !fields.keys().any(|key| {
+                        matches!(
+                            key.as_str(),
+                            "inputTokens"
+                                | "input_tokens"
+                                | "input"
+                                | "outputTokens"
+                                | "output_tokens"
+                                | "output"
+                                | "cacheReadInputTokens"
+                                | "cache_read_input_tokens"
+                                | "cache_read"
+                                | "cacheCreationInputTokens"
+                                | "cache_creation_input_tokens"
+                                | "cache_write"
+                        )
+                    }) {
+                        return Err("missing model counters");
+                    }
+                    let counts: Counts =
+                        serde_json::from_value(usage.take()).map_err(|_| "invalid model usage")?;
+                    *models.entry(model(slot)).or_default() += counts;
                 }
                 // An empty object is still a result: all previous slots fell to zero.
                 Usage::Result(models)
@@ -543,9 +568,40 @@ fn missing_result(previous: &ResultSequences, current: &ResultSequences) -> bool
     missing < retained
 }
 
+// After a failed advance, a helper alone cannot erase a counted model.
+// Accept an explicit zero or a new model label at its last result position.
+fn lost_result_model(
+    previous: &ResultSequences,
+    rows: &Rows,
+    results: &HashMap<u64, &Models>,
+) -> bool {
+    // A new label can explain only one missing label at that position.
+    let mut claimed = HashSet::new();
+    previous.iter().any(|(model, numbers)| {
+        let Some(n) = numbers.iter().max() else {
+            return false;
+        };
+        if rows
+            .iter()
+            .any(|((_, name), row)| name == model && row.counts != Counts::default())
+        {
+            return false;
+        }
+        let Some(models) = results.get(n) else {
+            return true;
+        };
+        !models.contains_key(model)
+            && !models.iter().any(|(name, counts)| {
+                *counts != Counts::default()
+                    && previous.get(name).is_none_or(|old| !old.contains(n))
+                    && claimed.insert((*n, name))
+            })
+    })
+}
+
 #[cfg(test)]
 pub(super) fn replay(events: Vec<Event>) -> Rows {
-    checked_replay(events, None, |_| 0).unwrap().rows
+    checked_replay(events, None, false, |_| 0).unwrap().rows
 }
 
 // Only the process that settled a reply can cover its missing counters.
@@ -572,8 +628,10 @@ fn save_capacity<'a>(
 pub(super) fn checked_replay(
     mut events: Vec<Event>,
     prior: Option<&Session>,
+    retrying_advance: bool,
     fingerprint: impl Fn(&str) -> u64,
 ) -> Option<Replay> {
+    let mut retry_results = HashMap::new();
     let mut result_sequences = ResultSequences::new();
     let mut messages = BTreeMap::<String, BTreeMap<u64, (u64, Counts)>>::new();
     let mut fragment_positions = BTreeMap::<u64, Vec<u64>>::new();
@@ -676,6 +734,9 @@ pub(super) fn checked_replay(
             }
             Usage::Result(models) => models,
         };
+        if retrying_advance && let Some(n) = event.sequence {
+            retry_results.insert(n, now);
+        }
         // A decrease in any counter (including a missing model) signals a
         // restart. Messages since the preceding result belong to the new run.
         if previous.iter().any(|(model, &old)| {
@@ -764,7 +825,10 @@ pub(super) fn checked_replay(
         numbers.sort_unstable();
     }
     if let Some(prior) = prior {
-        if missing_result(&prior.result_sequences, &result_sequences) {
+        if missing_result(&prior.result_sequences, &result_sequences)
+            || (retrying_advance
+                && lost_result_model(&prior.result_sequences, &rows, &retry_results))
+        {
             return None;
         }
         for (model, keys) in &prior.message_keys {

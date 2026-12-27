@@ -2182,6 +2182,29 @@ fn claude_confirms_numbered_edits_with_unnumbered_copies() {
 }
 
 #[test]
+fn claude_retry_can_relabel_each_result_only_once() {
+    let prior = serde_json::from_value(json!({
+        "source":Source::Claude,"rows":[],"result_sequences":{"first":[6],"second":[6]}
+    }))
+    .unwrap();
+    let accepts = |models| {
+        let events = serde_json::from_value(json!([{
+            "sequence_num":6,"created_at":1700000000,
+            "payload":{"type":"result","modelUsage":models}
+        }]))
+        .unwrap();
+        claude::checked_replay(events, Some(&prior), true, |_| 0).is_some()
+    };
+    assert!(!accepts(json!({"new":{"inputTokens":8}})));
+    assert!(accepts(
+        json!({"new":{"inputTokens":8},"other":{"inputTokens":5}})
+    ));
+    assert!(accepts(
+        json!({"new":{"inputTokens":8},"first":{"inputTokens":0}})
+    ));
+}
+
+#[test]
 fn claude_retries_growth_beyond_a_repeated_usage_position() {
     const EVENTS: &str = "/v1/code/sessions/work/events?limit=500";
     let list = |n| {
@@ -2207,9 +2230,25 @@ fn claude_retries_growth_beyond_a_repeated_usage_position() {
     assert_eq!(fs::read(&file).unwrap(), saved);
     let helper = json!({"sequence_num":10,"created_at":1700000020,
         "payload":{"type":"assistant","message":{"id":"aux","model":"helper","usage":{"input_tokens":3}}}});
-    let partial = events(vec![helper, old.clone(), result(None, 16), system.clone()]);
-    assert!(run(vec![profile(), list(12), partial]).is_err());
-    assert_eq!(fs::read(&file).unwrap(), saved);
+    for partial in [
+        vec![
+            helper.clone(),
+            old.clone(),
+            result(None, 16),
+            system.clone(),
+        ],
+        vec![helper.clone(), system.clone()],
+        vec![helper.clone(), result(None, 0), system.clone()],
+        vec![
+            helper,
+            json!({"sequence_num":6,"created_at":1700000000,
+                "payload":{"type":"result","modelUsage":{"main":{}}}}),
+            system.clone(),
+        ],
+    ] {
+        assert!(run(vec![profile(), list(12), events(partial)]).is_err());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
     let repair = events(vec![old, result(Some(11), 22), system]);
     assert_eq!(total(&run(vec![profile(), list(12), repair]).unwrap()), 22);
     assert_eq!(total(&run(vec![profile(), list(12)]).unwrap()), 22);
