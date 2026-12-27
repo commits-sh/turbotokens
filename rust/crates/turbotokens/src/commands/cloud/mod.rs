@@ -372,9 +372,7 @@ impl<'a> Client<'a> {
                 let id = identifier(&item).ok_or_else(|| self.invalid("session metadata"))?;
                 let listing = claude::Listing::from_item(&item);
                 if let Some(prior) = listings.get_mut(id) {
-                    if listing.supersedes(prior) {
-                        *prior = listing;
-                    }
+                    prior.merge(listing);
                 } else {
                     order.push(id.to_owned());
                     listings.insert(id.to_owned(), listing);
@@ -389,6 +387,16 @@ impl<'a> Client<'a> {
             else {
                 continue;
             };
+            // Even a stale stream may include a recent system event. Compare
+            // the list against its own marker before trusting any history.
+            let prior = state.ledger.sessions.get(&key);
+            if let (Some(current), Some(previous)) =
+                (listing.expected, prior.and_then(|s| s.listed_sequence))
+                && current < previous
+            {
+                incomplete.get_or_insert_with(|| self.invalid("session listing"));
+                continue;
+            }
             changed += 1;
             eprintln!("Reading Claude Code cloud session {changed}…");
             let mut history = claude::History::default();
@@ -400,13 +408,7 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert(error);
                 continue;
             }
-            // The list itself can regress between scans. Even if a shorter
-            // history meets its marker, keep the last complete snapshot.
-            let saved = state
-                .ledger
-                .sessions
-                .get(&key)
-                .and_then(|s| s.event_sequence);
+            let saved = prior.and_then(|s| s.event_sequence);
             if history.behind(listing.expected) || history.latest < saved {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
@@ -416,7 +418,14 @@ impl<'a> Client<'a> {
                 incomplete.get_or_insert_with(|| self.invalid("session history"));
                 continue;
             }
-            state.commit(self.source, key, revision, history.latest, rows)?;
+            state.commit(
+                self.source,
+                key,
+                revision,
+                history.latest,
+                listing.expected,
+                rows,
+            )?;
         }
         if let PageEnd::Incomplete(error) = finished {
             return Err(error);
@@ -501,7 +510,7 @@ impl<'a> Client<'a> {
                         incomplete |= state.has_counts(&key);
                         continue;
                     }
-                    state.commit(self.source, key, revision, None, rows)?;
+                    state.commit(self.source, key, revision, None, None, rows)?;
                 }
                 offset += items.len() as u64;
                 // Follow the latest count for pagination. A smaller count

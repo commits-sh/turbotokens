@@ -917,7 +917,9 @@ fn report_groups_days_and_marks_only_chat_estimates() {
                 )
             })
             .collect();
-        state.commit(source, key, revision, None, rows).unwrap();
+        state
+            .commit(source, key, revision, None, None, rows)
+            .unwrap();
     }
     let ledger = &state.ledger;
     let monthly = report_json(group(ledger, false), false);
@@ -944,7 +946,7 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
         .pending(source, "test", "chat", Some("unchanged"))
         .unwrap();
     state
-        .commit(source, key.clone(), revision, None, Rows::new())
+        .commit(source, key.clone(), revision, None, None, Rows::new())
         .unwrap();
     let original = fs::read(&file).unwrap();
     assert!(State::open(file.clone()).is_err());
@@ -956,7 +958,11 @@ fn concurrent_scans_and_incomplete_writes_leave_the_last_good_snapshot() {
             .is_some()
     );
     fs::write(file.with_extension("tmp"), b"partial").unwrap();
-    assert!(state.commit(source, key, None, None, Rows::new()).is_err());
+    assert!(
+        state
+            .commit(source, key, None, None, None, Rows::new())
+            .is_err()
+    );
     drop(state);
     let _ = State::open(file.clone()).unwrap();
     assert_eq!(original, fs::read(&file).unwrap());
@@ -1147,9 +1153,64 @@ fn an_older_claude_copy_cannot_hide_a_new_sequence_or_replace_newer_history() {
         assert_eq!(total(&run(retry).unwrap()), 34);
         assert_eq!(total(&run(overlapping).unwrap()), 34);
         let saved = fs::read(&file).unwrap();
-        assert!(run(vec![profile(), list(json!([old])), history(1, 17)]).is_err());
+        assert!(run(vec![profile(), list(json!([old]))]).is_err());
         assert_eq!(fs::read(&file).unwrap(), saved);
     }
+}
+
+#[test]
+fn submillisecond_claude_edits_on_another_page_invalidate_the_saved_revision() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let entry = |time| json!({"id":"work","updated_at":1700000000,"last_event_at":time});
+    let a = entry("2026-01-02T10:00:00.110111Z");
+    let b = entry("2026-01-02T10:00:00.110999Z");
+    let history = |n| {
+        ("/v1/code/sessions/work/events?limit=500",200,json!({"data":[
+        {"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":n}}}}
+    ]}).to_string())
+    };
+    let first = (LIST, 200, json!({"data":[a]}).to_string());
+    let old = scan(&file, Source::Claude, vec![profile(), first, history(10)]).unwrap();
+    assert_eq!(total(&old), 10);
+    let more = (LIST, 200, json!({"data":[a],"next_cursor":"p"}).to_string());
+    let newer = (
+        "/v1/code/sessions?limit=100&cursor=p",
+        200,
+        json!({"data":[b]}).to_string(),
+    );
+    let changed = scan(
+        &file,
+        Source::Claude,
+        vec![profile(), more, newer, history(33)],
+    )
+    .unwrap();
+    assert_eq!(total(&changed), 33);
+}
+
+#[test]
+fn a_trailing_system_event_cannot_validate_a_regressed_session_listing() {
+    let fixture = Fixture::new();
+    let file = fixture.path("state/cloud.json");
+    let list = |n| {
+        (
+            LIST,
+            200,
+            json!({"data":[{"id":"work","last_event_sequence":n}]}).to_string(),
+        )
+    };
+    let history = ("/v1/code/sessions/work/events?limit=500",200,json!({"data":[
+        {"sequence_num":10,"created_at":1700000000,"payload":{"type":"result","modelUsage":{"main":{"inputTokens":99}}}},
+        {"sequence_num":15,"payload":{"type":"system"}}
+    ]}).to_string());
+    let original = scan(&file, Source::Claude, vec![profile(), list(15), history]).unwrap();
+    assert_eq!(total(&original), 99);
+    let err = scan(&file, Source::Claude, vec![profile(), list(12)])
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("listing"));
+    let current = scan(&file, Source::Claude, vec![profile(), list(15)]).unwrap();
+    assert_eq!(total(&current), 99);
 }
 
 #[test]
@@ -1333,7 +1394,9 @@ fn rounded_chat_checkpoints_need_one_successful_decimal_read() {
             .pending(source, "fake-account", "a", Some(&old))
             .unwrap();
         let rows = estimator::chatgpt(chat_reply("/conversation/a").2.as_bytes()).unwrap();
-        state.commit(source, key, revision, None, rows).unwrap();
+        state
+            .commit(source, key, revision, None, None, rows)
+            .unwrap();
         drop(state);
 
         let page = (

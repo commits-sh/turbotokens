@@ -145,6 +145,7 @@ impl State {
         key: String,
         revision: Option<u64>,
         event_sequence: Option<u64>,
+        listed_sequence: Option<u64>,
         rows: Rows,
     ) -> Result<()> {
         let rows = rows
@@ -158,6 +159,7 @@ impl State {
                 rule: source.rule(),
                 revision,
                 event_sequence,
+                listed_sequence,
                 rows,
             },
         );

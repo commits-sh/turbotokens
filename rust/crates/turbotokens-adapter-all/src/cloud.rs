@@ -133,6 +133,9 @@ pub struct Session {
     // in legacy histories with no numbered events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_sequence: Option<u64>,
+    // Listings sometimes lag the event stream. Compare like with like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_sequence: Option<u64>,
     pub rows: Vec<Day>,
 }
 

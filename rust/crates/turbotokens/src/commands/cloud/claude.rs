@@ -44,7 +44,13 @@ impl Listing {
             .iter()
             .filter_map(|k| sequence(&item[k]))
             .find(|&n| n > 0);
-        let updated = timestamp(&item["updated_at"]).or_else(|| timestamp(&item["last_event_at"]));
+        let event = timestamp(&item["last_event_at"]);
+        let status = timestamp(&item["updated_at"]);
+        let updated = if expected.is_some() {
+            status.or(event)
+        } else {
+            event.or(status)
+        };
         let stamp = expected.map(|n| format!("{running}:{n}")).or_else(|| {
             ["last_event_at", "updated_at"]
                 .iter()
@@ -60,8 +66,21 @@ impl Listing {
         }
     }
 
-    pub fn supersedes(&self, prior: &Self) -> bool {
-        (self.expected, self.updated, self.running) > (prior.expected, prior.updated, prior.running)
+    pub fn merge(&mut self, other: Self) {
+        // The time parser keeps milliseconds. If two unnumbered entries
+        // tie at that precision but disagree on the original revision,
+        // neither one is a safe cache key. Read the history once.
+        if self.expected.is_none()
+            && other.expected.is_none()
+            && self.updated == other.updated
+            && self.stamp != other.stamp
+        {
+            self.stamp = None;
+        } else if (other.expected, other.updated, other.running)
+            > (self.expected, self.updated, self.running)
+        {
+            *self = other;
+        }
     }
 }
 
