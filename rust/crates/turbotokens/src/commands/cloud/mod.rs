@@ -437,6 +437,7 @@ impl<'a> Client<'a> {
                     message_keys: replay.message_keys,
                     message_counts: replay.message_counts,
                     message_positions: replay.message_positions,
+                    fragment_positions: replay.fragment_positions,
                     result_sequences: replay.result_sequences,
                     // A timestamp-only page does not revoke a numbered marker.
                     listed_sequence: listing

@@ -395,6 +395,7 @@ pub(super) struct Replay {
     pub message_keys: MessageKeys,
     pub message_counts: MessageCounts,
     pub message_positions: MessagePositions,
+    pub fragment_positions: BTreeMap<u64, Vec<u64>>,
     pub result_sequences: ResultSequences,
 }
 
@@ -456,6 +457,7 @@ pub(super) fn checked_replay(
 ) -> Option<Replay> {
     let mut result_sequences = ResultSequences::new();
     let mut messages = BTreeMap::<String, BTreeMap<u64, (u64, Counts)>>::new();
+    let mut fragment_positions = BTreeMap::<u64, Vec<u64>>::new();
     let mut capacity = BTreeMap::new();
     let mut last_result = None;
     let mut restarted = false;
@@ -505,6 +507,12 @@ pub(super) fn checked_replay(
                     .or_default()
                     .entry(fingerprint(id))
                     .or_insert((event.sequence.unwrap_or_default(), Counts::default()));
+                if numbered
+                    && let Some(n) = event.sequence
+                    && n != entry.0
+                {
+                    fragment_positions.entry(entry.0).or_default().push(n);
+                }
                 entry.1 = maximum(entry.1, *counts);
                 if let Some((_, old)) = settled.get_mut(&key) {
                     *old = maximum(*old, *counts);
@@ -592,7 +600,13 @@ pub(super) fn checked_replay(
         }
     }
     messages.retain(|_, group| {
-        group.retain(|_, (_, counts)| *counts != Counts::default());
+        group.retain(|_, (first, counts)| {
+            if *counts == Counts::default() {
+                fragment_positions.remove(first);
+                return false;
+            }
+            true
+        });
         !group.is_empty()
     });
     // Mixed legacy events are replayed in timestamp order.
@@ -604,10 +618,44 @@ pub(super) fn checked_replay(
             return None;
         }
         for (model, keys) in &prior.message_keys {
-            if messages
-                .get(model)
-                .is_some_and(|current| keys.iter().all(|key| current.contains_key(key)))
-            {
+            let empty_messages = BTreeMap::new();
+            let current = messages.get(model).unwrap_or(&empty_messages);
+            // A surviving ID can lose its first fragment across a reset,
+            // or a later fragment carrying the maximum for just one field.
+            let mut lost = BTreeMap::new();
+            if let Some(firsts) = prior.message_positions.get(model) {
+                for (i, key) in keys.iter().enumerate() {
+                    let Some(&(start, amount)) = current.get(key) else {
+                        continue;
+                    };
+                    let first = *firsts.get(i)?;
+                    let extra = prior.fragment_positions.get(&first);
+                    if !numbered {
+                        // Don't discard the anchors on an ambiguous refresh.
+                        if extra.is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if first < start && capacity.range(first..start).next().is_some() {
+                        lost.insert(*key, *prior.message_counts.get(model)?.get(i)?);
+                    } else if let Some(extra) = extra {
+                        let retained = |n: &u64| {
+                            *n == start
+                                || fragment_positions
+                                    .get(&start)
+                                    .is_some_and(|v| v.binary_search(n).is_ok())
+                        };
+                        if !retained(&first) || !extra.iter().all(retained) {
+                            let delta = excess(*prior.message_counts.get(model)?.get(i)?, amount);
+                            if delta != Counts::default() {
+                                lost.insert(*key, delta);
+                            }
+                        }
+                    }
+                }
+            }
+            if lost.is_empty() && keys.iter().all(|key| current.contains_key(key)) {
                 continue;
             }
             // A result can replace missing messages only if it covers
@@ -629,8 +677,6 @@ pub(super) fn checked_replay(
             if restarted && (!numbered || !prior.message_positions.contains_key(model)) {
                 return None;
             }
-            let empty_messages = BTreeMap::new();
-            let current = messages.get(model).unwrap_or(&empty_messages);
             if !current.is_empty() || prior.message_counts.contains_key(model) {
                 let previous = prior.message_counts.get(model)?;
                 if previous.len() != keys.len() {
@@ -642,9 +688,13 @@ pub(super) fn checked_replay(
                 }
                 let positions = prior.message_positions.get(model);
                 for (i, (key, &counts)) in keys.iter().zip(previous).enumerate() {
-                    if current.contains_key(key) {
+                    let counts = if let Some(&missing) = lost.get(key) {
+                        missing
+                    } else if current.contains_key(key) {
                         continue;
-                    }
+                    } else {
+                        counts
+                    };
                     required += counts;
                     if let Some(positions) = positions.filter(|_| capacity.len() > 1) {
                         let position = *positions.get(i)?;
@@ -690,6 +740,7 @@ pub(super) fn checked_replay(
         message_keys,
         message_counts,
         message_positions,
+        fragment_positions,
         result_sequences,
     })
 }

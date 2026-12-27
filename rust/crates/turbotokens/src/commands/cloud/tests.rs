@@ -1738,6 +1738,21 @@ fn claude_reserves_enough_usage_for_a_missing_message_after_growth() {
         )
         .is_err()
     );
+    let moved = json!([
+        message(1, "a", 10),
+        result(3, 10),
+        message(4, "b", 5),
+        result(7, 6),
+        system(8)
+    ]);
+    assert!(
+        scan(
+            &split,
+            Source::Claude,
+            vec![profile(), list(8, "completed"), history(moved)]
+        )
+        .is_err()
+    );
     let restored = json!([
         message(1, "a", 10),
         message(2, "b", 0),

@@ -145,6 +145,9 @@ pub struct Session {
     // Earliest numbered fragment in the same fingerprint order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub message_positions: BTreeMap<String, Vec<u64>>,
+    // Additional numbered fragments, indexed by the first position.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fragment_positions: BTreeMap<u64, Vec<u64>>,
     // Local sequence numbers of positive results grouped by normalized model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub result_sequences: BTreeMap<String, Vec<u64>>,
