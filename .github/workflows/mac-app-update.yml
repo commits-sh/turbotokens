@@ -11,11 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { os: macos-15, from: 0.6.0, url: "https://commit-markets-2z6j1ittc-zionbet.vercel.app" }
+          - { os: macos-26, from: 0.6.0, url: "https://commit-markets-2z6j1ittc-zionbet.vercel.app" }
           - { os: macos-15, from: 0.5.47, url: "https://commit-markets-bm9pscexs-zionbet.vercel.app" }
-          - { os: macos-26, from: 0.5.47, url: "https://commit-markets-bm9pscexs-zionbet.vercel.app" }
-          - { os: macos-15, from: 0.5.40, url: "https://commit-markets-j8gkpznyz-zionbet.vercel.app" }
-          - { os: macos-15, from: 0.5.31, url: "https://commit-markets-8atryt8yn-zionbet.vercel.app" }
-          - { os: macos-15, from: 0.5.23, url: "https://commit-markets-gyu1fqa8m-zionbet.vercel.app" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
