@@ -22,8 +22,8 @@ jobs:
           LOGS: ${{ matrix.logs }}
           FROM: ${{ matrix.from }}
           REAL: ${{ matrix.real }}
-          DMG: https://commit-markets-bog63lo2g-zionbet.vercel.app/downloads/commits-sh-mac.dmg
-          PAGES: Get_Started Continue Connect_GitHub… Cancel Not_now Continue Continue Start_Using
+          DMG: https://commit-markets-a2qagrebz-zionbet.vercel.app/downloads/commits-sh-mac.dmg
+          PAGES: Get_Started Continue Connect_GitHub Cancel Not_now Continue Continue Start_Using
         run: bash .github/first-run/run.sh
       - if: always()
         uses: actions/upload-artifact@v4

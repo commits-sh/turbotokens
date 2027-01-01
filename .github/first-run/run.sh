@@ -33,6 +33,12 @@ for q in "Open from Applications" "Move to Applications"; do if ./ui $ID | grep 
 shot 03-first; tree 03-first; dialogs start
 n=4; for b in $PAGES; do press "${b//_/ }"; sleep 2; shot "0$n-after-$b"; tree "0$n-after-$b"; dialogs "after-$b"; n=$((n+1)); done
 sleep 15; dialogs menu; shot 90-menu; tree 90-menu; grep -q "^Popover" "$OUT/90-menu.txt" || press "commits.sh"; sleep 4; shot 91-menu; tree 91-menu
+# The menu's own way to connect: one press, three steps in the same row, and back.
+menu(){ ./ui $ID | grep -q "Chart timeframe" || { press "commits.sh"; sleep 3; }; }
+press "Connect GitHub"; sleep 4; shot 93-connecting; tree 93-connecting; menu; shot 93b-connecting-menu; tree 93b-connecting-menu; press "Cancel connecting"; sleep 2; menu; shot 94-cancelled; tree 94-cancelled
+# Agents answer while the menu is open: the LIVE chart moves with each answer and stands still without one.
+python3 live.py 75 > "$OUT/live-written.txt" & for i in 1 2 3; do sleep 24; menu; shot "95-live-$i"; tree "95-live-$i"; done; wait $!; cat "$OUT/live-written.txt" | tee -a "$OUT/notes.txt"
+sleep 66; menu; shot 96-paused; tree 96-paused; note "after a minute without an answer: $(grep -ioE "this mac · [a-z ]+" "$OUT/96-paused.txt" | head -1)"
 press "LINE CHART"; sleep 2; shot 92-line; tree 92-line | grep -E "StaticText: [0-9]|Leaderboard|Not connected"; note "chart readers left: $(pgrep -fl 'turbotokens stream|limited-reader' | wc -l | tr -d ' ')"
 APP_PID=$(pgrep -f commits.sh.app/Contents/MacOS | head -1); A0=$(ps -o cputime= -p "$APP_PID"); sleep 30; note "processor time over 30 s with the menu open: $A0 -> $(ps -o cputime= -p "$APP_PID")"
 defaults read $ID 2>/dev/null | sed 's/publisher_id_v1" = .*/publisher_id" = (hidden)/' > "$OUT/settings.txt"; cat "$OUT/settings.txt" | head -60
